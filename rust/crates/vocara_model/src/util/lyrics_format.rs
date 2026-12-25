@@ -13,9 +13,9 @@ use crate::{Error, Result};
 
 /// One match of `\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]` (the LRC time
 /// tag): byte span and the digit groups.
-struct TimeTag<'a> {
+pub(super) struct TimeTag<'a> {
     start: usize,
-    end: usize,
+    pub(super) end: usize,
     minutes: &'a str,
     seconds: &'a str,
     fraction: Option<&'a str>,
@@ -30,8 +30,13 @@ fn digit_run(b: &[u8], from: usize) -> usize {
 
 /// The time tag starting exactly at byte [i] of [s], if any.
 fn time_tag_at(s: &str, i: usize) -> Option<TimeTag<'_>> {
+    time_mark_at(s, i, b'[', b']')
+}
+
+/// [`time_tag_at`] for a time written between [open] and [close].
+pub(super) fn time_mark_at(s: &str, i: usize, open: u8, close: u8) -> Option<TimeTag<'_>> {
     let b = s.as_bytes();
-    if b.get(i) != Some(&b'[') {
+    if b.get(i) != Some(&open) {
         return None;
     }
     // \d{1,3} then ':' — a longer digit run can never be followed by ':'.
@@ -44,21 +49,21 @@ fn time_tag_at(s: &str, i: usize) -> Option<TimeTag<'_>> {
         return None;
     }
     let after_sec = sec_at + 2;
-    // (?:[.:](\d{1,3}))? then ']'.
+    // (?:[.:](\d{1,3}))? then [close].
     if matches!(b.get(after_sec), Some(b'.' | b':')) {
         let f = digit_run(b, after_sec + 1);
-        let close = after_sec + 1 + f;
-        if (1..=3).contains(&f) && b.get(close) == Some(&b']') {
+        let closed = after_sec + 1 + f;
+        if (1..=3).contains(&f) && b.get(closed) == Some(&close) {
             return Some(TimeTag {
                 start: i,
-                end: close + 1,
+                end: closed + 1,
                 minutes: &s[i + 1..i + 1 + m],
                 seconds: &s[sec_at..after_sec],
-                fraction: Some(&s[after_sec + 1..close]),
+                fraction: Some(&s[after_sec + 1..closed]),
             });
         }
     }
-    (b.get(after_sec) == Some(&b']')).then(|| TimeTag {
+    (b.get(after_sec) == Some(&close)).then(|| TimeTag {
         start: i,
         end: after_sec + 1,
         minutes: &s[i + 1..i + 1 + m],
@@ -176,7 +181,7 @@ pub fn align_lines_default<S: AsRef<str>>(prev: &[S], next: &[S]) -> Vec<Option<
 /// some tag editors). Split on line feeds alone, such a file was one line: an
 /// LRC one gave each of its tags the whole text, and plain lyrics a single
 /// line. (Dart's `split(RegExp(r'\r\n|\r|\n'))`.)
-fn split_lines(text: &str) -> Vec<&str> {
+pub(super) fn split_lines(text: &str) -> Vec<&str> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
@@ -221,7 +226,7 @@ pub fn looks_like_lrc(content: &str) -> bool {
 /// A whole line that is nothing but an LRC metadata tag — `[ti:Song]`,
 /// `[ar:Artist]`, `[offset:+500]` (`^\[[A-Za-z#][^\]:]*:[^\]]*\]$`). Never
 /// matches a time tag (those start with digits and are handled first).
-fn is_meta_tag(line: &str) -> bool {
+pub(super) fn is_meta_tag(line: &str) -> bool {
     let b = line.as_bytes();
     if b.len() < 4 || b[0] != b'[' || !(b[1].is_ascii_alphabetic() || b[1] == b'#') {
         return false;

@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+use vocara_model::util::lyrics_format::lyrics_to_plain_text;
+
+use super::super::lyrics::lines_after_edit;
 use super::*;
 
 fn words(s: &Screen) -> Vec<String> {
@@ -91,7 +94,7 @@ fn an_unchanged_save_after_a_revert_that_kept_the_text_writes_nothing() {
 
 #[test]
 fn a_failed_lyrics_save_reverts_the_optimistic_lines_and_toasts() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     f.repo.s().fail_saves = true;
     s.act(|vm| vm.stamp_lyric_at(0)); // optimistic stamp, then a failed write
     s.settle();
@@ -107,7 +110,7 @@ fn a_failed_lyrics_save_reverts_the_optimistic_lines_and_toasts() {
 
 #[test]
 fn two_taps_inside_one_save_round_trip_stamp_two_different_lines() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "one\ntwo\nthree"));
     s.settle();
     at_ms(&mut s, 500);
@@ -127,7 +130,7 @@ fn two_taps_inside_one_save_round_trip_stamp_two_different_lines() {
 
 #[test]
 fn a_stray_timestamp_in_typed_lyrics_keeps_every_line() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     let call = s.call(|vm| {
         vm.apply_edited_lyrics("I waited [04:33] for you\nand then you came\nand we sang")
     });
@@ -153,7 +156,7 @@ fn pasting_a_real_lrc_document_into_the_editor_still_syncs_it() {
 
 #[test]
 fn a_failed_stamp_leaves_the_cursor_on_the_line_it_could_not_stamp() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "one\ntwo\nthree"));
     s.settle();
     f.repo.s().fail_saves = true;
@@ -172,7 +175,7 @@ fn a_leading_blank_line_never_takes_a_tap() {
     // Pasted lyrics often open on a blank line, which the Sync view draws as
     // a gap with no highlight. After Clear (or re-entering Sync with every
     // line timed) the cursor sat on it, and every stamp landed a line late.
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "\nfirst line\nsecond line"));
     s.vm.set_lyrics_mode(LyricsMode::Sync);
     s.act(|vm| vm.clear_lyric_times());
@@ -186,15 +189,11 @@ fn a_leading_blank_line_never_takes_a_tap() {
     s.act(|vm| vm.stamp_next_lyric());
     s.settle();
     assert_eq!(s.vm.lyrics()[2].time_ms, Some(2500));
-    // Every line timed: Sync starts over from the first words.
-    s.vm.set_lyrics_mode(LyricsMode::Read);
-    s.vm.set_lyrics_mode(LyricsMode::Sync);
-    assert_eq!(s.vm.sync_index(), 1);
 }
 
 #[test]
 fn re_timing_a_line_by_click_then_space_stamps_the_next_line() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "one\n\ntwo\nthree"));
     s.vm.set_lyrics_mode(LyricsMode::Sync);
     at_ms(&mut s, 4000);
@@ -217,6 +216,31 @@ fn a_text_file_with_one_bracketed_time_keeps_every_line() {
         words(&s),
         ["Guitar solo [2:30]", "first line", "second line"]
     );
+}
+
+// Files as other apps write them: the tags about the song and the times of
+// the words are no words of it, and one not in UTF-8 could not be read.
+#[test]
+fn an_lrc_file_gives_its_lines_and_their_times_alone() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("song.lrc");
+    let chinese = "[ti:月亮]\r\n[00:12.00]你问我爱你有多深\r\n";
+    let gbk = b"[ti:\xd4\xc2\xc1\xc1]\r\n[00:12.00]\xc4\xe3\xce\xca\xce\xd2\xb0\xae\xc4\xe3\xd3\xd0\xb6\xe0\xc9\xee\r\n";
+    let utf16: Vec<u8> = chinese.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let words_timed = "[ar:Me]\n[00:12.00]<00:12.00>你问我<00:12.90>爱你有多深";
+    for bytes in [chinese.as_bytes(), gbk, &utf16, words_timed.as_bytes()] {
+        std::fs::write(&file, bytes).expect("lyrics");
+        let (_f, mut s) = Fixture::open(Setup::default());
+        s.import_lyrics_file(&file).expect("lyrics");
+        assert_eq!(words(&s), ["你问我爱你有多深"]);
+        assert_eq!(times(&s), [Some(12_000)]);
+    }
+    // The same pasted into the editor and saved.
+    let (_f, mut s) = Fixture::open(Setup::default());
+    let call = s.call(|vm| vm.apply_edited_lyrics(words_timed));
+    assert!(s.landed(call));
+    assert_eq!(times(&s), [Some(12_000)]);
+    assert_eq!(s.vm.lyrics(), lines_after_edit(&[], words_timed));
 }
 
 #[test]
@@ -300,6 +324,84 @@ fn among_edits_an_inserted_line_starts_untimed_and_a_deleted_one_takes_its_time_
     assert_eq!(times(&s), [Some(1000), Some(2000), None, Some(4000)]);
 }
 
+// Every line of a song put in sentence case, given its commas or its
+// accents was told apart from the old ones by each letter changed, and past
+// 20 lines not looked at at all: the whole song's times went with it.
+#[test]
+fn an_edit_of_how_the_whole_song_is_written_keeps_every_time() {
+    type Write<'a> = &'a dyn Fn(String) -> String;
+    // Verses of ten lines, a blank line after each of the first `gaps`.
+    let song = |write: Write<'_>, verses: usize, gaps: usize| -> String {
+        let mut lines = Vec::new();
+        for v in 0..verses {
+            lines.extend((0..10).map(|l| write(format!("Život is {l}, verse {v} I know"))));
+            if v < gaps {
+                lines.push(String::new());
+            }
+        }
+        lines.join("\n").trim_end().to_string()
+    };
+    let as_is = |l: String| l;
+    let upper = |l: String| l.to_uppercase();
+    let bare = |l: String| l.replace('Ž', "Z").replace(',', "") + "…";
+    // A letter of each line changed too.
+    let reworded = |l: String| l.to_uppercase().replace("KNOW", "KNEW");
+    let writes: [(&str, Write<'_>, usize); 4] = [
+        ("in capitals", &upper, 4),
+        ("in capitals, a long song", &upper, 30),
+        ("without accents and commas", &bare, 4),
+        ("reworded", &reworded, 4),
+    ];
+    let words = |lines: &[LyricLine]| -> Vec<Option<i64>> {
+        let words = lines.iter().filter(|l| !l.is_blank());
+        words.map(|l| l.time_ms).collect()
+    };
+    for (how, write, verses) in writes {
+        let saved: Vec<LyricLine> = song(&as_is, verses, verses)
+            .lines()
+            .enumerate()
+            .map(|(i, l)| LyricLine::new(l, (!l.is_empty()).then_some(1000 * (i as i64 + 1))))
+            .collect();
+        // The blank lines as they were, the last taken out, none left.
+        for gaps in [verses, verses - 2, 0] {
+            let text = song(write, verses, gaps);
+            let lines = lines_after_edit(&saved, &text);
+            assert_eq!(words(&lines), words(&saved), "{how}, {gaps} gaps");
+            assert_eq!(lyrics_to_plain_text(&lines), text);
+        }
+    }
+}
+
+// Of two lines that read the same, the one written the same is continued.
+#[test]
+fn a_deleted_line_takes_its_time_along_from_beside_one_of_the_same_words() {
+    let (_f, mut s) = Fixture::open(Setup::default());
+    let call = s.call(|vm| vm.import_lyrics("[00:01.00]Hey\n[00:02.00]hey!\n[00:03.00]Stop"));
+    assert!(s.landed(call));
+    assert!(set_text(&mut s, "hey!\nstop"));
+    assert_eq!(times(&s), [Some(2000), Some(3000)]);
+}
+
+// Another song pasted over this one is new: its lines take no time by a
+// chance likeness to one of dozens.
+#[test]
+fn other_lyrics_pasted_over_timed_ones_start_untimed() {
+    let saved: Vec<LyricLine> = (0..30)
+        .map(|i| {
+            let word = ["river", "mountain", "candle", "winter", "harbor"][i % 5];
+            LyricLine::new(format!("The {word} is calling me home {i}"), Some(1000))
+        })
+        .collect();
+    let other: Vec<String> = (0..30)
+        .map(|i| {
+            let word = ["dancing", "singing", "falling", "driving", "burning"][i % 5];
+            format!("I was {word} on the floor with him {i}")
+        })
+        .collect();
+    let lines = lines_after_edit(&saved, &other.join("\n"));
+    assert_eq!(lines.iter().filter(|l| l.is_synced()).count(), 0);
+}
+
 #[test]
 fn a_line_rewritten_with_nothing_in_common_is_new() {
     // Another line where one stood is not that line: its time would mark
@@ -361,7 +463,7 @@ fn lyrics_mode_edit_bumps_the_session_and_closing_drops_the_draft() {
 
 #[test]
 fn the_current_lyric_is_the_latest_time_at_or_before_the_playhead() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     // Stamped out of line order: the times need not follow the lines.
     assert!(set_text(&mut s, "late\nearly\nmid"));
     for (line, ms) in [(0, 5000), (1, 1000), (2, 3000)] {

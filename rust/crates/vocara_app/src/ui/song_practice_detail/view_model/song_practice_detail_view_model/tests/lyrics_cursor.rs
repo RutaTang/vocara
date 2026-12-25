@@ -91,7 +91,7 @@ fn release(f: &Fixture, gate: &Gate) {
 
 #[test]
 fn a_click_whose_write_fails_leaves_the_cursor_on_that_line() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "one\ntwo\nthree"));
     sync_mode(&mut s);
     f.repo.s().fail_saves = true;
@@ -103,7 +103,7 @@ fn a_click_whose_write_fails_leaves_the_cursor_on_that_line() {
 
 #[test]
 fn lyrics_dropped_in_sync_mode_restart_the_cursor() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 5);
     assert_eq!(s.vm.sync_index(), 5);
     let call = import(&mut s, "x\ny");
@@ -116,7 +116,7 @@ fn lyrics_dropped_in_sync_mode_restart_the_cursor() {
 
 #[test]
 fn new_words_from_another_device_restart_the_cursor_new_times_do_not() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd", 2);
     assert_eq!(s.vm.sync_index(), 2);
 
@@ -169,7 +169,7 @@ fn new_words_from_another_device_restart_the_cursor_new_times_do_not() {
 
 #[test]
 fn the_same_words_re_imported_without_their_times_restart_the_cursor() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     assert_eq!(s.vm.sync_index(), 3);
     // In Sync mode the user drops the same plain lyrics again: every time is
@@ -188,7 +188,7 @@ fn the_same_words_re_imported_without_their_times_restart_the_cursor() {
 
 #[test]
 fn a_failed_same_words_re_import_read_mid_save_restores_the_cursor() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     assert_eq!(s.vm.sync_index(), 3);
     f.repo.s().fail_saves = true;
@@ -207,15 +207,14 @@ fn a_failed_same_words_re_import_read_mid_save_restores_the_cursor() {
 
 #[test]
 fn a_tap_landed_while_a_failed_import_was_in_flight_keeps_its_cursor() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc\nd"));
     sync_mode(&mut s);
     // A transient failure: the import's write fails, the tap's lands.
     f.repo.s().fail_next_save = true;
-    let landed = import(&mut s, "[00:01.00]a\n[00:02.00]b\n[00:03.00]c\n[00:04.00]d");
-    // Every line timed: the cursor starts over on the first words.
+    let landed = import(&mut s, "a\nb\nc\ndd");
     assert_eq!(s.vm.sync_index(), 0);
-    // The user re-times from the top while the import's write is in flight.
+    // The user times the new words while the import's write is in flight.
     s.at_ms(1500);
     tap(&mut s);
     assert_eq!(s.vm.sync_index(), 1);
@@ -235,7 +234,7 @@ fn a_tap_landed_while_a_failed_import_was_in_flight_keeps_its_cursor() {
 
 #[test]
 fn a_click_landed_while_a_failed_import_was_in_flight_keeps_its_cursor() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc\nd\ne"));
     sync_mode(&mut s);
     f.repo.s().fail_next_save = true;
@@ -256,7 +255,7 @@ fn a_click_landed_while_a_failed_import_was_in_flight_keeps_its_cursor() {
 
 #[test]
 fn a_failed_re_import_and_a_failed_tap_never_put_the_cursor_on_a_timed_line() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     assert_eq!(s.vm.sync_index(), 3);
     f.repo.s().fail_saves = true;
@@ -278,7 +277,7 @@ fn a_failed_re_import_and_a_failed_tap_never_put_the_cursor_on_a_timed_line() {
 
 #[test]
 fn the_same_with_no_frame_drawn_between_the_two_failures() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     f.repo.s().fail_saves = true;
     let landed = import(&mut s, "a\nb\nc\nd\ne\nf");
@@ -297,7 +296,7 @@ fn the_same_with_no_frame_drawn_between_the_two_failures() {
 
 #[test]
 fn a_failed_import_under_a_newer_one_leaves_the_newer_cursor_alone() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc"));
     sync_mode(&mut s);
     f.repo.s().fail_next_save = true;
@@ -325,7 +324,7 @@ fn a_failed_import_under_a_newer_one_leaves_the_newer_cursor_alone() {
 
 #[test]
 fn an_edit_and_an_import_both_failing_leave_the_cursor_on_the_restored_text() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc", 1);
     assert_eq!(s.vm.sync_index(), 1);
     f.repo.s().fail_saves = true;
@@ -341,7 +340,7 @@ fn an_edit_and_an_import_both_failing_leave_the_cursor_on_the_restored_text() {
 
 #[test]
 fn a_failed_import_puts_the_cursor_back_on_the_restored_words() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 5);
     assert_eq!(s.vm.sync_index(), 5);
     f.repo.s().fail_saves = true;
@@ -358,7 +357,7 @@ fn a_failed_import_puts_the_cursor_back_on_the_restored_words() {
 
 #[test]
 fn a_failed_import_never_leaves_the_cursor_past_the_end() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a"));
     sync_mode(&mut s);
     assert_eq!(s.vm.sync_index(), 0);
@@ -375,7 +374,7 @@ fn a_failed_import_never_leaves_the_cursor_past_the_end() {
 
 #[test]
 fn peer_words_merged_into_an_ordinary_save_re_seed_the_cursor() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 5);
     assert_eq!(s.vm.sync_index(), 5);
     f.repo.s().peer_words_on_next_save =
@@ -400,7 +399,7 @@ fn peer_words_merged_into_an_ordinary_save_re_seed_the_cursor() {
 
 #[test]
 fn a_failed_stamp_reverting_onto_a_peers_words_re_seeds_the_cursor() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 5);
     // A peer's new words reached the disk; this tap's write fails and the
     // model reverts to them.
@@ -421,11 +420,125 @@ fn a_failed_stamp_reverting_onto_a_peers_words_re_seeds_the_cursor() {
     );
 }
 
+// --- A line's time goes only when it is asked for -------------------------------------------
+
+fn times(s: &Screen) -> Vec<Option<i64>> {
+    s.vm.lyrics().iter().map(|l| l.time_ms).collect()
+}
+
+/// [`Fixture::open_in_song`] in Sync, on an import's timed lines and `d`,
+/// added since and not timed yet.
+fn three_timed_and_d() -> (Fixture, Screen) {
+    let (f, mut s) = Fixture::open_in_song();
+    let call = import(&mut s, "[00:01.00]a\n[00:02.00]b\n[00:03.00]c");
+    assert!(s.landed(call));
+    assert!(set_text(&mut s, "a\nb\nc\nd"));
+    s.settle();
+    sync_mode(&mut s);
+    (f, s)
+}
+
+const TIMED: [Option<i64>; 3] = [Some(1000), Some(2000), Some(3000)];
+
+// In a song with nothing to play, each Tap put 0:00 over an imported line's
+// time, though the panel said that there was nothing to play yet.
+#[test]
+fn with_nothing_to_play_neither_a_tap_nor_a_click_times_a_line() {
+    let mut practice = seed_practice(Some(Vec::new()));
+    practice.lyrics = vec![LyricLine::new("a", Some(1000)), LyricLine::new("b", None)];
+    let (f, mut s) = Fixture::open(Setup {
+        practice,
+        ..Setup::default()
+    });
+    sync_mode(&mut s);
+    // Wherever the playhead was put on the empty timeline.
+    for ms in [0, 700] {
+        s.at_ms(ms);
+        assert!(!s.vm.times_lyrics());
+        stamp(&mut s);
+        for line in [0, 1] {
+            s.act(|vm| vm.stamp_lyric_at(line));
+        }
+        s.settle();
+        assert_eq!(times(&s), [Some(1000), None]);
+    }
+    assert_eq!(f.repo.s().save_no, 0, "nothing written");
+}
+
+// Stopped at 0:00, or at its end, the song has no line where the playhead
+// stands: each press there took one more line's time.
+#[test]
+fn stopped_at_its_start_or_past_its_end_the_song_times_no_line() {
+    let (_f, mut s) = three_timed_and_d();
+    for ms in [0, 60_000, 61_000] {
+        s.at_ms(ms);
+        stamp(&mut s);
+        s.act(|vm| vm.stamp_lyric_at(1));
+        s.settle();
+        assert_eq!(times(&s)[..3], TIMED, "at {ms}");
+        assert_eq!(time(&s, 3), None, "at {ms}");
+    }
+    // Paused inside it, it does.
+    s.at_ms(30_000);
+    stamp(&mut s);
+    assert_eq!(time(&s, 3), Some(30_000));
+}
+
+// Sync opened on lines all timed stood on the first one: the Space meant to
+// pause the song took that line's time, and the next Space the next line's.
+#[test]
+fn a_tap_never_takes_the_time_a_line_has() {
+    let (_f, mut s) = three_timed_and_d();
+    assert_eq!(s.vm.sync_index(), 3, "on the one line without a time");
+    s.at_ms(4000);
+    for _ in 0..2 {
+        stamp(&mut s);
+        assert_eq!(times(&s)[..3], TIMED);
+        assert_eq!(time(&s, 3), Some(4000));
+        assert_eq!(s.vm.sync_index(), 4, "past the last line");
+        s.at_ms(9000);
+    }
+    // Left and opened again, it starts no line over.
+    s.vm.set_lyrics_mode(LyricsMode::Read);
+    sync_mode(&mut s);
+    assert_eq!(s.vm.sync_index(), 4);
+    stamp(&mut s);
+    assert_eq!(times(&s), [TIMED.as_slice(), &[Some(4000)]].concat());
+    // A line put in among them is the one to time, and the taps leave the
+    // line after it as it is.
+    assert!(set_text(&mut s, "a\nnew\nb\nc\nd"));
+    assert_eq!(s.vm.sync_index(), 1);
+    for ms in [1500, 1700] {
+        s.at_ms(ms);
+        stamp(&mut s);
+    }
+    assert_eq!(
+        times(&s),
+        [Some(1000), Some(1500), Some(2000), Some(3000), Some(4000)]
+    );
+}
+
+#[test]
+fn a_click_re_times_its_own_line_and_the_taps_go_on_to_one_without_a_time() {
+    let (_f, mut s) = three_timed_and_d();
+    s.at_ms(1200);
+    s.act(|vm| vm.stamp_lyric_at(0));
+    s.settle();
+    assert_eq!(s.vm.sync_index(), 3);
+    s.at_ms(5000);
+    stamp(&mut s);
+    assert_eq!(
+        times(&s),
+        [Some(1200), Some(2000), Some(3000), Some(5000)],
+        "Space took b's time"
+    );
+}
+
 // --- The sync cursor through failed and queued writes ---------------------------------------
 
 #[test]
 fn sync_opened_while_a_failed_same_words_re_import_is_in_flight() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     s.vm.set_lyrics_mode(LyricsMode::Read); // Done
     f.repo.s().fail_saves = true;
@@ -450,7 +563,7 @@ fn sync_opened_while_a_failed_same_words_re_import_is_in_flight() {
 
 #[test]
 fn the_same_with_sync_toggled_off_and_on() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     f.repo.s().fail_saves = true;
     let gate = hold_writes(&f);
@@ -469,7 +582,7 @@ fn the_same_with_sync_toggled_off_and_on() {
 
 #[test]
 fn a_failed_clear_never_leaves_space_on_a_line_the_disk_holds_timed() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     f.repo.s().fail_saves = true;
     s.act(|vm| vm.clear_lyric_times());
@@ -489,7 +602,7 @@ fn a_failed_clear_never_leaves_space_on_a_line_the_disk_holds_timed() {
 
 #[test]
 fn a_clear_during_a_failed_same_words_re_import_both_failing() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     f.repo.s().fail_saves = true;
     let gate = hold_writes(&f);
@@ -510,7 +623,7 @@ fn a_clear_during_a_failed_same_words_re_import_both_failing() {
 
 #[test]
 fn two_taps_inside_one_round_trip_whose_writes_both_fail() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc\nd"));
     sync_mode(&mut s);
     f.repo.s().fail_saves = true;
@@ -534,7 +647,7 @@ fn two_taps_inside_one_round_trip_whose_writes_both_fail() {
 
 #[test]
 fn three_taps_in_one_round_trip_whose_middle_write_fails_once() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc\nd\ne"));
     sync_mode(&mut s);
     s.at_ms(1000);
@@ -564,7 +677,7 @@ fn three_taps_in_one_round_trip_whose_middle_write_fails_once() {
 
 #[test]
 fn a_tap_on_a_re_import_whose_write_fails_once_behind_another_save() {
-    let (f, mut s) = Fixture::open(Setup::default());
+    let (f, mut s) = Fixture::open_in_song();
     stamped(&mut s, "a\nb\nc\nd\ne\nf", 3);
     let gate = hold_writes(&f);
     s.act(|vm| vm.commit_track_move()); // any save in flight (a fader/drag release)
@@ -596,7 +709,7 @@ fn a_tap_on_a_re_import_whose_write_fails_once_behind_another_save() {
 
 #[test]
 fn space_after_a_click_on_the_last_line_stamps_a_line_still_untimed() {
-    let (_f, mut s) = Fixture::open(Setup::default());
+    let (_f, mut s) = Fixture::open_in_song();
     assert!(set_text(&mut s, "a\nb\nc\nd"));
     sync_mode(&mut s);
     s.at_ms(9000);

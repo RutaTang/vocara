@@ -19,9 +19,8 @@
 //! (a test's) reads the changes it sees.
 //!
 //! The root takes in each click the same way, and what comes after it
-//! ([`last_press`]), for the dialog that comes up after it.
-//!
-//! [`last_press`]: super::last_press
+//! ([`last_press`]), for the dialog that comes up after it, and tells what
+//! is in it where in the window the pointer is that it hands down.
 
 use std::cell::Cell;
 
@@ -31,6 +30,8 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::{
     keyboard, mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
 };
+
+use super::last_press;
 
 thread_local! {
     /// The modifiers as last changed.
@@ -53,9 +54,10 @@ pub fn saw(event: &Event) {
     HELD.with(|cell| cell.set(held));
 }
 
-/// `content`, each event taken in ([`saw`], and a click and what comes
-/// after it by `last_press::saw`) before any widget or overlay in it has
-/// it: the app's root.
+/// `content`, each event taken in ([`saw`], a click and what comes after it
+/// by `last_press::saw`, and what may take the keyboard out of a field by
+/// `keyboard_back::saw`) before any widget or overlay in it has it: the
+/// app's root.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Track {
         content: content.into(),
@@ -109,15 +111,17 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
+        last_press::handing_down(cursor, || {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+        });
     }
 
     fn operate(
@@ -144,17 +148,20 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
         viewport: &Rectangle,
     ) {
         saw(event);
-        super::last_press::saw(event, cursor);
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
+        last_press::saw(event, cursor);
+        super::keyboard_back::saw(event);
+        last_press::handing_down(cursor, || {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        });
     }
 
     fn mouse_interaction(
@@ -165,13 +172,15 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        last_press::handing_down(cursor, || {
+            self.content.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        })
     }
 
     fn overlay<'b>(
@@ -219,9 +228,11 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        self.0
-            .as_overlay()
-            .draw(renderer, theme, style, layout, cursor);
+        last_press::handing_down(cursor, || {
+            self.0
+                .as_overlay()
+                .draw(renderer, theme, style, layout, cursor);
+        });
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
@@ -238,10 +249,13 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
         shell: &mut Shell<'_, M>,
     ) {
         saw(event);
-        super::last_press::saw(event, cursor);
-        self.0
-            .as_overlay_mut()
-            .update(event, layout, cursor, renderer, clipboard, shell);
+        last_press::saw(event, cursor);
+        super::keyboard_back::saw(event);
+        last_press::handing_down(cursor, || {
+            self.0
+                .as_overlay_mut()
+                .update(event, layout, cursor, renderer, clipboard, shell);
+        });
     }
 
     fn mouse_interaction(
@@ -250,9 +264,11 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.0
-            .as_overlay()
-            .mouse_interaction(layout, cursor, renderer)
+        last_press::handing_down(cursor, || {
+            self.0
+                .as_overlay()
+                .mouse_interaction(layout, cursor, renderer)
+        })
     }
 
     fn overlay<'b>(

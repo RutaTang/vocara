@@ -854,6 +854,47 @@ fn a_press_just_after_playback_ended_by_itself_does_not_play_the_song_over() {
     assert_eq!(*engine.calls(), ["seek:0", "play"]);
 }
 
+// A lyric line is timed by the playhead: where that marks no place in the
+// song, each tap there put 0:00 over another line's time.
+#[test]
+fn the_playhead_marks_the_song_while_it_runs_or_rests_inside_it() {
+    let (mut c, engine, mut h) = playing(None);
+    runs_to(&mut c, &engine, &h, 0);
+    let at = |c: &mut PlaybackController, h: &Host, to: u64| {
+        c.set_position(ms(to));
+        c.marks_the_song(h)
+    };
+    assert_eq!(
+        [0, 1, 30_000, 59_999, 60_000, 65_000].map(|to| at(&mut c, &h, to)),
+        [false, true, true, true, false, false],
+        "paused"
+    );
+    engine.playing.add(true);
+    runs_to(&mut c, &engine, &h, 0);
+    assert!(c.marks_the_song(&h), "it plays from its start");
+    // Just come to its end by itself, it still marks the last line there.
+    runs_to(&mut c, &engine, &h, 60_100);
+    engine.playing.add(false);
+    runs_to(&mut c, &engine, &h, 60_300);
+    runs_to(&mut c, &engine, &h, 60_000);
+    c.set_ended_until(Instant::now() + Duration::from_secs(3600));
+    assert!(c.marks_the_song(&h));
+    c.set_ended_until(Instant::now());
+    assert!(!c.marks_the_song(&h));
+    // A clip of unknown length may run on past what is known of it.
+    let known = Arc::clone(&h.practice.vocal_tracks[0]);
+    let mut unknown = (*known).clone();
+    unknown.clips[0].duration_ms = 0;
+    h.practice.vocal_tracks = vec![Arc::new(unknown)];
+    assert!(c.marks_the_song(&h));
+
+    // Nothing to play: no place in it, but for a take recording.
+    h.practice.vocal_tracks.clear();
+    assert!(!at(&mut c, &h, 30_000));
+    h.recording = true;
+    assert!(at(&mut c, &h, 0));
+}
+
 // A second is most of a short exercise: its Play was dead for as long after
 // each end.
 #[test]

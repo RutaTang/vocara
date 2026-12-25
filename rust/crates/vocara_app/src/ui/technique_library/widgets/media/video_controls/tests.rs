@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui::core::widgets::animated::testing::{near, over, Frames, BACKGROUND, MS};
+use crate::ui::core::widgets::gesture::testing::assert_goes_on;
 use iced::keyboard::key::{Named, Physical};
 use iced::keyboard::{Key, Location, Modifiers};
 use iced::widget::{column, container, stack, Space};
@@ -610,6 +611,11 @@ fn on_slider(volume: f32) -> Point {
     Point::new(116.0 + 52.0 * volume / 100.0, 242.0)
 }
 
+/// Where a drag to `volume` ends, 4 px past it: a click's do not count.
+fn past_a_click(volume: f32) -> Point {
+    on_slider(volume) + iced::Vector::new(4.0, 0.0)
+}
+
 #[test]
 fn the_slider_sets_the_volume_where_a_tap_lands() {
     let t0 = Instant::now();
@@ -635,21 +641,22 @@ fn the_slider_sets_the_volume_where_a_tap_lands() {
 }
 
 #[test]
-fn a_drag_on_the_slider_follows_the_pointer() {
+fn a_drag_on_the_slider_goes_on_from_where_it_was_pressed() {
     let t0 = Instant::now();
     let p = halfway();
     let (mut window, t) = slider_open(p, t0);
     window.point_at(on_slider(25.0));
     window.frame(view(p), &[], t + 10 * MS);
     window.frame(view(p), &[press()], t + 20 * MS);
-    window.point_at(on_slider(50.0));
+    // 13 px of the 52, a click's 4 of them not counted.
+    window.point_at(past_a_click(50.0));
     let (_, sent) = window.frame_messages(view(p), &[], t + 30 * MS);
     assert_eq!(
         sent,
         vec![Command::SetVolume(50.0)],
         "the drag starts there"
     );
-    window.point_at(on_slider(100.0));
+    window.point_at(past_a_click(100.0));
     let (_, sent) = window.frame_messages(view(p), &[], t + 40 * MS);
     assert_eq!(sent, vec![Command::SetVolume(100.0)]);
     window.point_at(Point::new(200.0, 242.0));
@@ -662,7 +669,7 @@ fn a_drag_on_the_slider_follows_the_pointer() {
 // The movement that began a drag was thrown away where the press had been
 // held: the volume trailed the pointer by it, or stayed where it was.
 #[test]
-fn a_drag_on_the_slider_after_a_hold_follows_the_pointer_too() {
+fn a_drag_on_the_slider_after_a_hold_goes_on_from_there_too() {
     let t0 = Instant::now();
     let p = halfway();
     let (mut window, t) = slider_open(p, t0);
@@ -675,9 +682,39 @@ fn a_drag_on_the_slider_after_a_hold_follows_the_pointer_too() {
     window.point_at(Point::new(at.x + 3.0, at.y));
     let (_, sent) = window.frame_messages(view(p), &[], t + 205 * MS);
     assert_eq!(sent, [], "a click that wobbles");
-    window.point_at(on_slider(75.0));
+    window.point_at(past_a_click(75.0));
     let (_, sent) = window.frame_messages(view(p), &[], t + 210 * MS);
     assert_eq!(sent, vec![Command::SetVolume(75.0)]);
+}
+
+// Counted from the press, a slow drag did nothing for a click's 4 px and then
+// jumped by them, a tenth of the slider.
+#[test]
+fn a_slow_drag_on_the_slider_goes_on_pixel_by_pixel() {
+    let t0 = Instant::now();
+    let p = halfway();
+    let at = on_slider(50.0);
+    let pixel = iced::Vector::new(1.0, 0.0);
+    assert_goes_on(50.0, pixel, 100.0 / 52.0, 25, |path| {
+        let (mut window, mut t) = slider_open(p, t0);
+        window.point_at(at);
+        window.frame(view(p), &[], t + 10 * MS);
+        window.frame(view(p), &[press()], t + 20 * MS);
+        t += 200 * MS;
+        let (_, sent) = window.frame_messages(view(p), &[], t);
+        assert_eq!(sent, vec![Command::SetVolume(50.0)], "held");
+        let mut volumes = Vec::new();
+        for &by in path {
+            t += 10 * MS;
+            window.point_at(at + by);
+            let (_, sent) = window.frame_messages(view(p), &[], t);
+            volumes.extend(sent.into_iter().map(|c| match c {
+                Command::SetVolume(v) => v,
+                other => panic!("{other:?}"),
+            }));
+        }
+        volumes
+    });
 }
 
 #[test]
@@ -1046,4 +1083,12 @@ fn a_shortcuts_seek_lands_where_mpv_put_it() {
         "−0.5 ms is 0"
     );
     assert_eq!(seek_target(s(5), 2_000, Duration::ZERO), Some(s(7)));
+}
+
+#[test]
+fn scrolled_controls_seek_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    assert_same_when_scrolled(Size::new(W, H), &[on_seek_bar(0.5)], || {
+        video_controls(halfway(), |c| c).into()
+    });
 }

@@ -456,6 +456,32 @@ fn a_clip_drag_whose_lane_scrolls_out_of_the_lane_list_still_commits_its_moves()
     assert!(start > 4000);
 }
 
+// A row fader in a scrolled track list moved from the first pixel.
+#[test]
+fn a_scrolled_row_answers_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let track = clips_take(&[("a".into(), 1500), ("b".into(), 6000)]);
+    let presses = [
+        // A clip, the lane beside it, the name and the fader.
+        clip_center(1500, 1000),
+        clip_center(4000, 1000),
+        Point::new(60.0, 12.0),
+        fader_box().center(),
+    ];
+    let size = Size::new(WINDOW.width, TRACK_ROW_HEIGHT);
+    let sent = assert_same_when_scrolled(size, &presses, || row_of(&track).into());
+    for expected in [
+        "ClipMoveLive",
+        "MoveCommit",
+        "Select",
+        "Rename",
+        "VolumeCommit",
+    ] {
+        let found = sent.iter().any(|m| format!("{m:?}").starts_with(expected));
+        assert!(found, "{expected}: {sent:?}");
+    }
+}
+
 /// The volume fader's box in a vocal take's header at the window's
 /// top-left: past the 3 px stripe and the 11 px padding, the M and S keys
 /// and their gaps (52 px); before the 4 px gap, the two 24 px icon buttons,
@@ -500,7 +526,8 @@ fn a_take_fader_held_then_slid_saves_its_level(hold: Duration) {
     for event in [
         redraw(),
         move_to(at.x + 10.0, at.y),
-        move_to(at.x + 20.0, at.y),
+        // 20 px past a click's 4.
+        move_to(at.x + 24.0, at.y),
         release(),
     ] {
         step(&mut ui, &mut volume, &mut all, event);

@@ -79,6 +79,7 @@ use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, The
 use iced_winit::occlusion;
 
 use super::confirm_dialog::{settle, READ};
+use super::gesture::tap_time;
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
 /// `content`, newly in place: it takes no press that would be the second
@@ -107,7 +108,8 @@ pub fn just_placed_to_destroy<'a, M: 'a>(
 /// first row is taken as soon as it comes, and where it took the place of
 /// another of them, one on a row beside the one picked there as soon as it
 /// has shown for as long as a dialog must ([`READ`],
-/// [`Settle::holds_in_menu`]).
+/// [`Settle::holds_in_menu`]). A run of quick clicks goes on around it too,
+/// where its barrier keeps them (`menu_barrier`).
 pub fn menu_just_placed<'a, M: 'a>(
     key: impl Hash,
     content: impl Into<Element<'a, M>>,
@@ -170,9 +172,8 @@ struct State {
     before: Option<Pointer>,
     /// Whether it is a menu that took the place of another.
     replaced: bool,
-    /// The run of clicks it came up in, if one went on
-    /// (`last_press::run`).
-    run: Option<u64>,
+    /// The click it came up after (`last_press::placed`).
+    placed: Option<u64>,
 }
 
 impl State {
@@ -186,16 +187,21 @@ impl State {
             kept: Vec::new(),
             before: last.and_then(|click| click.held_second(settle)),
             replaced: false,
-            run: last_press::run(),
+            placed: last_press::placed(),
         }
     }
 
-    /// When the run of clicks that put it there is over if no press comes,
-    /// if it goes on and is to be waited out.
-    fn run_ends(&self, kind: Kind) -> Option<Instant> {
+    /// Whether the run of clicks that put it there goes on, and is to be
+    /// waited out.
+    fn in_run(&self, kind: Kind) -> bool {
+        kind == Kind::Destroys && last_press::run_goes_on(self.placed)
+    }
+
+    /// The frame by which that run is over, at `at` (`last_press::run_asks`).
+    fn run_asks(&self, kind: Kind, at: Instant) -> RedrawRequest {
         match kind {
-            Kind::Destroys => last_press::run_ends(self.run),
-            Kind::Control | Kind::Menu => None,
+            Kind::Destroys => last_press::run_asks(self.placed, at),
+            Kind::Control | Kind::Menu => RedrawRequest::Wait,
         }
     }
 
@@ -205,18 +211,30 @@ impl State {
     /// a dialog's) is not its, nor is one beside it (a control that was
     /// there all along).
     fn holds(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
-        cursor.position_over(bounds).is_some_and(|at| match kind {
-            Kind::Menu => self.settle.holds_in_menu(at, bounds, self.replaced),
-            Kind::Control => self.settle.holds(Some(at)),
-            Kind::Destroys => self.run_ends(kind).is_some() || self.settle.holds(Some(at)),
-        })
+        let over = cursor.position_over(bounds);
+        // Where the click it settles around came down in the window: this may
+        // lie in a view that is scrolled.
+        over.zip(last_press::in_window(cursor))
+            .is_some_and(|(here, at)| match kind {
+                Kind::Menu => {
+                    let bounds = bounds + (at - here);
+                    self.settle.holds_in_menu(at, bounds, self.replaced)
+                }
+                Kind::Control => self.settle.holds(Some(at)),
+                Kind::Destroys => self.in_run(kind) || self.settle.holds(Some(at)),
+            })
     }
 
     /// Whether it keeps a press it gets now where it [`holds`](Self::holds)
     /// it: not one that, the platform says, came once it had settled.
     fn keeps(&self, cursor: mouse::Cursor, bounds: Rectangle, kind: Kind) -> bool {
-        self.holds(cursor, bounds, kind)
-            && (self.run_ends(kind).is_some() || !self.settle.settled_at_press())
+        self.holds(cursor, bounds, kind) && (self.in_run(kind) || !self.settle.settled_at_press())
+    }
+
+    /// Whether a press it gets now, the pointer at `cursor` and not over it,
+    /// may be of the run of quick clicks that opened it, a menu.
+    fn keeps_beside(&self, cursor: mouse::Cursor) -> bool {
+        self.settle.holds(last_press::in_window(cursor)) && !self.settle.settled_at_press()
     }
 }
 
@@ -328,22 +346,17 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
             let next = state
                 .settle
                 .frame(*at, self.settle, read, last, Shown::Clearly);
-            // The first frame by which a press is none of the run began once
-            // it was over, and is on screen by the next.
-            let run_over = state.run_ends(self.kind).map(|ends| {
-                if *at < ends {
-                    RedrawRequest::At(ends)
-                } else {
-                    RedrawRequest::NextFrame
-                }
-            });
             // A window nobody can see is drawn again as it is uncovered.
             if !occlusion::covered() {
-                shell.request_redraw_at(run_over.map_or(next, |over| next.min(over)));
+                shell.request_redraw_at(next.min(state.run_asks(self.kind, *at)));
             }
         } else if let Some(settles) = state.settle.took_in(last) {
             // The click it settles around let go since it came.
             shell.request_redraw_at(settles);
+        }
+        if let Some((_, false)) = pressed(event) {
+            // The run is over that long after its last is let go.
+            shell.request_redraw_at(state.run_asks(self.kind, tap_time()));
         }
         if let Some((pointer, true)) = pressed(event) {
             // Pressed again: its last press was let go where this never saw.
@@ -369,6 +382,11 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 state.settle.kept(last, self.settle);
                 shell.capture_event();
                 return;
+            }
+            // Beside the menu, on its button: the next of the run may drift
+            // onto a row.
+            Some((_, true)) if self.kind == Kind::Menu && state.keeps_beside(cursor) => {
+                state.settle.kept(last, self.settle);
             }
             Some(_) => {}
             // A wheel is no part of a double click: what is under the
@@ -454,13 +472,13 @@ mod tests {
         Edit,
     }
 
-    /// The window: a bar of two buttons at its top right, Edit then Delete
-    /// in the read view, Delete where Save was; each 80 by 30.
-    fn bar<'a>(editing: bool) -> Element<'a, Msg> {
+    /// Two buttons, Edit then Delete in the read view, Delete where Save
+    /// was; each 80 by 30.
+    fn buttons<'a>(editing: bool) -> Element<'a, Msg> {
         let pressable = |label: &'static str, message: Msg| {
             button(text(label)).width(80).height(30).on_press(message)
         };
-        let buttons: Element<'a, Msg> = if editing {
+        if editing {
             row![pressable("Edit", Msg::Edit), pressable("Save", Msg::Save)].into()
         } else {
             row![
@@ -468,9 +486,13 @@ mod tests {
                 just_placed("delete", pressable("Delete", Msg::Delete)),
             ]
             .into()
-        };
+        }
+    }
+
+    /// The window: a bar with [`buttons`] at its top right.
+    fn bar<'a>(editing: bool) -> Element<'a, Msg> {
         track(column![
-            row![Space::new().width(Length::Fill), buttons],
+            row![Space::new().width(Length::Fill), buttons(editing)],
             container(Space::new()).height(Length::Fill),
         ])
     }
@@ -676,6 +698,51 @@ mod tests {
         }
         // Edit, which took Delete's neighbour's place.
         assert_eq!(second_click(Point::new(280.0, 15.0), 100 * MS), [Msg::Edit]);
+    }
+
+    /// A view that scrolls gives what it holds the pointer in the coordinates
+    /// of what scrolls: scrolled, the double click's second lay that far from
+    /// its first, and asked to delete what that one had saved; and a click on
+    /// the button as far beside it as the view was scrolled was kept.
+    #[test]
+    fn a_double_click_is_told_in_a_scrolled_view_as_in_any() {
+        use iced::widget::scrollable::{Direction, Scrollbar};
+        // The buttons at the window's top left, however far it is scrolled.
+        let page = |editing: bool, by: Vector| -> Element<'static, Msg> {
+            let room = iced::Padding::from(400.0).left(by.x).top(by.y);
+            let both = Direction::Both {
+                vertical: Scrollbar::new(),
+                horizontal: Scrollbar::new(),
+            };
+            let page = container(buttons(editing)).padding(room);
+            let page = iced::widget::scrollable(page).direction(both);
+            track(page.width(SIZE.width).height(SIZE.height))
+        };
+        // On Delete, where Save was, and on Edit beside it.
+        let (delete, edit) = (Point::new(120.0, 15.0), Point::new(40.0, 15.0));
+        for by in [(0, 0), (0, 40), (0, 390), (80, 0), (390, 390)] {
+            let by = Vector::new(by.0 as f32, by.1 as f32);
+            for (at, sent) in [(delete, vec![]), (edit, vec![Msg::Edit])] {
+                last_press::forget();
+                let mut window = Frames::new(SIZE);
+                window.point_at(delete);
+                let t0 = Instant::now();
+                let delta = mouse::ScrollDelta::Pixels { x: -by.x, y: -by.y };
+                let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
+                let _ = window.frame(page(true, by), &[wheel], t0 - 100 * MS);
+                let click = [press(), release()];
+                let (_, saved) =
+                    handled_at(t0, || window.frame_messages(page(true, by), &click, t0));
+                assert_eq!(saved, [Msg::Save], "scrolled {by:?}");
+                let second = t0 + 200 * MS;
+                let _ = window.drawn(|| page(false, by), t0 + 30 * MS, second - MS);
+                window.point_at(at);
+                let (_, messages) = handled_at(second, || {
+                    window.frame_messages(page(false, by), &click, second)
+                });
+                assert_eq!(messages, sent, "at {at}, scrolled {by:?}");
+            }
+        }
     }
 
     /// A press it kept is no click, however late its release: it reaches

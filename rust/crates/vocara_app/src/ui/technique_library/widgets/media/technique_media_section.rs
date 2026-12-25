@@ -1154,7 +1154,8 @@ impl RenameExampleDialog {
                 DialogButton::Primary,
             ),
         ];
-        modal(dialog_card(content.into()), fade)
+        // Return saves, as it does in the field.
+        modal(dialog_card(content.into()), fade, Some(Message::Confirm))
     }
 }
 

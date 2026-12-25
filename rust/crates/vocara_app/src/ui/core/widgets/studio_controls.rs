@@ -39,7 +39,7 @@ use iced::{
 use super::animated::{animated_container, Decoration};
 use super::controls::with_reset_hint;
 use super::each::each;
-use super::gesture::{tap_time, Gesture, PanDoubleTap};
+use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
@@ -170,10 +170,10 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                             shell.capture_event();
                         }
                     }
-                    Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                         if let Some(
                             Gesture::PanStart { by: delta, .. } | Gesture::PanUpdate(delta),
-                        ) = state.gesture.moved(*position)
+                        ) = pointer(cursor).and_then(|p| state.gesture.moved(p))
                         {
                             let next = pan_after_drag(
                                 state.drag.unwrap_or(value),
@@ -183,6 +183,14 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                             state.drag = Some(next);
                             shell.publish(on_changed(next));
                         }
+                    }
+                    // What it lies in stands still while it is held: the
+                    // knob goes by how far the pointer moved over it, and
+                    // took a scroll for that.
+                    Event::Mouse(mouse::Event::WheelScrolled { .. })
+                        if state.gesture.is_pressed() =>
+                    {
+                        shell.capture_event();
                     }
                     Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                         match state.gesture.release(now) {
@@ -388,8 +396,9 @@ impl<M: Clone> canvas::Program<Vec<M>> for Fader<'_, M> {
                     None => canvas::Action::capture(),
                 })
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_held() => {
-                state.moved(*position, position.x - bounds.x).map(set)
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_held() => {
+                let p = pointer(cursor)?;
+                state.moved(p, p.x - bounds.x).map(set)
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let reset = (self.on_changed)(FADER_UNITY);
@@ -870,6 +879,7 @@ pub const MINI_BUTTON: Size = Size::new(22.0, 20.0);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use iced::widget::{center, container, row};
     use iced_test::simulator;
     use std::time::Instant;
@@ -921,16 +931,19 @@ mod tests {
         ui.point_at(c);
         // Three moves before any rebuild, the one that wins the pan the first:
         // swallowed, a quick drag's only one left the knob where it was.
-        let _ = ui.simulate([
-            press(),
-            move_to(c.x + 20.0, c.y),
-            move_to(c.x + 28.0, c.y),
-            move_to(c.x + 36.0, c.y),
-            release(),
-        ]);
+        let _ = hand_in(
+            &mut ui,
+            [
+                press(),
+                move_to(c.x + 20.0, c.y),
+                move_to(c.x + 28.0, c.y),
+                move_to(c.x + 36.0, c.y),
+                release(),
+            ],
+        );
         let messages: Vec<_> = ui.into_messages().collect();
         let p = pans(messages.clone().into_iter());
-        assert!((p.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
+        assert!((p.last().unwrap() - 32.0 / 80.0).abs() < 1e-6, "{p:?}");
         assert_eq!(messages.last(), Some(&Msg::Commit));
     }
 
@@ -939,27 +952,33 @@ mod tests {
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
-        let _ = ui.simulate([
-            press(),
-            move_to(c.x + 20.0, c.y),
-            move_to(c.x + 36.0, c.y),
-            release(),
-        ]);
+        let _ = hand_in(
+            &mut ui,
+            [
+                press(),
+                move_to(c.x + 20.0, c.y),
+                move_to(c.x + 36.0, c.y),
+                release(),
+            ],
+        );
         let first = pans(ui.into_messages());
-        assert!((first.last().unwrap() - 36.0 / 80.0).abs() < 1e-9);
+        assert!((first.last().unwrap() - 32.0 / 80.0).abs() < 1e-6);
 
         // Changed elsewhere between drags (the inspector's knob for the same
         // channel, a sync): the next drag must not resume the last one's pan.
         let mut ui = simulator(knob_at(-0.5));
         ui.point_at(c);
-        let _ = ui.simulate([
-            press(),
-            move_to(c.x - 20.0, c.y),
-            move_to(c.x - 28.0, c.y),
-            release(),
-        ]);
+        let _ = hand_in(
+            &mut ui,
+            [
+                press(),
+                move_to(c.x - 20.0, c.y),
+                move_to(c.x - 28.0, c.y),
+                release(),
+            ],
+        );
         let second = pans(ui.into_messages());
-        assert!((second.last().unwrap() - (-0.5 - 28.0 / 80.0)).abs() < 1e-9);
+        assert!((second.last().unwrap() - (-0.5 - 24.0 / 80.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -967,29 +986,92 @@ mod tests {
         let c = Point::new(512.0, 384.0);
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
-        let _ = ui.simulate([
-            press(),
-            move_to(c.x, c.y - 20.0),
-            move_to(c.x, c.y - 36.0),
-            release(),
-        ]);
+        let _ = hand_in(
+            &mut ui,
+            [
+                press(),
+                move_to(c.x, c.y - 20.0),
+                move_to(c.x, c.y - 36.0),
+                release(),
+            ],
+        );
         let up = pans(ui.into_messages());
-        assert!((up.last().unwrap() - 36.0 / 80.0).abs() < 1e-9, "{up:?}");
+        assert!((up.last().unwrap() - 32.0 / 80.0).abs() < 1e-6, "{up:?}");
         let mut ui = simulator(knob_at(0.0));
         ui.point_at(c);
-        let _ = ui.simulate([
-            press(),
-            move_to(c.x, c.y + 20.0),
-            move_to(c.x, c.y + 36.0),
-            release(),
-        ]);
+        let _ = hand_in(
+            &mut ui,
+            [
+                press(),
+                move_to(c.x, c.y + 20.0),
+                move_to(c.x, c.y + 36.0),
+                release(),
+            ],
+        );
         let down = pans(ui.into_messages());
         assert!(
-            (down.last().unwrap() + 36.0 / 80.0).abs() < 1e-9,
+            (down.last().unwrap() + 32.0 / 80.0).abs() < 1e-6,
             "{down:?}"
         );
         // Across still turns it as before.
         assert_eq!(pan_after_drag(0.0, 8.0, 0.0), 0.1);
+    }
+
+    // The press was read in the scrolled content's coordinates and the moves
+    // in the window's: 1 px of drag in a scrolled mixer went hard left.
+    #[test]
+    fn a_scrolled_knob_and_fader_answer_as_at_rest() {
+        use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+        let sent = assert_same_when_scrolled(
+            Size::new(PAN_KNOB_SIZE + 8.0, 44.0),
+            &[Point::new(17.0, 13.0)],
+            || studio_pan_knob(0.2, Msg::Pan, Msg::Commit).into(),
+        );
+        assert!(sent.contains(&Msg::Pan(0.0)), "a double click: {sent:?}");
+        // 44 of the 48 px along: 44 / 80 of the way from 0.2.
+        let to = pan_after_drag(0.2, 44.0, 0.0);
+        let panned = pans(sent.into_iter());
+        assert!(panned.iter().any(|p| (p - to).abs() < 1e-6), "{panned:?}");
+        // Its knob, and its track.
+        let presses = [Point::new(101.0, 8.0), Point::new(40.0, 8.0)];
+        let sent = assert_same_when_scrolled(Size::new(200.0, FADER_HEIGHT), &presses, || {
+            studio_fader(0.5, Msg::Level, Msg::End)
+        });
+        assert!(sent.contains(&Msg::Level(FADER_UNITY)), "{sent:?}");
+    }
+
+    // A slow drag did nothing for the 4 px of a click and then jumped by
+    // them: from C to R6, a fader by 2.5 %.
+    #[test]
+    fn a_slow_drag_goes_on_from_where_the_knob_and_the_fader_stand() {
+        use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+        let drag = |view: Element<'static, Msg>, at: Point, path: &[iced::Vector]| {
+            let mut ui = simulator(view);
+            ui.point_at(at);
+            let moves = path.iter().map(|by| move_to(at.x + by.x, at.y + by.y));
+            let _ = hand_in(
+                &mut ui,
+                [press()].into_iter().chain(moves).chain([release()]),
+            );
+            ui.into_messages()
+                .filter_map(|m| match m {
+                    Msg::Pan(v) | Msg::Level(v) => Some(v),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (across, up) = (iced::Vector::new(1.0, 0.0), iced::Vector::new(0.0, -1.0));
+        for (value, far) in [(0.0, 60), (-0.6, 25), (0.6, 25)] {
+            for way in [across, up] {
+                assert_goes_on(value, way, 1.0 / 80.0, far, |path| {
+                    drag(knob_at(value), Point::new(512.0, 384.0), path)
+                });
+            }
+        }
+        // The 200 px fader at 0.5, its knob held 3 px off its centre.
+        assert_goes_on(0.5, across, 1.0 / 200.0, 100, |path| {
+            drag(fader(), Point::new(103.0, 8.0), path)
+        });
     }
 
     #[test]
@@ -1168,7 +1250,10 @@ mod tests {
     fn a_mouse_drag_still_sets_the_level() {
         let mut ui = simulator(fader());
         ui.point_at(Point::new(100.0, 8.0));
-        let _ = ui.simulate([press(), move_to(120.0, 8.0), move_to(140.0, 8.0), release()]);
+        let _ = hand_in(
+            &mut ui,
+            [press(), move_to(120.0, 8.0), move_to(140.0, 8.0), release()],
+        );
         let messages: Vec<_> = ui.into_messages().collect();
         let levels: Vec<f64> = messages
             .iter()
@@ -1201,10 +1286,10 @@ mod tests {
     #[test]
     fn a_press_on_the_knob_holds_it_where_it_was_grabbed() {
         // The knob of the 200 px fader at 0.5 is at x 100; pressed 3 px
-        // right of its centre, then moved 20 px right.
+        // right of its centre, then moved 24 px right: 20 past a click's 4.
         let mut ui = simulator(fader());
         ui.point_at(Point::new(103.0, 8.0));
-        let _ = ui.simulate([press(), move_to(123.0, 8.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(127.0, 8.0), release()]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert!(matches!(messages[0], Msg::Level(v) if (v - 0.6).abs() < 1e-6));
@@ -1214,7 +1299,7 @@ mod tests {
         let click = |x: f32| {
             let mut ui = simulator(fader());
             ui.point_at(Point::new(x, 8.0));
-            let _ = ui.simulate([press(), move_to(x + 3.0, 8.0), release()]);
+            let _ = hand_in(&mut ui, [press(), move_to(x + 3.0, 8.0), release()]);
             ui.into_messages().collect::<Vec<_>>()
         };
         assert_eq!(click(97.0), []);
@@ -1269,7 +1354,7 @@ mod tests {
         ui.point_at(Point::new(100.0, 8.0));
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(unhurried_tick(), || {
-            ui.simulate([press(), move_to(80.0, 8.0), release()])
+            hand_in(&mut ui, [press(), move_to(76.0, 8.0), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),

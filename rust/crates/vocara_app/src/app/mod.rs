@@ -83,6 +83,7 @@ use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
 use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyboard_back::{self, Asked};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::last_press;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
@@ -272,6 +273,8 @@ struct OpenDialog {
     /// Which dialog the app opened it as (the count opened before it): its
     /// widget state is its own, whichever dialog had its slot before.
     serial: u64,
+    /// From when on a field let go of the keyboard to it (`keyboard_back`).
+    asked: Asked,
     /// The same request made again while it was up (`apply`): each answered
     /// as dismissed, after it is.
     repeats: Vec<Box<dyn FnOnce() -> Message + Send>>,
@@ -394,6 +397,7 @@ impl Running {
             on_result,
             motion: DialogMotion::opening(Instant::now()),
             serial: self.dialogs_opened,
+            asked: keyboard_back::asked(),
             repeats: Vec::new(),
             leaving,
         });
@@ -1262,6 +1266,7 @@ impl App {
                     state,
                     on_result,
                     mut motion,
+                    asked,
                     repeats,
                     leaving,
                     ..
@@ -1284,7 +1289,10 @@ impl App {
                     }
                 };
                 let repeats: Vec<_> = repeats.into_iter().map(|r| self.update(r())).collect();
-                Task::batch(std::iter::once(answered).chain(repeats))
+                // The field it was asked over has the keyboard again, before
+                // what the answer gives it to (another dialog's field).
+                let answered = Task::batch(std::iter::once(answered).chain(repeats));
+                keyboard_back::since(asked).chain(answered)
             }
             // The update dialog stays open: its URL is the fallback.
             DialogStep::OpenUrl(url) => open_url_task(url),

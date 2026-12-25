@@ -116,6 +116,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogResult};
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
+use crate::ui::core::widgets::keyboard_back;
 use crate::ui::core::widgets::on_escape::{on_escape, on_escape_back};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -320,9 +321,10 @@ pub struct EditForm {
     exercises: text_editor::Content,
     acoustic: text_editor::Content,
     dirty: bool,
-    /// The field last typed or clicked in (the Name field, which takes the
-    /// keyboard as the form opens, until then): the one "Keep editing"
-    /// gives the keyboard back to, which the press on Cancel took.
+    /// The field last typed in (the Name field, which takes the keyboard as
+    /// the form opens, until then): the one "Keep editing" gives the
+    /// keyboard to where the window has drawn the form anew since the user
+    /// was in it (a quit asked from Settings, over it).
     last_field: widget::Id,
     /// Why Save refused the name (none, another technique's), until it is
     /// edited: the Name field is marked with it.
@@ -744,7 +746,7 @@ impl TechniqueDetailScreen {
                 if confirmed {
                     self.discard(&mut step);
                 } else {
-                    self.focus_last_field(&mut step);
+                    self.give_keyboard_back(&mut step);
                 }
             }
             Message::Save => self.save(&mut step),
@@ -752,8 +754,9 @@ impl TechniqueDetailScreen {
             Message::SaveFailed(Some(false)) => {
                 let files = self.vm.unsaved_recordings();
                 step.task(show_in_finder(files.into_iter().map(Into::into).collect()));
+                self.give_keyboard_back(&mut step);
             }
-            Message::SaveFailed(None) => {}
+            Message::SaveFailed(None) => self.give_keyboard_back(&mut step),
             Message::RecordingKept { path, show } => {
                 if show {
                     step.task(show_in_finder(vec![path.into()]));
@@ -949,7 +952,7 @@ impl TechniqueDetailScreen {
                 .body(RECORDING_KEPT_BODY)
                 .confirm_label(SHOW_IN_FINDER)
                 .cancel_label(CLOSE)
-                .destructive(false);
+                .harmless();
             step.update.dialog = Update::dialog(dialog, move |r| Message::RecordingKept {
                 path,
                 show: r.confirmed(),
@@ -978,7 +981,7 @@ impl TechniqueDetailScreen {
             ))
             .confirm_label(TRY_AGAIN)
             .cancel_label(SHOW_IN_FINDER)
-            .destructive(false)
+            .harmless()
             .answered_by_buttons();
         step.update.dialog = Update::dialog(dialog, |r| {
             Message::SaveFailed(match r {
@@ -1078,11 +1081,13 @@ impl TechniqueDetailScreen {
         self.discard(step);
     }
 
-    /// "Keep editing" in the unsaved-changes dialog: the field the user was
-    /// in takes the keyboard back. Typing after it went nowhere.
-    fn focus_last_field(&self, step: &mut Step) {
+    /// "Keep editing" in the unsaved-changes dialog, or the form kept as a
+    /// save failed: the field that had the keyboard last has it again, its
+    /// caret where it was (`keyboard_back`). The field last typed in took
+    /// it, and what was typed next, from the one the user had gone on to.
+    fn give_keyboard_back(&self, step: &mut Step) {
         if let Some(form) = self.form.as_deref().filter(|_| self.edit_view()) {
-            step.task(widget::operation::focus(form.last_field.clone()));
+            step.task(keyboard_back::to_the_last(form.last_field.clone()));
         }
     }
 
@@ -1536,7 +1541,7 @@ impl Screen for TechniqueDetailScreen {
 
     fn keep_editing(&mut self, _services: &Services) -> Update<Message> {
         let mut step = Step::new();
-        self.focus_last_field(&mut step);
+        self.give_keyboard_back(&mut step);
         step.into_update()
     }
 

@@ -22,9 +22,10 @@
 //! turn it into a window position.
 //!
 //! Like the popup route, the open menu is modal with no barrier color: a tap
-//! outside it (any button, released within the tap slop), Escape or the
-//! window losing the focus reports the host's `on_dismiss`, and while it is
-//! open nothing beneath sees the pointer or the keyboard. Picking a row
+//! outside it (`menu_barrier`: any button, released within the tap slop, but
+//! not the second of the double click that opened it), Escape or the window
+//! losing the focus reports the host's `on_dismiss`, and while it is open
+//! nothing beneath sees the pointer or the keyboard. Picking a row
 //! reports its action; the screen closes the menu (`close()`), then runs the
 //! action. (Dart ran a color pick before closing and every other row after;
 //! both happen in one update here.)
@@ -53,10 +54,11 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
-use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::gesture::barrier_holds;
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::{key_of, menu_just_placed};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
+use crate::ui::core::widgets::menu_barrier::MenuBarrier;
 use crate::ui::core::widgets::studio_text::{studio_text, StudioText};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::DELETED_TECHNIQUE;
 use crate::util::english::{and_list, count_of};
@@ -253,6 +255,8 @@ pub const EXPORT_TRACK: &str = "Export track\u{2026}";
 pub const DELETE_TRACK: &str = "Delete track\u{2026}";
 pub const EXPORT_CLIP: &str = "Export clip\u{2026}";
 pub const DELETE_TAKE: &str = "Delete take\u{2026}";
+/// The row that merges a take with the next lane's.
+pub const MERGE_DOWN: &str = "Merge with take below";
 pub const DELETE_BUS: &str = "Delete bus\u{2026}";
 pub const DELETE_CLIP: &str = "Delete clip\u{2026}";
 
@@ -312,7 +316,7 @@ pub fn track_context_menu<'a>(menu: &TrackMenu) -> Element<'a, TrackAction> {
     if menu.is_vocal && menu.can_merge_down {
         rows = rows.push(menu_row(
             Some(Icon::Combine),
-            "Merge with take below",
+            MERGE_DOWN,
             TrackAction::MergeDown,
         ));
     }
@@ -1430,18 +1434,18 @@ pub fn menu_position(at: Point, menu: Size, window: Size) -> Point {
     )
 }
 
-/// The host's memory: where the last press inside it landed, and a tap on
-/// the barrier in flight.
+/// The host's memory: where the last press inside it landed, and the open
+/// menu's barrier.
 #[derive(Debug, Default)]
 struct HostState {
     /// The last press inside the host, from its top-left.
     press: Option<Vector>,
-    /// A tap on the barrier (outside the open menu) in flight: its release
-    /// within the tap slop dismisses (Flutter's barrier dismisses on
-    /// a tap's up, of any button).
-    barrier: AnyTap,
+    /// What lies around the open menu, a tap on which dismisses it.
+    barrier: MenuBarrier,
     /// Whether the menu was open at the last rebuild.
     open: bool,
+    /// Which menu that was ([`MenuHost::showing`]).
+    which: Option<u64>,
     /// The menu just opened: its next layout scrolls its current item into
     /// view (`mixer_shared::reveal_current`), as the inspector's menus
     /// open. The interpretations' opened at their top, the current one
@@ -1468,7 +1472,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     fn state(&self) -> tree::State {
         let open = self.menu.is_some();
         tree::State::new(HostState {
+            barrier: MenuBarrier::opened(),
             open,
+            which: self.which,
             reveal: open,
             ..HostState::default()
         })
@@ -1484,8 +1490,13 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<HostState>();
         let open = self.menu.is_some();
-        state.reveal |= open && !state.open;
+        let opens = open && !state.open;
+        state.reveal |= opens;
+        if opens || state.which != self.which {
+            state.barrier = MenuBarrier::opened();
+        }
         state.open = open;
+        state.which = self.which;
         tree.children.resize_with(2, Tree::empty);
         tree.children[0].diff(&self.content);
         match &self.menu {
@@ -1560,17 +1571,12 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
             viewport,
         );
         let state = tree.state.downcast_mut::<HostState>();
-        if self.menu.is_none() {
-            state.barrier = AnyTap::default();
-        }
         // Every press inside counts, the ones a child took too (the ⋯
         // button's tap-down): the last one opened the menu.
         let bounds = layout.bounds();
         let pressed = match event {
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => cursor.position_over(bounds),
-            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
-                bounds.contains(*position).then_some(*position)
-            }
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => cursor.position_over(bounds),
             _ => None,
         };
         if let Some(p) = pressed {
@@ -1654,7 +1660,7 @@ struct OpenMenu<'a, 'b, M> {
     menu: &'b mut Element<'a, M>,
     tree: &'b mut Tree,
     at: Point,
-    barrier: &'b mut AnyTap,
+    barrier: &'b mut MenuBarrier,
     reveal: &'b mut bool,
     /// What the menu shows under the pointer (`HostState::own`).
     own: &'b mut mouse::Interaction,
@@ -1761,7 +1767,6 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
         let Some(menu) = layout.children().next() else {
             return;
         };
-        let outside = |p: Point| !menu.bounds().contains(p);
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -1778,8 +1783,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for OpenMenu<'_, '_, M> {
             _ => {
                 // The barrier: a tap outside the menu, of any button, on its
                 // release within the tap slop.
-                let (tapped, taken) =
-                    any_tap_event(self.barrier, event, outside, cursor.position());
+                let (tapped, taken) = self.barrier.event(event, menu.bounds(), cursor, shell);
                 if tapped {
                     shell.publish(self.on_dismiss.clone());
                 }

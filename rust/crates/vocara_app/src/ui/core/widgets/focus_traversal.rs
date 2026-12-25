@@ -63,6 +63,7 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::keyboard::{self, key::Named};
 use iced::{mouse, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
+use super::keyboard_back::LetGo;
 use super::text_field::{editor, input};
 
 /// A field the traversal can move the focus to: the state of one of the
@@ -77,11 +78,17 @@ pub trait Traversable {
     fn focus_by_traversal(&mut self);
     /// The traversal moves the focus away from it.
     fn unfocus_by_traversal(&mut self);
+    /// When it last let go of the focus, if it has had it
+    /// (`keyboard_back`).
+    fn let_go(&self) -> Option<LetGo>;
+    /// It has the focus again (`keyboard_back`), its caret and its selection
+    /// where they were.
+    fn focus_again(&mut self);
 }
 
 /// The traversable state behind an operation's `custom` call, if it is a
 /// text field's.
-fn traversable(state: &mut dyn Any) -> Option<&mut dyn Traversable> {
+pub(super) fn traversable(state: &mut dyn Any) -> Option<&mut dyn Traversable> {
     if state.is::<input::State>() {
         return state
             .downcast_mut::<input::State>()

@@ -209,7 +209,9 @@ SkParagraph does), and keep the version iced's renderers use.
   a press first, a touch carries its place) and, on macOS, the time of the
   `NSEvent` AppKit is dispatching when it is the one winit made a mouse
   button's event of (its type and `buttonNumber`, read before a
-  control-click becomes the right button's; `gesture::button_time`);
+  control-click becomes the right button's; `gesture::button_time`), none
+  where it carries none (a timestamp of 0, as a program that posts one may
+  leave it; `gesture::time_at`);
   `gesture::update_pass` hands each button's press or release and each
   finger's press, lift or loss to the interface in an update of its own,
   and the events between them a run at a time, each with the arrival of

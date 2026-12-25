@@ -60,6 +60,7 @@ use vocara_model::models::audio_fx::FxKind;
 
 use super::Message;
 use crate::ui::core::motion::{Curve, Lerp};
+use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::song_practice_detail::widgets::mixer_shared::diff_keyed;
 
 /// How long a card takes to slide aside, and the dropped one to land
@@ -358,13 +359,6 @@ fn drag_offsets(layout: Layout<'_>, drag: Drag) -> Vec<f32> {
         slot += 1;
     }
     offsets
-}
-
-fn pointer(cursor: mouse::Cursor) -> Option<Point> {
-    match cursor {
-        mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => Some(p),
-        mouse::Cursor::Unavailable => None,
-    }
 }
 
 /// The card whose handle is under `p`.
@@ -705,6 +699,13 @@ mod tests {
 
     fn release() -> Event {
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    #[test]
+    fn a_scrolled_chain_is_reordered_as_at_rest() {
+        use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+        let handles = [Point::new(5.0, 5.0), Point::new(5.0, 85.0)];
+        assert_same_when_scrolled(Size::new(100.0, 120.0), &handles, || view(ABC));
     }
 
     #[test]

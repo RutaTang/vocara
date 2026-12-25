@@ -8,6 +8,7 @@ use iced::{mouse, Event, Point, Settings, Size};
 use iced_test::Simulator;
 
 use super::*;
+use crate::ui::core::widgets::gesture::testing::{assert_same_when_scrolled, hand_in};
 
 const TIMELINE_MS: i64 = 10_000;
 const SCREEN_W: f32 = 800.0;
@@ -107,7 +108,7 @@ fn seeks(messages: &[Message]) -> Vec<i64> {
 fn run(r: RulerBar, at: Point, events: Vec<Event>) -> Vec<Message> {
     let mut ui = pump(r);
     ui.point_at(at);
-    let _ = ui.simulate(events);
+    let _ = hand_in(&mut ui, events);
     ui.into_messages().collect()
 }
 
@@ -128,6 +129,16 @@ fn a_click_on_a_loop_handle_still_seeks() {
     let expected = 3.0 / f64::from(LANE_W) * TIMELINE_MS as f64;
     assert!((s[0] as f64 - expected).abs() <= 2.0, "{s:?} vs {expected}");
     assert!(starts(&messages).is_empty());
+}
+
+#[test]
+fn a_scrolled_ruler_answers_as_at_rest() {
+    let presses = [at(2000.0), at(5000.0), at(8000.0)];
+    let messages = assert_same_when_scrolled(Size::new(SCREEN_W, RULER_HEIGHT), &presses, || {
+        ruler_bar(ruler(0, TIMELINE_MS, 2000, 8000))
+    });
+    assert!(!starts(&messages).is_empty() && !ends(&messages).is_empty());
+    assert!(!seeks(&messages).is_empty());
 }
 
 /// The ruler with Loop off (its region still set, as the default one is).
@@ -380,11 +391,14 @@ fn a_press_that_strays_up_or_down_is_neither_a_tap_nor_a_scrub() {
     let from = at(4000.0);
     let mut ui = pump(ruler(0, TIMELINE_MS, 0, TIMELINE_MS));
     ui.point_at(from);
-    let _ = ui.simulate([
-        press(),
-        move_to(Point::new(from.x, from.y + 30.0)),
-        release(),
-    ]);
+    let _ = hand_in(
+        &mut ui,
+        [
+            press(),
+            move_to(Point::new(from.x, from.y + 30.0)),
+            release(),
+        ],
+    );
     assert!(ui.into_messages().next().is_none());
 }
 

@@ -324,6 +324,7 @@ impl Vm {
             running: self.running,
             ended_until: None,
             playable: self.playable,
+            times_lyrics: self.playable && (self.running || self.position_ms > 0),
             selected_track: self.track.as_ref(),
             selected_track_notes: self.track.as_ref().map_or(&[], |t| &t.notes),
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
@@ -1194,6 +1195,8 @@ fn short_panel(mode: LyricsMode, height: f32) -> (Vm, LyricsPanelState, PanelUi)
     let mut vm = Vm::reading(twelve_lines());
     vm.text = "line 0\nline 1".into();
     vm.set_lyrics_mode(mode);
+    // The song plays: Tap and the lines are live.
+    vm.running = true;
     let mut state = LyricsPanelState::new();
     let mut ui = PanelUi::new(Size::new(1440.0, height));
     sync(&mut ui, &mut state, &vm);
@@ -1408,30 +1411,45 @@ fn a_revealed_line_sits_at_its_alignment_within_the_list() {
 }
 
 #[test]
-fn the_sync_list_recentres_its_target_on_each_notification_not_when_built() {
+fn the_sync_list_centres_its_target_as_it_opens_and_as_the_target_changes() {
     let mut vm = Vm::reading(twelve_lines());
     vm.set_lyrics_mode(LyricsMode::Sync);
+    vm.sync_index = 5;
     let mut state = LyricsPanelState::new();
-    assert!(with_data!(vm, data, { state.sync_requests(&data) }).is_empty());
-    // A position tick is no notification.
-    vm.position_ms = 500;
-    assert!(with_data!(vm, data, { state.sync_requests(&data) }).is_empty());
-    vm.sync_index = 7;
-    vm.revision += 1;
-    let requests = with_data!(vm, data, { state.sync_requests(&data) });
-    assert_eq!(
-        requests,
-        vec![PanelRequest::Reveal {
+    let centred = |state: &mut LyricsPanelState, vm: &Vm| {
+        let requests = with_data!(vm, data, { state.sync_requests(&data) });
+        let line = |i| PanelRequest::Reveal {
             list: state.list_id(List::Sync),
-            line: state.line_id(List::Sync, 7),
+            line: state.line_id(List::Sync, i),
             alignment: 0.5,
             motion: ScrollMotion::SYNC,
-        }]
-    );
-    // Past the last line: nothing to reveal.
+        };
+        match requests.as_slice() {
+            [] => None,
+            [one] => Some((0..12).position(|i| line(i) == *one).expect("a line")),
+            more => panic!("{more:?}"),
+        }
+    };
+    assert_eq!(centred(&mut state, &vm), Some(5), "opened on it");
+    // A position tick is no notification.
+    vm.position_ms = 500;
+    assert_eq!(centred(&mut state, &vm), None);
+    vm.sync_index = 7;
+    vm.revision += 1;
+    assert_eq!(centred(&mut state, &vm), Some(7));
+    // A line up the list re-timed by a click: the list stays under the
+    // pointer. It ran off to the target at every notification.
+    vm.lyrics[1].time_ms = Some(500);
+    vm.revision += 1;
+    assert_eq!(centred(&mut state, &vm), None);
+    // Other words, with the target at the same place among them.
+    vm.lyrics[0].text = "other".into();
+    vm.revision += 1;
+    assert_eq!(centred(&mut state, &vm), Some(7));
+    // Past the last line: nothing to centre.
     vm.sync_index = 12;
     vm.revision += 1;
-    assert!(with_data!(vm, data, { state.sync_requests(&data) }).is_empty());
+    assert_eq!(centred(&mut state, &vm), None);
 }
 
 #[test]
@@ -2035,9 +2053,18 @@ fn the_sync_list_stamps_the_line_tapped_and_shows_its_times() {
     sync(&mut ui, &mut state, &vm);
     assert!(bounds_of(&mut ui, &state, &vm, "1:01.23").is_some());
     assert!(bounds_of(&mut ui, &state, &vm, "—").is_some());
+    // Stopped at the start: no line is sung there.
+    for label in ["line 3", "Tap"] {
+        assert!(tap_label(&mut ui, &state, &vm, label).is_empty(), "{label}");
+    }
+    vm.running = true;
     assert_eq!(
         tap_label(&mut ui, &state, &vm, "line 3"),
         vec![Message::StampLyricAt(3)]
+    );
+    assert_eq!(
+        tap_label(&mut ui, &state, &vm, "Tap"),
+        vec![Message::StampNextLyric]
     );
 }
 
@@ -2057,6 +2084,7 @@ fn a_cut_sync_line_reads_whole_in_a_tooltip() {
     lines[2] = LyricLine::new(long.clone(), None);
     let mut vm = Vm::reading(lines);
     vm.set_lyrics_mode(LyricsMode::Sync);
+    vm.running = true;
     let mut state = LyricsPanelState::new();
     let size = Size::new(300.0, 600.0);
     let mut ui = PanelUi::new(size);

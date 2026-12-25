@@ -44,9 +44,9 @@ use crate::ui::core::widgets::controls::{
     ghost_button, msr_button, popup_button, secondary_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
-use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::painter::{color_key, Drawn, KeyedCache};
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
@@ -160,6 +160,7 @@ pub(super) fn panel_data<'a>(
         playable: vm
             .practice()
             .is_some_and(|p| p.plays_anything(vm.mixer().play_reference())),
+        times_lyrics: vm.times_lyrics(),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))
@@ -1327,11 +1328,12 @@ fn catch_up_guard(
             None => (FINISHING_SAVE.to_string(), WAIT_FOR_SAVE),
             Some(i) => (importing_text(i), WAIT_FOR_IMPORT),
         };
-        // Newly under the pointer, maybe, of the click that opened the page.
+        // Newly under the pointer, maybe, of the clicks that opened the page
+        // (on its card): the files it leaves out are not imported later.
         let stop = imports
             .filter(|i| !i.stopping && i.file < i.files)
             .map(|_| {
-                just_placed(
+                just_placed_to_destroy(
                     (),
                     secondary_button(STOP_IMPORTING, Some(Message::StopImports)),
                 )
@@ -2807,9 +2809,9 @@ impl canvas::Program<Message> for Scrollbar {
                 });
                 Some(canvas::Action::capture())
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let press = state.press.as_mut()?;
-                let dx = position.x - bounds.x - press.down;
+                let dx = pointer(cursor)?.x - bounds.x - press.down;
                 press.dragging |= dx.abs() > DRAG_SLOP;
                 if !press.dragging {
                     return None;
@@ -3139,6 +3141,7 @@ mod animations {
     // was no longer under the pointer either. It ends where the pointer does.
     #[test]
     fn the_timelines_scroll_bar_keeps_its_thumb_under_the_pointer() {
+        use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
         use crate::ui::song_practice_detail::widgets::live_ui::{self, LiveUi};
 
         // A quarter of a minute in view, from 15 s on.
@@ -3156,6 +3159,8 @@ mod animations {
                 .height(Length::Fill)
                 .into()
         };
+        // In a view scrolled both ways, as at rest.
+        assert_same_when_scrolled(size, &[at], view);
         let panned = |dxs: &[f32]| -> i64 {
             let moves = dxs.iter().map(|dx| live_ui::move_to(at.x + dx, at.y));
             let events = [live_ui::move_to(at.x, at.y), live_ui::press()]

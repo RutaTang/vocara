@@ -29,7 +29,9 @@
 //!   clamped to its range (a move against an end shows the bar, as the
 //!   overscroll notification did); with others, nothing moves until one is
 //!   past `kTouchSlop` (18 px, the trackpad's hit slop) along its axis,
-//!   the innermost first on a tie, and the move that takes the view's past
+//!   the innermost first on a tie (but for one at its end that way, which
+//!   leaves the swipe to a view around it, as on the Mac: Flutter's kept
+//!   it, and nothing moved), and the move that takes the view's past
 //!   starts its drag without moving it (`DragStartBehavior.start`). When
 //!   the fingers lift, the drag's velocity
 //!   (`MacOSScrollViewFlingVelocityTracker`, a fling past 18 px and
@@ -47,7 +49,15 @@
 //!   `pointerAxisModifiers`, a signal being a mouse's), at once and within
 //!   the range (`pointerScroll`: a line 40 px, as the embedder sent it, a
 //!   precise device's point a pixel); one that would not move the view
-//!   goes on to what lies around it.
+//!   goes on to what lies around it. A wheel's scroll has no start or end
+//!   as a swipe has, only its signals: those that follow one another within
+//!   [`SAME_SCROLL`], while the pointer rests, no modifier comes or goes and
+//!   no button is pressed, are one scroll, and one that moved the view stays
+//!   the view's, whatever its content brings under the pointer, as on the
+//!   Mac. Flutter asked anew at each signal: the page stopped at the first
+//!   text field that slid under the pointer, whose text then scrolled to its
+//!   end, and the inspector at the EQ, where the next notches changed a
+//!   band's Q.
 //! - **An inertia cancel** (a finger touching the trackpad less than 50 ms
 //!   after macOS's momentum last moved, once per momentum: `pan_zoom`)
 //!   where the pointer is over the view stops what moves it where its last
@@ -68,7 +78,7 @@
 //!
 //! # The scrollbar
 //!
-//! A vertical view under [`Fading::fading`] takes the scrollbar Flutter's
+//! A view under [`Fading::fading`] takes the scrollbar Flutter's
 //! desktop scroll behavior put on every vertical scrollable (Material's
 //! `Scrollbar` over `RawScrollbar`, with a mouse), drawn and driven here
 //! over the iced scrollable, whose own scrollbar is hidden
@@ -110,6 +120,11 @@
 //!   (`handleTrackTapDown`). Hidden, the bar takes no press: the content
 //!   under it does.
 //! - A view with nothing to scroll shows none.
+//! - One that scrolls across ([`ScrollView::horizontal`]) has it along its
+//!   bottom, all of this turned with it ([`Axis::turn`]). Material's gave
+//!   such a view none, so nothing said that the mixer's strips, or its
+//!   master, went on out of sight. A wheel that turns down scrolls across
+//!   on its track, where nothing else is meant.
 //! - One made [`FadingScrollable::always_shown`] has its thumb up at rest as
 //!   well (`Scrollbar.thumbVisibility`), whenever there is something to
 //!   scroll: the bar neither fades nor is brought in.
@@ -120,10 +135,10 @@
 //! frames only while something moves, or for one when the bar is due to
 //! fade.
 //!
-//! Material's scroll behavior gave a horizontal scrollable no scrollbar, and
-//! `ScrollConfiguration(scrollbars: false)` took it off a vertical one:
-//! those are a [`ScrollView`] as it is ([`no_scrollbar`],
-//! [`ScrollView::horizontal`]), scrolling as above with no bar.
+//! `ScrollConfiguration(scrollbars: false)` took the bar off a vertical view,
+//! and Material's scroll behavior gave a horizontal one none: those are a
+//! [`ScrollView`] as it is ([`no_scrollbar`], [`ScrollView::horizontal`]),
+//! scrolling as above with no bar.
 //!
 //! - The wheel over the shown track is the bar's (`_receivedPointerSignal`,
 //!   the content and the view's own listener under the track out of the
@@ -225,6 +240,13 @@ const MIN_OVERSCROLL_LENGTH: f32 = 18.0;
 /// the pointer (`_kMinInteractiveSize`).
 const MIN_INTERACTIVE_SIZE: f32 = 48.0;
 
+/// The longest between two signals of one wheel's scroll, as iced's own
+/// scroll views count one: within Chromium's half a second, a slow hand's
+/// next notch still went to the EQ under the pointer.
+pub const SAME_SCROLL: Duration = Duration::from_millis(1500);
+/// How far the pointer may move from where the scroll began (Chromium's).
+const SAME_SCROLL_SLOP: f32 = 10.0;
+
 /// Less overflow than this is nothing to scroll (`precisionErrorTolerance`,
 /// widened to absorb f32 layout noise).
 const PRECISION: f32 = 1e-3;
@@ -236,10 +258,14 @@ fn near() -> f32 {
 }
 
 /// How far a scroll signal's `delta` over the shown track scrolls the view
-/// down (the bar's `_pointerSignalEventDelta`: the vertical scroll delta,
-/// no axis flipped for Shift).
-fn wheel_on_track(delta: mouse::ScrollDelta, modifiers: keyboard::Modifiers) -> f32 {
-    pan_zoom::scroll_delta(delta, modifiers.shift()).y
+/// along `axis` (the bar's `_pointerSignalEventDelta`: the vertical scroll
+/// delta, no axis flipped for Shift); across, by the vertical one too.
+fn wheel_on_track(delta: mouse::ScrollDelta, modifiers: keyboard::Modifiers, axis: Axis) -> f32 {
+    let delta = pan_zoom::scroll_delta(delta, modifiers.shift());
+    match axis {
+        Axis::Horizontal if delta.x != 0.0 => delta.x,
+        _ => delta.y,
+    }
 }
 
 /// The axis a scroll view scrolls along (`Scrollable.axis`).
@@ -275,6 +301,23 @@ impl Axis {
             (Axis::Vertical, false) | (Axis::Horizontal, true) => delta.y,
             (Axis::Vertical, true) | (Axis::Horizontal, false) => delta.x,
         }
+    }
+
+    /// `at` as the bar has it, which is a vertical view's: its place along
+    /// the axis down, the one across it to the right. (Turned twice, a point
+    /// is back where it was.)
+    fn turn(self, at: Point) -> Point {
+        match self {
+            Axis::Vertical => at,
+            Axis::Horizontal => Point::new(at.y, at.x),
+        }
+    }
+
+    /// [`Axis::turn`], for a rectangle.
+    fn turn_rectangle(self, of: Rectangle) -> Rectangle {
+        let (at, to) = (of.position(), of.position() + of.size().into());
+        let (at, to) = (self.turn(at), self.turn(to));
+        Rectangle::new(at, Size::new(to.x - at.x, to.y - at.y))
     }
 
     /// The iced scrollable's direction, its own scrollbar hidden.
@@ -348,8 +391,7 @@ impl<'a, M: 'a> ScrollView<'a, M> {
         self
     }
 
-    /// Scrolls across (`scrollDirection: Axis.horizontal`): Material's
-    /// scroll behavior gave such a view no scrollbar.
+    /// Scrolls across (`scrollDirection: Axis.horizontal`).
     pub fn horizontal(mut self) -> Self {
         self.axis = Axis::Horizontal;
         self
@@ -377,7 +419,7 @@ pub fn no_scrollbar<M>(view: ScrollView<'_, M>) -> ScrollView<'_, M> {
 }
 
 /// `view` under the app's scrollbar (`theme::scrollbar`), as the module
-/// docs say. It scrolls vertically.
+/// docs say.
 pub fn fading_scrollbar<'a, M: 'a>(view: ScrollView<'a, M>) -> Element<'a, M> {
     fading_scrollbar_with(view, theme::scrollbar)
 }
@@ -389,39 +431,39 @@ pub fn fading_scrollbar_with<'a, M: 'a>(
     view: ScrollView<'a, M>,
     style: impl Fn(&Theme, Status) -> Style + 'a,
 ) -> Element<'a, M> {
-    with_bar(view.scrollable, style, false)
+    with_bar(view, style, false)
 }
 
-/// `scrollable`, probed, scrolling vertically under the bar `style` gives,
-/// up at rest as well if `always`.
+/// `view` under the bar `style` gives, up at rest as well if `always`.
 fn with_bar<'a, M: 'a>(
-    scrollable: Scrollable<'a, M>,
+    view: ScrollView<'a, M>,
     style: impl Fn(&Theme, Status) -> Style + 'a,
     always: bool,
 ) -> Element<'a, M> {
     let style: SharedStyle<'a> = Rc::new(style);
     let looks = Rc::clone(&style);
     // The iced scrollable draws its container; its own scrollbar is hidden.
-    let scrollable = scrollable
-        .direction(Axis::Vertical.direction())
+    let scrollable = view
+        .scrollable
+        .direction(view.axis.direction())
         .style(move |theme, status| looks(theme, status));
     Element::new(FadingScrollbar {
         scrollable: scrollable.into(),
         style: Some(style),
         always,
-        axis: Axis::Vertical,
+        axis: view.axis,
     })
 }
 
 /// A scroll view that will take the fading scrollbar, still taking its
 /// size: what [`Fading::fading`] makes of one, to finish as the view was.
 pub struct FadingScrollable<'a, M> {
-    scrollable: Scrollable<'a, M>,
+    view: ScrollView<'a, M>,
     style: scrollable::StyleFn<'a, Theme>,
     always: bool,
 }
 
-impl<M> FadingScrollable<'_, M> {
+impl<'a, M: 'a> FadingScrollable<'a, M> {
     /// Keeps the thumb up at rest (`Scrollbar.thumbVisibility`): for a view
     /// that ends at something pinned over the rest of its content, where a
     /// row cut there looked broken, or as if it were the last.
@@ -431,30 +473,28 @@ impl<M> FadingScrollable<'_, M> {
     }
 
     pub fn width(mut self, width: impl Into<Length>) -> Self {
-        self.scrollable = self.scrollable.width(width);
+        self.view = self.view.width(width);
         self
     }
 
     pub fn height(mut self, height: impl Into<Length>) -> Self {
-        self.scrollable = self.scrollable.height(height);
+        self.view = self.view.height(height);
         self
     }
 }
 
 impl<'a, M: 'a> From<FadingScrollable<'a, M>> for Element<'a, M> {
     fn from(fading: FadingScrollable<'a, M>) -> Self {
-        with_bar(fading.scrollable, fading.style, fading.always)
+        with_bar(fading.view, fading.style, fading.always)
     }
 }
 
-/// `.fading()` on a [`ScrollView`] that Material's desktop scroll behavior
-/// gave a scrollbar.
+/// `.fading()` on a [`ScrollView`] that has a scrollbar.
 pub trait Fading<'a, M> {
-    /// Under the app's scrollbar (see the module docs), scrolling
-    /// vertically.
+    /// Under the app's scrollbar (see the module docs).
     fn fading(self) -> FadingScrollable<'a, M>;
 
-    /// Under the scrollbar `style` gives, scrolling vertically.
+    /// Under the scrollbar `style` gives.
     fn fading_with(self, style: impl Fn(&Theme, Status) -> Style + 'a) -> FadingScrollable<'a, M>;
 }
 
@@ -464,9 +504,8 @@ impl<'a, M: 'a> Fading<'a, M> for ScrollView<'a, M> {
     }
 
     fn fading_with(self, style: impl Fn(&Theme, Status) -> Style + 'a) -> FadingScrollable<'a, M> {
-        debug_assert_eq!(self.axis, Axis::Vertical, "the bar is a vertical view's");
         FadingScrollable {
-            scrollable: self.scrollable,
+            view: self,
             style: Box::new(style),
             always: false,
         }
@@ -694,7 +733,8 @@ fn thumb_color(
     }
 }
 
-/// What `ScrollbarPainter` lays out for a frame, in window coordinates.
+/// What `ScrollbarPainter` lays out for a frame, in the window's coordinates
+/// as the view's axis turns them ([`Axis::turn`]): a vertical bar's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Bar {
     /// Where the thumb runs, with its margins (`_trackRect`).
@@ -836,6 +876,15 @@ struct Pan {
     drag: Option<PanDrag>,
 }
 
+/// A wheel's scroll that moves the view: its last signal's time, where the
+/// pointer was as it began, and with what modifiers held.
+#[derive(Debug, Clone, Copy)]
+struct Turning {
+    last: Instant,
+    from: Point,
+    modifiers: keyboard::Modifiers,
+}
+
 /// Where the view's drag recognizer is on a gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -879,6 +928,7 @@ struct Pending {
 /// The view's state: its scroll position's (`ScrollPosition`'s activity)
 /// and its bar's (`RawScrollbarState`'s and Material's).
 struct State {
+    axis: Axis,
     /// The view has a bar.
     has_bar: bool,
     /// The bar stays up at rest: its thumb neither fades in nor out.
@@ -918,6 +968,8 @@ struct State {
     asked: u64,
     /// The pan-zoom gesture last started over the view.
     pan: Option<Pan>,
+    /// The wheel's scroll that last moved the view.
+    turning: Option<Turning>,
 }
 
 /// `controller` is heading in or in (`isForwardOrCompleted`).
@@ -942,8 +994,9 @@ fn button_bit(button: mouse::Button) -> u8 {
 }
 
 impl State {
-    fn new(has_bar: bool, always: bool) -> Self {
+    fn new(axis: Axis, has_bar: bool, always: bool) -> Self {
         Self {
+            axis,
             has_bar,
             always,
             fade: Controller::new(FADE, FADE),
@@ -963,6 +1016,7 @@ impl State {
             modifiers: keyboard::Modifiers::default(),
             asked: show_on_screen::asked(),
             pan: None,
+            turning: None,
         }
     }
 
@@ -979,6 +1033,7 @@ impl State {
         if !self.has_bar {
             return None;
         }
+        let bounds = self.axis.turn_rectangle(bounds);
         Bar::new(bounds, content, self.pixels.unwrap_or(0.0))
     }
 
@@ -992,7 +1047,7 @@ impl State {
                 && cursor
                     .position()
                     .zip(bar)
-                    .is_some_and(|(at, bar)| bar.takes(at, shown));
+                    .is_some_and(|(at, bar)| bar.takes(self.axis.turn(at), shown));
         if taken {
             cursor.levitate()
         } else {
@@ -1126,6 +1181,32 @@ impl State {
         Some(to)
     }
 
+    /// Whether a scroll signal with the pointer at `at` goes on with the
+    /// wheel's scroll that moved the view (see the module docs).
+    fn turns_on(&mut self, at: Point, now: Instant) -> bool {
+        let Some(turning) = &mut self.turning else {
+            return false;
+        };
+        let goes_on = now.saturating_duration_since(turning.last) <= SAME_SCROLL
+            && at.distance(turning.from) < SAME_SCROLL_SLOP
+            && turning.modifiers == self.modifiers;
+        if goes_on {
+            turning.last = now;
+        } else {
+            self.turning = None;
+        }
+        goes_on
+    }
+
+    /// The wheel moved the view, the pointer at `at`: a scroll begins.
+    fn turned(&mut self, at: Option<Point>) {
+        self.turning = at.map(|from| Turning {
+            last: pan_zoom::event_time(),
+            from,
+            modifiers: self.modifiers,
+        });
+    }
+
     /// `goIdle`, as an inertia cancel's `pointerScroll(0)` (`goBallistic(0)`
     /// within the range) and the bar's `jumpTo(pixels)` went: what drove
     /// the position stops where its last frame left it, a run that was
@@ -1167,9 +1248,22 @@ impl State {
 
     /// A move of `gesture` by `along` on the axis at `time`, if the view's
     /// drag recognizer holds it (`handleEvent` for a
-    /// `PointerPanZoomUpdateEvent`): the move the view's drag makes, if
-    /// any (`Some(None)`: held, nothing moves).
-    fn pan_update(&mut self, gesture: u64, along: f32, time: Instant) -> Option<Option<f32>> {
+    /// `PointerPanZoomUpdateEvent`): the move the view's drag makes in
+    /// `0..=range`, if any (`Some(None)`: held, nothing moves).
+    fn pan_update(
+        &mut self,
+        gesture: u64,
+        along: f32,
+        time: Instant,
+        range: f32,
+    ) -> Option<Option<f32>> {
+        // Not at its end the way the move goes.
+        let pixels = self.pixels.unwrap_or(0.0);
+        let moves_on = if along > 0.0 {
+            pixels > 0.0
+        } else {
+            pixels < range
+        };
         let drag = self
             .pan_drag(gesture)
             .filter(|drag| drag.stage != Stage::Done)?;
@@ -1182,8 +1276,9 @@ impl State {
                 Some(true) => (Stage::Dragging, true),
                 // Another won: `rejectGesture`, its hold let go.
                 Some(false) => (Stage::Done, false),
-                // Past its slop it accepts; the drag starts from here.
-                None if drag.pan.abs() > TOUCH_SLOP as f32 => {
+                // Past its slop it accepts; the drag starts from here. At
+                // its end it waits, for a view around it to.
+                None if drag.pan.abs() > TOUCH_SLOP as f32 && moves_on => {
                     if drag.entry.accept() {
                         (Stage::Dragging, false)
                     } else {
@@ -1257,7 +1352,7 @@ impl State {
     /// it (`handleHover`, `handleHoverExit`).
     fn hover(&mut self, at: Option<Point>, bar: Option<Bar>) {
         let shown = self.opacity() > 0.0;
-        match at {
+        match at.map(|at| self.axis.turn(at)) {
             Some(at) => {
                 self.inside = true;
                 if bar.is_some_and(|bar| bar.hovered(at, shown)) {
@@ -1453,7 +1548,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::new(self.style.is_some(), self.always))
+        tree::State::new(State::new(self.axis, self.style.is_some(), self.always))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -1462,6 +1557,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
 
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
+        state.axis = self.axis;
         state.has_bar = self.style.is_some();
         state.always = self.always;
         tree.diff_children(std::slice::from_ref(&self.scrollable));
@@ -1552,8 +1648,10 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                 // tested then: what it lands on has it until the last is up.
                 let down = state.buttons == 0;
                 state.buttons |= button_bit(*button);
+                state.turning = None;
                 let taken = cursor
                     .position_over(bounds)
+                    .map(|at| axis.turn(at))
                     .zip(bar)
                     .filter(|(at, bar)| down && bar.takes(*at, shown));
                 state.held |= taken.is_some();
@@ -1577,7 +1675,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         state.dirty = true;
                     } else {
                         // `handleTrackTapDown`.
-                        let step = PAGE_SHARE * bounds.height;
+                        let step = PAGE_SHARE * axis.extent(bounds.size());
                         let step = if at.y > bar.thumb.y { step } else { -step };
                         let to = (pixels + step).clamp(0.0, bar.range);
                         if (to - pixels).abs() < near() {
@@ -1617,6 +1715,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                     let moved = cursor
                         .land()
                         .position()
+                        .map(|at| axis.turn(at))
                         .filter(|at| drag.live && drag.last != *at)
                         .zip(bar);
                     if let Some((at, bar)) = moved {
@@ -1656,6 +1755,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let track = cursor
                     .position()
+                    .map(|at| axis.turn(at))
                     .zip(bar)
                     .filter(|(at, bar)| bar.takes(*at, shown))
                     .map(|(_, bar)| bar);
@@ -1681,20 +1781,38 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                     _ => started.map_or(track.is_some(), |(on_track, _)| on_track),
                 };
                 let held = started.is_some_and(|(on_track, dragged)| on_track || dragged);
+                let shift = state.modifiers.shift();
+                let signal = axis.signal(pan_zoom::scroll_delta(*delta, shift), shift);
                 match (scroll_event, track) {
+                    // The wheel's scroll that moves the view goes on: the
+                    // content sees none of it, though the view is at its
+                    // end.
+                    (Scroll::Signal, None)
+                        if signal != 0.0
+                            && cursor
+                                .position_over(bounds)
+                                .is_some_and(|at| state.turns_on(at, pan_zoom::event_time())) =>
+                    {
+                        pass = false;
+                        if let Some(to) = state.pointer_scroll(signal, range) {
+                            scroll(scrollable, child, to);
+                            shell.capture_event();
+                        }
+                    }
                     (Scroll::Signal, Some(bar)) => {
                         // The shown track's: the content under it never
                         // sees the wheel. Held by a drag, the bar's own
                         // wheel waits.
                         pass = false;
-                        let dy = wheel_on_track(*delta, state.modifiers);
-                        let to = (pixels + dy).clamp(0.0, bar.range);
-                        if state.drag.is_none() && dy != 0.0 && to != pixels {
+                        let by = wheel_on_track(*delta, state.modifiers, axis);
+                        let to = (pixels + by).clamp(0.0, bar.range);
+                        if state.drag.is_none() && by != 0.0 && to != pixels {
                             // `pointerScroll`: a scroll that ends at once,
                             // anything moving the view stopped.
                             state.stop_runs();
                             scroll(scrollable, child, to);
                             state.moved(to, true);
+                            state.turned(cursor.position_over(bounds));
                             shell.capture_event();
                         }
                     }
@@ -1763,7 +1881,8 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
             // What the event scrolled.
             state.observe(read(scrollable, child, layout, renderer, axis), range);
             if let Some((scroll_event, delta)) = wheel {
-                let over = cursor.position_over(bounds).is_some();
+                let at = cursor.position_over(bounds);
+                let over = at.is_some();
                 let pixels = state.pixels.unwrap_or(0.0);
                 // `setCanDrag`, `shouldAcceptUserOffset`.
                 let can_drag = range > PRECISION || pixels != 0.0;
@@ -1774,6 +1893,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         let along = axis.signal(delta, state.modifiers.shift());
                         if let Some(to) = state.pointer_scroll(along, range) {
                             scroll(scrollable, child, to);
+                            state.turned(at);
                             held = true;
                         }
                     }
@@ -1786,7 +1906,8 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         delta,
                         time,
                     } => {
-                        if let Some(moves) = state.pan_update(gesture, axis.of(delta), time) {
+                        let along = axis.of(delta);
+                        if let Some(moves) = state.pan_update(gesture, along, time, range) {
                             held = true;
                             if let Some(to) =
                                 moves.and_then(|along| state.apply_user_offset(along, range))
@@ -1889,7 +2010,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
         renderer.with_layer(clip, |renderer| {
             renderer.fill_quad(
                 renderer::Quad {
-                    bounds: bar.thumb,
+                    bounds: self.axis.turn_rectangle(bar.thumb),
                     border: Border {
                         radius,
                         ..Border::default()

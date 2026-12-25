@@ -40,11 +40,12 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
-use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::gesture::{barrier_holds, pointer};
 use crate::ui::core::widgets::handed_on;
-use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::just_placed::menu_just_placed;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_stroked};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
+use crate::ui::core::widgets::menu_barrier::MenuBarrier;
 use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::wrap::Wrap;
 
@@ -133,7 +134,7 @@ pub fn tap<'a, M: Clone + 'a>(
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let (Some(from), Some(p)) = (*down, at.position()) {
+                if let (Some(from), Some(p)) = (*down, pointer(at)) {
                     if from.distance(p) > TAP_SLOP {
                         *down = None;
                     }
@@ -531,7 +532,7 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         let picked = Rc::new(Cell::new(false));
         Self {
             trigger: trigger.into(),
-            menu: just_placed("menu", menu_card(items, width, &picked)),
+            menu: menu_just_placed("menu", menu_card(items, width, &picked)),
             picked,
             opens,
             on_open: Vec::new(),
@@ -551,7 +552,7 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         let close = Rc::clone(&picked);
         Self {
             trigger: trigger.into(),
-            menu: just_placed(
+            menu: menu_just_placed(
                 "menu",
                 menu.map(move |a| {
                     close.set(true);
@@ -654,8 +655,8 @@ struct PopupState {
     reveal: bool,
     /// A primary press on the trigger that may become the opening tap.
     down: Option<Point>,
-    /// A tap on the open menu's barrier in flight.
-    barrier: AnyTap,
+    /// What lies around the open menu, a tap on which closes it.
+    barrier: MenuBarrier,
     /// What the open menu shows under the pointer, for the overlays it
     /// hands on to report (`handed_on`).
     own: mouse::Interaction,
@@ -758,7 +759,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
         let was_open = state.open.is_some();
         let open = |state: &mut PopupState, at: Vector, shell: &mut Shell<'_, M>| {
             state.open = Some(at);
-            state.barrier = AnyTap::default();
+            state.barrier = MenuBarrier::opened();
             shell.capture_event();
             shell.invalidate_layout();
             shell.request_redraw();
@@ -774,7 +775,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
                 }
             }
             (Opens::BelowOnTap, Event::Mouse(mouse::Event::CursorMoved { .. })) => {
-                if let (Some(from), Some(p)) = (state.down, cursor.position()) {
+                if let (Some(from), Some(p)) = (state.down, pointer(cursor)) {
                     if from.distance(p) > TAP_SLOP {
                         state.down = None;
                     }
@@ -881,11 +882,10 @@ impl<'a, M: Clone + 'a> From<PopupMenu<'a, M>> for Element<'a, M> {
     }
 }
 
-/// The open menu over the whole window: a barrier with no color
-/// (`barrierDismissible`), so a tap outside the menu (any button, landing
-/// on its release within the tap slop: `gesture::AnyTap`), Escape or the
-/// window losing the focus closes it, and nothing beneath sees the pointer
-/// or the keyboard meanwhile.
+/// The open menu over the whole window: a barrier with no color, so a tap
+/// outside the menu (`menu_barrier`: not the second of the double click that
+/// opened it), Escape or the window losing the focus closes it, and nothing
+/// beneath sees the pointer or the keyboard meanwhile.
 struct MenuOverlay<'a, 'b, M> {
     menu: &'b mut Element<'a, M>,
     tree: &'b mut Tree,
@@ -1013,13 +1013,10 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         if let Event::Window(window::Event::Unfocused) = event {
             self.close(shell);
         }
-        let bounds = menu.bounds();
-        let (tapped, taken) = any_tap_event(
-            &mut self.state.barrier,
-            event,
-            |at| !bounds.contains(at),
-            cursor.position(),
-        );
+        let (tapped, taken) = self
+            .state
+            .barrier
+            .event(event, menu.bounds(), cursor, shell);
         if tapped {
             self.close(shell);
         }

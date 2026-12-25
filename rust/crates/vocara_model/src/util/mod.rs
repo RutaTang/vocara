@@ -11,6 +11,7 @@ pub mod export_copy;
 pub mod format;
 pub mod id;
 pub mod lru_bytes_cache;
+pub mod lyrics_file;
 pub mod lyrics_format;
 pub mod name;
 pub mod spare_cores;

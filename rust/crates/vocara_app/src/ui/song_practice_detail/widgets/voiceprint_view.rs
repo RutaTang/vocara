@@ -86,7 +86,7 @@ use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::DRAG_SLOP;
+use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::painter::{color_key, draw_dots, KeyedCache, Same};
@@ -1146,7 +1146,7 @@ impl canvas::Program<Message> for SeekArea {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let down = state.down?;
-                let at = cursor.position_from(bounds.position())?;
+                let at = pointer(cursor)? - (bounds.position() - Point::ORIGIN);
                 if !state.dragging {
                     if (at.x - down.x).abs() <= DRAG_SLOP {
                         return None;

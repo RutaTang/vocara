@@ -511,6 +511,16 @@ fn added(messages: Vec<Message>) -> Vec<(i64, Option<i64>)> {
 }
 
 #[test]
+fn a_scrolled_notes_lane_answers_as_at_rest() {
+    use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+    let t = track(0, 60000);
+    let size = Size::new(LANE_W, 2.0 * LANE_CY);
+    let sent = assert_same_when_scrolled(size, &[Point::new(700.0, LANE_CY)], || notes_view(&t, 0));
+    let ranges = added(sent);
+    assert!(ranges.iter().any(|(_, end)| end.is_some()), "{ranges:?}");
+}
+
+#[test]
 fn a_right_to_left_drag_commits_an_ordered_range() {
     let t = track(0, 60000);
     let mut ui = LiveUi::new(Size::new(LANE_W, 56.0));

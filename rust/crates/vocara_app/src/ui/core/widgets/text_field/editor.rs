@@ -63,8 +63,9 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
-use super::super::gesture::Click;
+use super::super::gesture::{pointer, Click};
 use super::super::held_modifiers;
+use super::super::keyboard_back::LetGo;
 use super::super::pan_zoom::{self, Scroll, TOUCH_SLOP};
 use super::show_on_screen::{self, Request};
 use super::toolbar::{self, Item};
@@ -360,7 +361,7 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// scroll signal, only while its text overflowed (`setCanDrag`,
     /// `shouldAcceptUserOffset`); whether it is done with the event (iced's
     /// handling below takes the rest: a signal, scrolled by as far as the
-    /// app's scroll views go, in whole lines).
+    /// app's scroll views go, in whole lines). `over`: the pointer is over it.
     ///
     /// - A swipe that starts on it enters the gesture's arena, as a
     ///   single-line field's does (`input::scroll`); won, each move scrolls
@@ -372,12 +373,14 @@ impl<'a, Message> TextEditor<'a, Message> {
     ///   momentum) has nothing to stop here, the text never moving on its
     ///   own; a view around it stops.
     /// - With nothing to scroll it takes no wheel event: the view around
-    ///   it, if any, has them.
+    ///   it, if any, has them. At its text's end the way a signal goes, or a
+    ///   swipe starts out, it has nothing to scroll: a wheel over a field
+    ///   whose text overflowed stopped the page there for good.
     fn wheel(
         &self,
+        delta: mouse::ScrollDelta,
+        over: bool,
         state: &mut State,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
         renderer: &Renderer,
         sink: Sink<'_, Message>,
         shell: &mut Shell<'_, Message>,
@@ -385,16 +388,23 @@ impl<'a, Message> TextEditor<'a, Message> {
         // Whether it has lines out of view: the editor's measure counts
         // only the lines in view, so a field scrolled to its top read as
         // fitting and the wheel scrolled the page instead.
-        let overflows = {
+        let line = self.line_height_px(renderer);
+        let (overflows, up, down) = {
             let internal = self.content.0.borrow();
-            let laid = internal.editor.bounds().height;
-            laid < i32::MAX as f32
-                && overflows(&internal.editor, self.line_height_px(renderer), laid)
+            let editor = &internal.editor;
+            let laid = editor.bounds().height;
+            (
+                laid < i32::MAX as f32 && overflows(editor, line, laid),
+                !starts_in_view(editor),
+                !ends_in_view(editor, line, laid),
+            )
         };
+        // Whether the text scrolls `by` pixels down, or up under 0.
+        let scrolls = |by: f32| by > 0.0 && down || by < 0.0 && up;
         match pan_zoom::current() {
-            Scroll::Signal => !overflows,
+            Scroll::Signal => !(overflows && scrolls(pan_zoom::scroll_delta(delta, false).y)),
             Scroll::Start { gesture, time } => {
-                if overflows && cursor.is_over(bounds) {
+                if overflows && over {
                     state.pan = Some(Pan {
                         gesture,
                         pan: 0.0,
@@ -413,7 +423,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                 let mut moves = true;
                 if pan.won.is_none() {
                     pan.won = pan.entry.standing();
-                    if pan.won.is_none() && pan.pan.abs() > TOUCH_SLOP as f32 {
+                    if pan.won.is_none() && pan.pan.abs() > TOUCH_SLOP as f32 && scrolls(-delta.y) {
                         pan.won = Some(pan.entry.accept());
                         moves = false;
                     }
@@ -422,7 +432,7 @@ impl<'a, Message> TextEditor<'a, Message> {
                     Some(false) => {}
                     Some(true) if moves => {
                         // `applyUserOffset(dy)`, in lines.
-                        let lines = -delta.y / self.line_height_px(renderer) + state.partial_scroll;
+                        let lines = -delta.y / line + state.partial_scroll;
                         state.partial_scroll = lines.fract();
                         if lines.trunc() != 0.0 {
                             sink.act(
@@ -1343,6 +1353,8 @@ impl fmt::Debug for Content {
 #[derive(Debug, Default)]
 pub struct State {
     focus: Option<Focus>,
+    /// When it last let go of the focus, if it has had it.
+    let_go: Option<LetGo>,
     preedit: Option<input_method::Preedit>,
     last_click: Option<Click>,
     drag_click: Option<mouse::click::Kind>,
@@ -1448,7 +1460,9 @@ impl State {
     /// Loses the focus: its menu and its drag go, and its text goes back
     /// to its start ([`TextEditor::refit`]).
     fn blur(&mut self) {
-        self.focus = None;
+        if self.focus.take().is_some() {
+            self.let_go = Some(LetGo::now());
+        }
         self.toolbar = None;
         self.end_drag();
         self.refit = Some(Refit::Start);
@@ -1781,6 +1795,14 @@ impl crate::ui::core::widgets::focus_traversal::Traversable for State {
 
     fn unfocus_by_traversal(&mut self) {
         self.blur();
+    }
+
+    fn let_go(&self) -> Option<LetGo> {
+        self.let_go
+    }
+
+    fn focus_again(&mut self) {
+        operation::Focusable::focus(self);
     }
 }
 
@@ -2146,8 +2168,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                 // field or out of it.
                 state.toolbar = None;
             }
-            Event::Mouse(mouse::Event::WheelScrolled { .. })
-                if self.wheel(state, layout.bounds(), cursor, renderer, sink, shell) =>
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if self.wheel(
+                    *delta,
+                    cursor.is_over(layout.bounds()),
+                    state,
+                    renderer,
+                    sink,
+                    shell,
+                ) =>
             {
                 return;
             }
@@ -2478,7 +2507,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         }
                     }
 
-                    if !matches!(binding, Binding::Unfocus) {
+                    // Return does nothing in a text that cannot be edited: it
+                    // is for what the text is in (a dialog's button).
+                    let left = matches!(binding, Binding::Unfocus)
+                        || self.read_only && matches!(binding, Binding::Enter);
+                    if !left {
                         shell.capture_event();
                     }
 
@@ -2799,7 +2832,7 @@ impl<Message> Update<Message> {
                 // never scrolled up and stopped scrolling down. A double
                 // or a triple click's drag goes on by words or lines.
                 mouse::Event::CursorMoved { .. } if state.drag_click.is_some() => {
-                    let cursor_position = cursor.position()?
+                    let cursor_position = pointer(cursor)?
                         - (bounds.position() - Point::ORIGIN)
                         - Vector::new(padding.left, padding.top);
 

@@ -429,6 +429,27 @@ impl PlaybackController {
         self.ended_until
     }
 
+    /// Whether the playhead marks a place in the song, for a lyric line to be
+    /// timed by: it runs (the song plays, or a take records), has just come
+    /// to the song's end by itself ([`PlaybackController::ended_until`]), or
+    /// is paused inside the song. Stopped at the start or past the last clip,
+    /// or with nothing to play at all, it marks none: no line is sung there,
+    /// and a tap took 0:00 for the time of one line after another.
+    pub fn marks_the_song(&self, host: &dyn PlaybackHost) -> bool {
+        if host.is_recording() {
+            return true;
+        }
+        let original = host.plays_original();
+        if !host.practice().is_some_and(|p| p.plays_anything(original)) {
+            return false;
+        }
+        // The end is not known with a clip of unknown length.
+        let inside = !self.position.is_zero()
+            && (Self::tail(host).is_none()
+                || Self::song_end(host).is_some_and(|end| self.position < end));
+        inside || self.is_playing || self.ended_until.is_some_and(|until| Instant::now() < until)
+    }
+
     /// Puts off the moment [`PlaybackController::ended_until`] gives, for a
     /// test to be before it or past it however long it takes itself.
     #[cfg(test)]

@@ -2571,23 +2571,26 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     assert!(h.shows(&notice), "the snack bar shows it");
 }
 
-// The page of a practice with only the Original opens on it, so an
-// instrumental dropped on the lane found its slot taken, and became a vocal
-// take with the Accompaniment's slot empty.
-#[test]
-fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
-    let original = || {
-        let mut p = practice(vec![take("t1", "Take 1")]);
-        p.reference = Some(Arc::new(
+/// A practice of Take 1 and the Original alone, "The song".
+fn original() -> SongPractice {
+    SongPractice {
+        reference: Some(Arc::new(
             AudioTrack::new("ref", AudioTrackKind::Reference, "The song", at()).with_audio(
                 "/pool/ref.wav",
                 0,
                 60000,
                 Vec::new(),
             ),
-        ));
-        p
-    };
+        )),
+        ..practice(vec![take("t1", "Take 1")])
+    }
+}
+
+// The page of a practice with only the Original opens on it, so an
+// instrumental dropped on the lane found its slot taken, and became a vocal
+// take with the Accompaniment's slot empty.
+#[test]
+fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     let dropped = |practice, analyze, files: &[&str]| {
         let mut h = Harness::open(Setup {
             practice,
@@ -2628,6 +2631,62 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
         h.screen.snack(),
         Some(backing_set_toast("Original").as_str())
     );
+}
+
+// Landed, the Accompaniment took the lane, though the user had picked the
+// Original again since the drop, and with the song playing what was heard
+// changed in the middle of it.
+#[test]
+fn an_accompaniment_dropped_beside_the_original_leaves_a_picked_or_playing_lane_alone() {
+    let landed = |files: &[&str], meanwhile: fn(&mut Harness)| {
+        let analyze = GatedAnalyze::new();
+        let mut h = Harness::open(Setup {
+            practice: original(),
+            analyze: analyze.analyzer(),
+            ..Setup::default()
+        });
+        h.send(Message::SetPlayReference(true));
+        let lane = lane_at(&h, "The song");
+        h.drop_at(lane, files);
+        for file in 1..=files.len() {
+            h.pump_until(|_| analyze.parked() == file);
+            if file == 1 {
+                meanwhile(&mut h);
+            }
+            analyze.release_last();
+        }
+        h.settle();
+        assert!(h.practice().accompaniment.is_some());
+        h
+    };
+    let one = ["/src/a.wav"];
+    let on_original = |h: &Harness| h.vm().mixer().play_reference() && h.shows("The song");
+    let said = beside_original_toast(1);
+    // Nothing touched: the lane shows it.
+    let h = landed(&one, |_| {});
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Picked since: the Original again, or the other, which shows it.
+    let h = landed(&one, |h| {
+        h.click("Accompaniment");
+        h.click("Original");
+    });
+    assert!(on_original(&h));
+    assert_eq!(h.screen.snack(), Some(said));
+    let h = landed(&one, |h| h.click("Accompaniment"));
+    assert!(!on_original(&h));
+    assert_ne!(h.screen.snack(), Some(said));
+    // Playing: what is heard stays, and it says where the files went.
+    let play = |h: &mut Harness| {
+        h.send(Message::Transport(
+            detail_transport_bar::Message::TogglePlay,
+        ));
+        assert!(h.vm().playback().is_playing());
+    };
+    let h = landed(&["/src/a.wav", "/src/b.wav"], play);
+    assert!(on_original(&h));
+    assert_eq!(h.practice().vocal_tracks.len(), 2);
+    assert_eq!(h.screen.snack(), Some(beside_original_toast(2)));
 }
 
 /// An analysis that cannot read the files `bad` names.
@@ -2734,6 +2793,74 @@ fn a_page_reopened_on_a_drop_says_which_file_it_waits_for_and_can_stop_the_rest(
     second.settle();
     assert_eq!(second.repo.stored().vocal_tracks.len(), 2);
     assert_eq!(second.repo.stored().vocal_tracks[0].clips.len(), 1 + 2);
+}
+
+// The page can come up with Stop importing under the clicks that opened it
+// (on its card): the second or the third stopped the rest of the files, which
+// nothing imports later. One after a pause is meant.
+#[test]
+fn a_run_of_clicks_that_opens_the_page_does_not_stop_its_import() {
+    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::held_modifiers::track;
+    use crate::ui::core::widgets::last_press::{self, RUN_PAUSE};
+    use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+    use iced::mouse;
+    let analyze = GatedAnalyze::new();
+    let mut first = Harness::open(Setup {
+        analyze: analyze.analyzer(),
+        ..Setup::default()
+    });
+    let lane = lane_at(&first, "Take 1");
+    first.drop_at(lane, &FIVE);
+    first.pump_until(|_| analyze.parked() == 1);
+    first.screen.dispose(&first.services);
+    let mut page = Harness::open(Setup {
+        repo: Some(Arc::clone(&first.repo)),
+        finalizer: Some(Arc::clone(&first.finalizer)),
+        settle: false,
+        ..Setup::default()
+    });
+    page.pump_until(|h| h.vm().practice().is_some());
+    let stop = page.find(STOP_IMPORTING).expect("Stop importing");
+    let click = [
+        IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    // Which of three clicks `apart` stopped it, the first on the card.
+    let stopped = |apart: Duration| {
+        last_press::forget();
+        let t0 = Instant::now();
+        let mut window = Frames::new(page.size);
+        window.point_at(stop.bounds().center());
+        let card = || track::<Message>(iced::widget::Space::new());
+        let _ = handled_at(t0, || window.frame(card(), &click, t0));
+        (2..=3).find(|n| {
+            let at = t0 + (n - 1) * apart;
+            // The frames that put it on screen, and the last before the
+            // click: its spinner asks for every one between.
+            let ago = [
+                apart - 16 * MS,
+                apart - 32 * MS,
+                apart - 48 * MS,
+                32 * MS,
+                16 * MS,
+            ];
+            for frame in ago.map(|ago| at - ago) {
+                let _ = window.frame(track(page.screen.view()), &[], frame);
+            }
+            let (_, sent) = handled_at(at, || {
+                window.frame_messages(track(page.screen.view()), &click, at)
+            });
+            sent.iter().any(|m| matches!(m, Message::StopImports))
+        })
+    };
+    for apart in [400, 950] {
+        assert_eq!(stopped(apart * MS), None, "{apart} ms apart");
+    }
+    assert_eq!(stopped(RUN_PAUSE + 40 * MS), Some(2), "a pause");
+    page.send(Message::StopImports);
+    analyze.release_last();
+    first.settle();
 }
 
 // One file, or the last: nothing is left to stop.
@@ -2873,6 +3000,7 @@ fn a_drop_with_no_supported_audio_says_so() {
 // not be moved while it showed.
 #[test]
 fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::toolbar;
     use crate::ui::song_practice_detail::widgets::lyrics_panel;
     use iced::mouse::{Button, Event as Mouse};
@@ -2892,11 +3020,14 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
     let pan = |ui: &mut Simulator<'_, Window>, at: Point| {
         ui.point_at(at);
         let to = Point::new(at.x - 40.0, at.y);
-        let _ = ui.simulate([
-            IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
-            IcedEvent::Mouse(Mouse::CursorMoved { position: to }),
-            IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
-        ]);
+        let _ = hand_in(
+            ui,
+            [
+                IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
+                IcedEvent::Mouse(Mouse::CursorMoved { position: to }),
+                IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
+            ],
+        );
     };
     let mut ui = window();
     pan(&mut ui, Point::new(420.0, 20.0));
@@ -2913,13 +3044,16 @@ fn the_window_moves_from_the_band_over_the_lyrics_focus_view() {
         .bounds()
         .center();
     ui.point_at(exit);
-    let _ = ui.simulate([
-        IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
-        IcedEvent::Mouse(Mouse::CursorMoved {
-            position: Point::new(exit.x - 2.0, exit.y),
-        }),
-        IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
-    ]);
+    let _ = hand_in(
+        &mut ui,
+        [
+            IcedEvent::Mouse(Mouse::ButtonPressed(Button::Left)),
+            IcedEvent::Mouse(Mouse::CursorMoved {
+                position: Point::new(exit.x - 2.0, exit.y),
+            }),
+            IcedEvent::Mouse(Mouse::ButtonReleased(Button::Left)),
+        ],
+    );
     let messages: Vec<Window> = ui.into_messages().collect();
     assert!(
         matches!(
@@ -4346,6 +4480,7 @@ fn clearing_the_lyric_times_asks_first() {
 // every line and its tap time at once, with nothing to go back to.
 #[test]
 fn importing_a_lyrics_file_over_lyrics_asks_first() {
+    use iced::widget::text_editor::{Action, Edit};
     use vocara_model::models::lyric_line::LyricLine;
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("song.txt");
@@ -4405,6 +4540,7 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.screen.dispose(&h.services);
     h.settle();
     assert_eq!(h.repo.stored().lyrics.len(), 2);
+    assert_eq!(h.failures, Vec::<String>::new());
     let mut h = Harness::open(Setup {
         practice: p,
         ..Setup::default()
@@ -4414,6 +4550,58 @@ fn importing_a_lyrics_file_over_lyrics_asks_first() {
     h.settle();
     assert_eq!(stored(&h), before);
     assert!(h.dialog.is_none());
+    let lost = "The lyrics file wasn\u{2019}t imported into \u{201C}Song\u{201D}";
+    assert_eq!(h.failures, [format!("{lost}, which has lyrics already.")]);
+
+    // Not over words typed there and not saved: closing the page threw them
+    // away, asked first.
+    let mut h = Harness::open(Setup::default());
+    for m in [
+        lyrics_panel::Message::SetLyricsMode(lyrics_panel::LyricsMode::Edit),
+        lyrics_panel::Message::EditorAction(Action::Edit(Edit::Insert('x'))),
+    ] {
+        h.send(Message::Lyrics(m));
+    }
+    assert!(h.screen.unsaved_lyrics());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.repo.stored().lyrics.len(), 2);
+
+    // One that cannot be read, or holds none, says so too.
+    std::fs::write(&file, "\n\n").expect("no lyrics");
+    let mut h = Harness::open(Setup::default());
+    h.send(import());
+    h.screen.dispose(&h.services);
+    h.settle();
+    assert_eq!(h.failures, [format!("{lost}.")]);
+}
+
+// The question names no file: of two given one after the other, only the last
+// is asked about.
+#[test]
+fn of_two_lyrics_files_only_the_last_one_given_is_imported() {
+    use vocara_model::models::lyric_line::LyricLine;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![LyricLine::new("First line", Some(1200))];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    for name in ["first", "last"] {
+        let file = dir.path().join(format!("{name}.txt"));
+        std::fs::write(&file, format!("{name} file")).expect("lyrics");
+        h.send(Message::Lyrics(
+            lyrics_panel::Message::ImportLyricsFromFile(file, lyrics_panel::LyricsFileVia::Dropped),
+        ));
+    }
+    assert_eq!(h.screen.awaiting.len(), 1);
+    h.settle();
+    h.answer(DialogResult::Confirmed(true));
+    h.settle();
+    let words: Vec<String> = h.vm().lyrics().iter().map(|l| l.text.clone()).collect();
+    assert_eq!(words, ["last file"]);
 }
 
 // A file of the right type that holds no lyrics asked "Replace the current
@@ -4435,9 +4623,26 @@ fn a_lyrics_file_without_lyrics_is_turned_away_before_the_question() {
             Some(b"[00:01.00]\n[00:02.50]\n".to_vec()),
             "That file didn\u{2019}t contain any lyrics.",
         ),
+        // It was read as plain lyrics, the tags its lines.
+        (
+            "tags.lrc",
+            Some(b"[ti:My Song]\r\n[ar:Me]\r\n[offset:+500]\r\n".to_vec()),
+            "That file didn\u{2019}t contain any lyrics.",
+        ),
+        (
+            "picture.txt",
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0\x08\x06".to_vec()),
+            "Couldn\u{2019}t read that file as lyrics.",
+        ),
         (
             "book.txt",
             Some(vec![b'a'; 3 << 20]),
+            "That file is too large to be lyrics.",
+        ),
+        // Lines past any song's, each laid out in the panel.
+        (
+            "list.txt",
+            Some(b"word\n".repeat(5001)),
             "That file is too large to be lyrics.",
         ),
         (

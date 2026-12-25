@@ -1,15 +1,17 @@
 //! Lyrics: the panel's modes and draft, the text edits and imports, and
 //! tap-to-time sync with its cursor.
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
 use vocara_model::models::lyric_line::LyricLine;
 use vocara_model::util::dart_string;
+use vocara_model::util::lyrics_file;
 use vocara_model::util::lyrics_format::{
-    align_lines_default, is_lrc_document, looks_like_lrc, lyrics_to_plain_text, parse_lrc,
-    parse_plain_lyrics,
+    align_lines_default, lyrics_to_plain_text, parse_plain_lyrics,
 };
+use vocara_model::util::name::as_read;
 
 use super::jobs::{self, Failure, LyricsRead, Output};
 use super::persist::{Pending, SaveKind, SaveThen};
@@ -25,6 +27,14 @@ pub(super) enum LyricsThen {
 
 /// A dropped lyrics file is read no further than this.
 const LYRICS_FILE_CAP: u64 = 512 * 1024;
+
+/// The most lines a lyrics file may hold, more than a whole opera sings: the
+/// panel lays out every one of them, and with tens of thousands (a book's, a
+/// word list's) each of its frames came late.
+const LYRICS_LINES_CAP: usize = 5000;
+
+/// What a file past either is told.
+const TOO_LARGE_FOR_LYRICS: &str = "That file is too large to be lyrics.";
 
 /// What a dropped file that is no lyrics file is told.
 pub const DROP_A_LYRICS_FILE: &str = "Drop a .lrc or .txt lyrics file.";
@@ -52,13 +62,19 @@ fn any_timed(lines: &[LyricLine]) -> bool {
 /// reworded (see [`line_likeness`]).
 const REWORDED_LIKENESS: f64 = 0.5;
 
-/// The most line pairs one changed stretch is compared over: past it the
-/// stretch was rewritten wholesale (a paste over the lyrics), and its new
-/// lines are new.
-const REWORDED_PAIRS_CAP: usize = 400;
+/// How alike they must read in a long changed stretch (one of more than
+/// [`LONG_STRETCH`] line pairs), which may be other lyrics pasted over these:
+/// among dozens of lines many read half alike by chance.
+const LONG_REWORDED_LIKENESS: f64 = 0.75;
+
+const LONG_STRETCH: usize = 400;
 
 /// The most characters of a line compared.
 const REWORDED_CHARS_CAP: usize = 256;
+
+/// The most character pairs one changed stretch is compared over; past it
+/// its new lines are new.
+const REWORDED_CELLS_CAP: usize = 400 * REWORDED_CHARS_CAP * REWORDED_CHARS_CAP;
 
 /// The length of the longest common subsequence of `a` and `b`.
 fn common_run<T: PartialEq>(a: &[T], b: &[T]) -> usize {
@@ -97,44 +113,95 @@ fn line_likeness(a: &str, b: &str) -> f64 {
         .max(ratio(common_run(&wa, &wb), wa.len() + wb.len()))
 }
 
-/// Pairs the lines an edit reworded where they stood. Between two lines the
-/// alignment `from` (index of `next` → index of `prev`) kept, the old lines
-/// it dropped and the new ones it took are one changed stretch; there each
-/// new line with words takes the old line with words it most reads like, in
-/// order, when they read alike enough ([`REWORDED_LIKENESS`]). A new line
-/// like none of them is an insert, and an old one nothing took a delete.
-fn pair_edited_lines(prev: &[&str], next: &[&str], from: &mut [Option<usize>]) {
-    // The stretches lie between the kept lines, which run in order.
+/// Hands `pair` each changed stretch between the lines `from` (index of the
+/// new line → index of the old one, of `old` lines) keeps, which run in
+/// order: the old lines it dropped and the new ones it took there.
+fn in_each_stretch(
+    old: usize,
+    from: &mut [Option<usize>],
+    pair: impl Fn(Range<usize>, Range<usize>, &mut [Option<usize>]),
+) {
     let (mut p, mut n) = (0, 0);
-    for j in 0..next.len() {
+    for j in 0..from.len() {
         if let Some(i) = from[j] {
-            pair_stretch(prev, next, p..i, n..j, from);
+            pair(p..i, n..j, from);
             p = i + 1;
             n = j + 1;
         }
     }
-    pair_stretch(prev, next, p..prev.len(), n..next.len(), from);
+    pair(p..old, n..from.len(), from);
 }
 
-/// [`pair_edited_lines`] over one changed stretch: the old lines `p`, the
-/// new lines `n`.
-fn pair_stretch(
-    prev: &[&str],
-    next: &[&str],
-    p: std::ops::Range<usize>,
-    n: std::ops::Range<usize>,
+/// For each line of `next`, an edit of the lines `prev`, the line of `prev`
+/// it continues (its index), in order; none for a new line. A line with words
+/// continues the one of the same words ([`as_read`]), of two such the one
+/// written the same; else the one it rewords ([`pair_reworded`]). The blank
+/// lines go by the lines around them, not these by the blank ones: one gap
+/// between two verses more or less put each verse beside another.
+fn continued_lines(prev: &[&str], next: &[&str]) -> Vec<Option<usize>> {
+    let worded = |lines: &[&str]| -> Vec<usize> {
+        (0..lines.len()).filter(|&i| !lines[i].is_empty()).collect()
+    };
+    let (old, new) = (worded(prev), worded(next));
+    let old_text: Vec<&str> = old.iter().map(|&i| prev[i]).collect();
+    let new_text: Vec<&str> = new.iter().map(|&j| next[j]).collect();
+    let old_read: Vec<String> = old_text.iter().map(|l| as_read(l)).collect();
+    let new_read: Vec<String> = new_text.iter().map(|l| as_read(l)).collect();
+    let mut kept = align_lines_default(&old_text, &new_text);
+    in_each_stretch(old.len(), &mut kept, |p, n, kept| {
+        let first = p.start;
+        let same = align_lines_default(&old_read[p], &new_read[n.clone()]);
+        for (j, i) in n.zip(same) {
+            kept[j] = i.map(|i| first + i);
+        }
+    });
+    in_each_stretch(old.len(), &mut kept, |p, n, kept| {
+        pair_reworded(&old_read, &new_read, p, n, kept);
+    });
+    let mut from = vec![None; next.len()];
+    for (&j, i) in new.iter().zip(kept) {
+        from[j] = i.map(|i| old[i]);
+    }
+    in_each_stretch(prev.len(), &mut from, |p, n, from| {
+        let gaps = n.filter(|&j| next[j].is_empty());
+        for (i, j) in p.filter(|&i| prev[i].is_empty()).zip(gaps) {
+            from[j] = Some(i);
+        }
+    });
+    from
+}
+
+/// Pairs the lines an edit reworded where they stood, in one changed stretch
+/// (the old lines `p`, the new lines `n`): each new line takes the old line
+/// it most reads like, in order, when they read alike enough
+/// ([`REWORDED_LIKENESS`]). A new line like none of them is an insert, and an
+/// old one nothing took a delete.
+fn pair_reworded(
+    prev: &[String],
+    next: &[String],
+    p: Range<usize>,
+    n: Range<usize>,
     from: &mut [Option<usize>],
 ) {
-    let old: Vec<usize> = p.filter(|&i| !prev[i].is_empty()).collect();
-    let new: Vec<usize> = n.filter(|&j| !next[j].is_empty()).collect();
-    if old.is_empty() || new.is_empty() || old.len() * new.len() > REWORDED_PAIRS_CAP {
+    let chars = |lines: &[String]| -> usize {
+        let len = |l: &String| l.chars().take(REWORDED_CHARS_CAP).count();
+        lines.iter().map(len).sum()
+    };
+    let cells = chars(&prev[p.clone()]).saturating_mul(chars(&next[n.clone()]));
+    if cells == 0 || cells > REWORDED_CELLS_CAP {
         return;
     }
+    let (old, new): (Vec<usize>, Vec<usize>) = (p.collect(), n.collect());
+    let enough = if old.len() * new.len() > LONG_STRETCH {
+        LONG_REWORDED_LIKENESS
+    } else {
+        REWORDED_LIKENESS
+    };
     let like: Vec<Vec<f64>> = old
         .iter()
         .map(|&i| {
             new.iter()
-                .map(|&j| line_likeness(prev[i], next[j]))
+                .map(|&j| line_likeness(&prev[i], &next[j]))
                 .collect()
         })
         .collect();
@@ -144,7 +211,7 @@ fn pair_stretch(
     for a in (0..n_old).rev() {
         for b in (0..n_new).rev() {
             let mut v = best[a + 1][b].max(best[a][b + 1]);
-            if like[a][b] >= REWORDED_LIKENESS {
+            if like[a][b] >= enough {
                 v = v.max(best[a + 1][b + 1] + like[a][b]);
             }
             best[a][b] = v;
@@ -152,7 +219,7 @@ fn pair_stretch(
     }
     let (mut a, mut b) = (0, 0);
     while a < n_old && b < n_new {
-        if like[a][b] >= REWORDED_LIKENESS && best[a][b] == best[a + 1][b + 1] + like[a][b] {
+        if like[a][b] >= enough && best[a][b] == best[a + 1][b + 1] + like[a][b] {
             from[new[b]] = Some(old[a]);
             a += 1;
             b += 1;
@@ -184,34 +251,40 @@ impl Core {
     // left it at 5 of 2). Two rules keep it honest through failed writes,
     // with no per-path bookkeeping (each such patch opened the next
     // interleaving):
+    //  * it rests on a line with words and no time, or past the last line
+    //    when every line has one: a tap never takes a line's time. Sync
+    //    opened on lines all timed (an import's) stood on the first, and the
+    //    Space meant to pause the song took that line's time, the next Space
+    //    the next line's. A line's own click re-times it, and Clear, which
+    //    asks, takes them all;
     //  * a failed write that reverts the lyrics to the disk's re-seeds the
     //    cursor on them, from the earliest line stamped since they were last
     //    saved (see `revert_to`): the stamps, the cleared or imported text it
-    //    was placed on, are gone, and a cursor left there overwrote a good
-    //    time or skipped a lost one;
-    //  * it never rests past the last line while one is still untimed (Space
-    //    did nothing).
+    //    was placed on, are gone, and a cursor left there skipped a lost
+    //    one.
     pub(super) fn cursor(&self) -> usize {
         let now = self.lyrics();
         let changed = self.sync_words.borrow().as_deref() != Some(now);
         if changed {
             let was = self.sync_words.borrow().clone();
-            if !same_words(was.as_deref(), now) {
-                self.sync_index.set(self.first_unsynced_index());
-            } else if was.as_deref().is_some_and(any_timed) && !any_timed(now) {
-                // Every time gone from the same words (a peer's clear): start
-                // over on the first words, as a clear here does. Other new
-                // times (a stamp, a peer's) leave it where it is.
-                self.sync_index.set(self.words_from(0));
+            if !same_words(was.as_deref(), now)
+                || was.as_deref().is_some_and(any_timed) && !any_timed(now)
+            {
+                // Other words; or every time gone from the same ones (a
+                // peer's clear): start over from the first, as a clear here
+                // does. Other new times (a stamp, a peer's) leave it on the
+                // line it is on, or take it on from there.
+                self.sync_index.set(0);
             }
             *self.sync_words.borrow_mut() = Some(now.to_vec());
         }
-        if self.words_from(self.sync_index.get()) >= now.len() {
-            if let Some(untimed) = self.first_untimed_from(0) {
-                self.sync_index.set(untimed);
-            }
-        }
-        self.sync_index.get()
+        // The next line to time from where it was left, else one passed over.
+        let next = self
+            .first_untimed_from(self.sync_index.get())
+            .or_else(|| self.first_untimed_from(0))
+            .unwrap_or(now.len());
+        self.sync_index.set(next);
+        next
     }
 
     pub(super) fn place_cursor(&self, index: usize) {
@@ -224,25 +297,6 @@ impl Core {
     pub(super) fn first_untimed_from(&self, from: usize) -> Option<usize> {
         let lyrics = self.lyrics();
         (from..lyrics.len()).find(|&i| !lyrics[i].is_blank() && !lyrics[i].is_synced())
-    }
-
-    fn first_unsynced_index(&self) -> usize {
-        // Every line is timed: start over from the first WORDS, not line 0 —
-        // pasted lyrics often open on a blank line, and stamping it shifted
-        // every time one line late.
-        self.first_untimed_from(0)
-            .unwrap_or_else(|| self.words_from(0))
-    }
-
-    /// The first line from `from` on that carries words (a blank line takes
-    /// no time); the line count when none does.
-    pub(super) fn words_from(&self, from: usize) -> usize {
-        let lyrics = self.lyrics();
-        let mut i = from;
-        while i < lyrics.len() && lyrics[i].is_blank() {
-            i += 1;
-        }
-        i
     }
 }
 
@@ -278,8 +332,7 @@ impl SongPracticeDetailViewModel {
             self.c.lyrics_draft = None;
         }
         if mode == LyricsMode::Sync {
-            let at = self.c.first_unsynced_index();
-            self.c.place_cursor(at);
+            self.c.place_cursor(0);
         }
         self.c.notify();
     }
@@ -329,7 +382,8 @@ impl SongPracticeDetailViewModel {
         lyrics_to_plain_text(self.c.lyrics())
     }
 
-    /// The tap-to-time cursor.
+    /// The tap-to-time cursor: the line the next tap times, or the line count
+    /// when every line has its time.
     pub fn sync_index(&self) -> usize {
         self.c.cursor()
     }
@@ -373,37 +427,33 @@ impl SongPracticeDetailViewModel {
     }
 
     fn import_lyrics_inner(&mut self, content: &str, then: LyricsThen) {
-        match self.lyric_lines(content) {
+        match self.lyric_lines(content, true) {
             Some(lines) => self.replace_lyrics(lines, then),
             None => self.lyrics_saved(then, Ok(false)),
         }
     }
 
-    /// The lines of `content`: `.lrc` if it has time tags, else plain. `None`
-    /// where it holds no lyrics, which is said.
-    fn lyric_lines(&mut self, content: &str) -> Option<Vec<LyricLine>> {
-        let lines = if looks_like_lrc(content) {
-            match parse_lrc(content) {
-                Ok(lines) => lines,
-                Err(e) => {
-                    let message = match e {
-                        vocara_model::Error::Format { message, .. } => message,
-                        other => other.to_string(),
-                    };
-                    self.c.toast(&message);
-                    return None;
-                }
+    /// The lines of `content`, an `.lrc` file's (`lrc`) or a text file's
+    /// ([`lyrics_file::lyric_lines`]). `None` where it holds no lyrics, which
+    /// is said.
+    fn lyric_lines(&mut self, content: &str, lrc: bool) -> Option<Vec<LyricLine>> {
+        let lines = match lyrics_file::lyric_lines(content, lrc) {
+            Ok(lines) => lines,
+            Err(e) => {
+                let message = match e {
+                    vocara_model::Error::Format { message, .. } => message,
+                    other => other.to_string(),
+                };
+                self.c.toast(&message);
+                return None;
             }
-        } else {
-            parse_plain_lyrics(content)
         };
-        self.with_words(lines)
-    }
-
-    /// `lines`, or `None`, said, where none of them has a word.
-    fn with_words(&mut self, lines: Vec<LyricLine>) -> Option<Vec<LyricLine>> {
         if lines.iter().all(LyricLine::is_blank) {
             self.c.toast("That file didn\u{2019}t contain any lyrics.");
+            return None;
+        }
+        if lines.len() > LYRICS_LINES_CAP {
+            self.c.toast(TOO_LARGE_FOR_LYRICS);
             return None;
         }
         Some(lines)
@@ -458,19 +508,9 @@ impl SongPracticeDetailViewModel {
 
     pub(super) fn lyrics_file_read(&mut self, call: Call, lrc: bool, output: Output) {
         let lines = match output {
-            Output::Lyrics(LyricsRead::Text(text)) => {
-                // A .lrc file is LRC wherever its time tags are; a text file
-                // only when every line is timed (see is_lrc_document):
-                // parse_lrc drops untimed lines, so one "Guitar solo [2:30]"
-                // kept that line of a .txt alone.
-                if lrc || is_lrc_document(&text) {
-                    self.lyric_lines(&text)
-                } else {
-                    self.with_words(parse_plain_lyrics(&text))
-                }
-            }
+            Output::Lyrics(LyricsRead::Text(text)) => self.lyric_lines(&text, lrc),
             Output::Lyrics(LyricsRead::TooLarge) => {
-                self.c.toast("That file is too large to be lyrics.");
+                self.c.toast(TOO_LARGE_FOR_LYRICS);
                 None
             }
             _ => {
@@ -503,7 +543,7 @@ impl SongPracticeDetailViewModel {
     /// open on false or the draft is lost.
     pub fn apply_edited_lyrics(&mut self, text: &str) -> Started {
         let call = self.next_call();
-        if is_lrc_document(text) {
+        if lyrics_file::is_lrc(text) {
             self.import_lyrics_inner(text, LyricsThen::Reply(call));
         } else {
             self.set_lyrics_text_inner(text, LyricsThen::Reply(call));
@@ -511,30 +551,35 @@ impl SongPracticeDetailViewModel {
         self.started(call)
     }
 
-    /// Stamps the next line at the playhead, then advances past blank lines.
+    /// Whether a tap or a click times a line now: only where the playhead
+    /// marks a place in the song (`PlaybackController::marks_the_song`). In
+    /// a song with nothing to play, each tap put 0:00 over the time an
+    /// imported line came with.
+    pub fn times_lyrics(&self) -> bool {
+        self.with_playback(|p, host| p.marks_the_song(host))
+    }
+
+    /// Stamps the next line without a time at the playhead (see
+    /// [`Self::times_lyrics`]), then goes on to the one after it.
     #[must_use]
     pub fn stamp_next_lyric(&mut self) -> Vec<Effect> {
-        let at = self.c.cursor();
-        // A cursor on a blank line stamps the words it stands before.
-        let index = self.c.words_from(at);
+        let index = self.c.cursor();
         self.stamp_and_advance(index);
         self.finish()
     }
 
     /// Stamps a specific line at the current playhead (a re-time, or a line
-    /// the taps passed), then carries on from the line after it, as a tap
-    /// would: parked on the clicked line, the next Space re-stamped it with
-    /// the following line's time.
+    /// the taps passed), then carries on after it, as a tap would: parked on
+    /// the clicked line, the next Space re-stamped it with the following
+    /// line's time.
     #[must_use]
     pub fn stamp_lyric_at(&mut self, index: usize) -> Vec<Effect> {
-        if index < self.c.lyrics().len() {
-            self.stamp_and_advance(index);
-        }
+        self.stamp_and_advance(index);
         self.finish()
     }
 
     fn stamp_and_advance(&mut self, index: usize) {
-        if index >= self.c.lyrics().len() {
+        if index >= self.c.lyrics().len() || !self.times_lyrics() {
             return;
         }
         // Advance the cursor BEFORE awaiting the write. Two taps land faster
@@ -545,8 +590,7 @@ impl SongPracticeDetailViewModel {
         // cursor (see revert_to): back on this line, or on the earliest stamp
         // of a run that write took with it.
         self.c.unsaved_from = Some(self.c.unsaved_from.unwrap_or(index).min(index));
-        let next = self.c.words_from(index + 1);
-        self.c.place_cursor(next);
+        self.c.place_cursor(index + 1);
         self.c.notify();
         self.stamp_at(index);
     }
@@ -578,9 +622,8 @@ impl SongPracticeDetailViewModel {
 
     #[must_use]
     pub fn clear_lyric_times(&mut self) -> Vec<Effect> {
-        // Every line is untimed now: the cursor starts on the first words.
-        let at = self.c.words_from(0);
-        self.c.place_cursor(at);
+        // Every line is untimed now: the cursor starts over.
+        self.c.place_cursor(0);
         self.c.unsaved_from = Some(0);
         let lines: Vec<LyricLine> = self
             .c
@@ -634,19 +677,16 @@ impl SongPracticeDetailViewModel {
 }
 
 /// `parsed`, the lines of edited plain text, each keeping the time of the
-/// line of `prev` it continues ([`align_lines_default`], then
-/// [`pair_edited_lines`]), as a Save keeps them.
+/// line of `prev` it continues ([`continued_lines`]), as a Save keeps them.
 fn keep_times(prev: &[LyricLine], parsed: &[LyricLine]) -> Vec<LyricLine> {
     // A line keeps its time only from the line it continues, in order:
     // matched on text alone and handed out first come first served, a
     // fixed typo in the first chorus gave the second chorus the first
-    // one's time.
+    // one's time. Matched on equal text alone, fixing a typo in a synced line
+    // lost its time, and so did every line of a song put in sentence case.
     let prev_texts: Vec<&str> = prev.iter().map(|l| dart_string::trim(&l.text)).collect();
     let next_texts: Vec<&str> = parsed.iter().map(|l| dart_string::trim(&l.text)).collect();
-    let mut from = align_lines_default(&prev_texts, &next_texts);
-    // Matched on equal text alone, fixing a typo in a synced line lost
-    // its time.
-    pair_edited_lines(&prev_texts, &next_texts, &mut from);
+    let from = continued_lines(&prev_texts, &next_texts);
     let mut next: Vec<LyricLine> = parsed
         .iter()
         .enumerate()
@@ -680,8 +720,8 @@ pub fn lines_after_edit(prev: &[LyricLine], text: &str) -> Vec<LyricLine> {
     if text == lyrics_to_plain_text(prev) {
         return prev.to_vec();
     }
-    if is_lrc_document(text) && looks_like_lrc(text) {
-        if let Ok(lines) = parse_lrc(text) {
+    if lyrics_file::is_lrc(text) {
+        if let Ok(lines) = lyrics_file::lrc_lines(text) {
             return lines;
         }
     }

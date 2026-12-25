@@ -97,7 +97,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::gesture::{is_reset, tap_time, DRAG_SLOP};
+use crate::ui::core::widgets::gesture::{drag_from, is_reset, pointer, tap_time};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -389,11 +389,14 @@ impl<'a> MixerStrip<'a> {
         if self.supports_effects {
             desk = desk.push(StripKey::AddBus, add_bus_tile());
         }
-        // The horizontal `ListView`: Material's scroll behavior gave a
-        // horizontal scrollable no scrollbar.
+        // The horizontal `ListView`, under a bar that is up whenever the
+        // strips go on out of sight: Dart's had none, and with a dozen takes
+        // nothing said that the buses and the master were there.
         container(
             scrollable(desk)
                 .horizontal()
+                .fading()
+                .always_shown()
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
@@ -1282,9 +1285,11 @@ struct LevelKnob {
     enabled: bool,
 }
 
-/// A knob drag: where it was pressed and the level then.
+/// A knob drag.
 #[derive(Debug, Default)]
 struct KnobDrag {
+    /// The level when it was pressed, and where its drag counts from: the
+    /// press, then what [`drag_from`] says.
     from: Option<(f32, f64)>,
     moved: bool,
     /// Where the press went down, and whether it has travelled since, so
@@ -1328,19 +1333,26 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
                 };
                 Some(canvas::Action::capture())
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let (x, from) = state.from?;
-                state.dragged |= state
-                    .at
-                    .is_some_and(|at| at.distance(*position) > DRAG_SLOP);
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let (mut x, from) = state.from?;
+                let p = pointer(cursor)?;
                 if !state.dragged {
-                    // Still a click.
-                    return Some(canvas::Action::capture());
+                    let Some(start) = drag_from(state.at?, p) else {
+                        // Still a click.
+                        return Some(canvas::Action::capture());
+                    };
+                    x = start.x;
+                    state.from = Some((x, from));
+                    state.dragged = true;
                 }
                 state.moved = true;
-                let gain = level_after_drag(from, f64::from(position.x - x));
+                let gain = level_after_drag(from, f64::from(p.x - x));
                 let set = vec![Message::SetMonitorGainLive { gain }];
                 Some(canvas::Action::publish(set).and_capture())
+            }
+            // The mixer stands still while it is held, as for a pan knob.
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                state.from.map(|_| canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.from.take()?;
@@ -1479,8 +1491,9 @@ pub fn cap_grab(dy: f32, value: f64, height: f32) -> Option<f32> {
 ///
 /// It takes its pointer on contact. A press on the cap holds it where it
 /// was grabbed ([`cap_grab`]); a press elsewhere sets the level there at
-/// once. Every move while held sets the level from the pointer's y; the
-/// release saves it, once, if the press moved it. A double click resets it
+/// once. Every move while held sets the level from the pointer's y, once it
+/// is no click ([`drag_from`]); the release saves it, once, if the press
+/// moved it. A double click resets it
 /// (a level to 0 dB, the record gain to where a new library starts it) and
 /// saves that, as its second press is let go where it came down
 /// ([`is_reset`]), as the pan knob's re-centers the pan.
@@ -1507,7 +1520,8 @@ struct FaderInput<'a> {
 struct Held {
     /// Where it went down.
     at: Point,
-    /// How far below the cap's centre it holds the cap (0 off the cap).
+    /// How far below the cap's centre it holds the cap: 0 off the cap, and
+    /// the pixels its drag counts from more ([`drag_from`]).
     grab: f32,
     /// Whether it has moved the level, and so owes the save.
     changed: bool,
@@ -1574,13 +1588,17 @@ impl canvas::Program<Vec<Message>> for VerticalFader<'_> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let held = state.held.as_mut()?;
-                let p = match cursor {
-                    mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => p,
-                    mouse::Cursor::Unavailable => return None,
-                };
-                held.dragged |= held.at.distance(p) > DRAG_SLOP;
-                if !held.dragged || (!held.changed && p.y == held.at.y) {
-                    // Still a click, or across the cap only: the level stays.
+                let p = pointer(cursor)?;
+                if !held.dragged {
+                    let Some(start) = drag_from(held.at, p) else {
+                        // Still a click.
+                        return Some(canvas::Action::capture());
+                    };
+                    held.grab += start.y - held.at.y;
+                    held.dragged = true;
+                }
+                if !held.changed && p.y == held.at.y {
+                    // Across the cap only: the level stays.
                     return Some(canvas::Action::capture());
                 }
                 held.changed = true;

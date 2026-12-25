@@ -5,12 +5,11 @@
 //! The menu right-aligns under the trigger, 6 px below it, kept 8 px inside
 //! the window; it is laid out within the window less those 8 px all round.
 //! Like the popup route, it is modal with no barrier color: a tap outside
-//! the menu (any button, landing on its release within the tap slop:
-//! `gesture::AnyTap`), Escape (`barrierDismissible`) or the window losing
-//! the focus dismisses it, and while it is open nothing beneath sees the
-//! pointer or the keyboard. The menu is drawn from the current state on
-//! every view, so a reload landing while it is open updates it (Dart rebuilt
-//! it with a `ListenableBuilder` for that).
+//! the menu (`menu_barrier`: not the second of the double click that opened
+//! it), Escape or the window losing the focus dismisses it, and while it is
+//! open nothing beneath sees the pointer or the keyboard. The menu is drawn
+//! from the current state on every view, so a reload landing while it is
+//! open updates it (Dart rebuilt it with a `ListenableBuilder` for that).
 //! It opens scrolled to its current row (`current_row`), as a macOS pop-up
 //! menu opens at its checked item: it opened at its top, the checked tag
 //! out of sight below.
@@ -23,8 +22,10 @@ use iced::{
     Vector,
 };
 
-use crate::ui::core::widgets::gesture::{any_tap_event, barrier_holds, AnyTap};
+use crate::ui::core::widgets::gesture::barrier_holds;
 use crate::ui::core::widgets::handed_on;
+use crate::ui::core::widgets::just_placed::menu_just_placed;
+use crate::ui::core::widgets::menu_barrier::MenuBarrier;
 use crate::ui::song_practice_detail::widgets::mixer_shared::reveal_current;
 
 /// The gap between the trigger's bottom and the menu.
@@ -39,7 +40,7 @@ pub struct Anchored<'a, M> {
     on_dismiss: M,
 }
 
-impl<'a, M> Anchored<'a, M> {
+impl<'a, M: 'a> Anchored<'a, M> {
     /// `trigger`, with `menu` open under it when `Some`; a tap outside the
     /// menu, Escape or the window losing the focus reports `on_dismiss`.
     pub fn new(
@@ -49,7 +50,7 @@ impl<'a, M> Anchored<'a, M> {
     ) -> Self {
         Self {
             trigger: trigger.into(),
-            menu,
+            menu: menu.map(|menu| menu_just_placed("menu", menu)),
             on_dismiss,
         }
     }
@@ -87,7 +88,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Barrier::default())
+        tree::State::new(Barrier::opened())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -98,9 +99,10 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        if self.menu.is_none() {
-            // The barrier's tap goes with the menu.
-            *tree.state.downcast_mut::<Barrier>() = Barrier::default();
+        let barrier = tree.state.downcast_mut::<Barrier>();
+        if self.menu.is_none() || !barrier.laid_out {
+            // It goes with the menu, and comes anew as that opens.
+            *barrier = Barrier::opened();
         }
         tree.children.resize_with(2, Tree::empty);
         tree.children[0].diff(&self.trigger);
@@ -210,12 +212,16 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Anchored<'a, M> {
         };
         match &mut self.menu {
             Some(menu) => {
-                let Barrier { tap, own, laid_out } = state.downcast_mut::<Barrier>();
+                let Barrier {
+                    around,
+                    own,
+                    laid_out,
+                } = state.downcast_mut::<Barrier>();
                 Some(overlay::Element::new(Box::new(Menu {
                     menu,
                     tree: menu_tree,
                     anchor: layout.bounds() + translation,
-                    barrier: tap,
+                    barrier: around,
                     own,
                     laid_out,
                     seen: handed_on::Seen::default(),
@@ -239,15 +245,25 @@ impl<'a, M: Clone + 'a> From<Anchored<'a, M>> for Element<'a, M, Theme, Renderer
     }
 }
 
-/// The menu's barrier: a tap on it in flight, and what the open menu
-/// shows under the pointer, for the overlays it hands on to report
-/// (`handed_on`).
-#[derive(Debug, Default)]
+/// The menu's barrier, and what the open menu shows under the pointer, for
+/// the overlays it hands on to report (`handed_on`).
+#[derive(Debug)]
 struct Barrier {
-    tap: AnyTap,
+    around: MenuBarrier,
     own: mouse::Interaction,
     /// The open menu has been laid out (scrolled to its current row).
     laid_out: bool,
+}
+
+impl Barrier {
+    /// That of a menu that opens now.
+    fn opened() -> Self {
+        Self {
+            around: MenuBarrier::opened(),
+            own: mouse::Interaction::default(),
+            laid_out: false,
+        }
+    }
 }
 
 /// The open menu over the whole window.
@@ -255,8 +271,8 @@ struct Menu<'a, 'b, M> {
     menu: &'b mut Element<'a, M, Theme, Renderer>,
     tree: &'b mut Tree,
     anchor: Rectangle,
-    /// A tap on the barrier in flight.
-    barrier: &'b mut AnyTap,
+    /// [`Barrier::around`].
+    barrier: &'b mut MenuBarrier,
     /// What the menu shows under the pointer ([`Barrier::own`]).
     own: &'b mut mouse::Interaction,
     /// [`Barrier::laid_out`].
@@ -377,13 +393,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         if let Event::Window(window::Event::Unfocused) = event {
             shell.publish(self.on_dismiss.clone());
         }
-        let bounds = menu.bounds();
-        let (tapped, taken) = any_tap_event(
-            self.barrier,
-            event,
-            |at| !bounds.contains(at),
-            cursor.position(),
-        );
+        let (tapped, taken) = self.barrier.event(event, menu.bounds(), cursor, shell);
         if tapped {
             shell.publish(self.on_dismiss.clone());
         }

@@ -600,6 +600,86 @@ fn a_double_click_on_edit_does_not_reach_the_cancel_that_takes_its_place() {
     );
 }
 
+// Re-record comes up where Stop was: clicks on Stop one after another recorded
+// over the take they had just ended, by the second or the third. One after a
+// pause is meant.
+#[test]
+fn a_run_of_clicks_on_stop_does_not_record_over_the_take() {
+    let ms = Duration::from_millis;
+    // Recording, the page scrolled by `down`, the first click coming down on
+    // Stop: which of four `apart` began a take again.
+    let recorded = |apart: Duration, down: f32| {
+        let technique = Technique {
+            description: "A line of cues.\n".repeat(60),
+            ..two_examples()
+        };
+        let mut h = Harness::loaded(Setup::new(technique).analysis(Outcome::Fresh));
+        h.click(analysis::RECORD_PRACTICE);
+        h.settle();
+        let stop = h.find(analysis::STOP).expect("Stop").center();
+        let mut clicks = PressedAt::scrolled(&h, stop, down);
+        (1..=4).find(|n| {
+            let at = apart * (n - 1);
+            if *n > 1 {
+                clicks.drawn(&h, at - apart + ms(40), at);
+            }
+            let sent = clicks.click(&h, at);
+            assert!(!sent.is_empty() || *n > 1, "on Stop");
+            h.feed(sent);
+            h.settle();
+            if *n == 1 {
+                let again = h.find(analysis::RE_RECORD).expect("Re-record");
+                assert!(again.expand(8.0).contains(stop), "{again:?}, {stop:?}");
+            }
+            assert!(h.vm().practice_analysis().is_some(), "the take is kept");
+            h.vm().is_recording_practice()
+        })
+    };
+    for down in [0.0, 150.0] {
+        for apart in [100, 400, 950].map(ms) {
+            let again = recorded(apart, down);
+            assert_eq!(again, None, "{apart:?} apart, scrolled by {down}");
+        }
+        let paused = last_press::RUN_PAUSE + ms(40);
+        assert_eq!(recorded(paused, down), Some(2), "{paused:?}, {down}");
+    }
+}
+
+// The page scrolled down, a double click on an example folded its analysis
+// away and out again. A later click does.
+#[test]
+fn a_double_click_on_an_example_leaves_its_analysis_folded_however_scrolled() {
+    let ms = Duration::from_millis;
+    let technique = Technique {
+        description: "A line of cues.\n".repeat(60),
+        ..two_examples()
+    };
+    // Which example's analysis is open after two clicks on the first's name,
+    // `after` one another, the page scrolled by `down`.
+    let open = |after: Duration, down: f32| {
+        let mut h = Harness::loaded(Setup::new(technique.clone()).analysis(Outcome::Fresh));
+        assert_eq!(h.vm().expanded_example_id().as_deref(), Some("M0"));
+        let name = h.find("Example 0").expect("the first").center();
+        let mut clicks = PressedAt::scrolled(&h, name, down);
+        let sent = clicks.click(&h, Duration::ZERO);
+        h.feed(sent);
+        h.settle();
+        assert_eq!(h.vm().expanded_example_id(), None);
+        clicks.drawn(&h, ms(40), after);
+        let sent = clicks.click(&h, after);
+        h.feed(sent);
+        h.settle();
+        h.vm().expanded_example_id()
+    };
+    for down in [0.0, 30.0, 110.0] {
+        for after in [80, 300].map(ms) {
+            assert_eq!(open(after, down), None, "{after:?}, scrolled by {down}");
+        }
+        let later = open(ms(1000), down);
+        assert_eq!(later.as_deref(), Some("M0"), "scrolled by {down}");
+    }
+}
+
 /// Clicks on the page at one point, on a window that keeps the page's
 /// widget state from frame to frame as the app's does, timed from when the
 /// first came: each press taken in by the app's root (`last_press`).
@@ -610,13 +690,25 @@ struct PressedAt {
 
 impl PressedAt {
     fn new(h: &Harness, at: Point) -> Self {
+        Self::scrolled(h, at, 0.0)
+    }
+
+    /// [`PressedAt::new`], the page scrolled by `down`: at what lies at `at`
+    /// before.
+    fn scrolled(h: &Harness, at: Point, down: f32) -> Self {
         // None of an earlier test's clicks on this thread.
         last_press::forget();
         let t0 = iced::time::Instant::now();
         let mut window = Frames::new(Size::new(TALL.width, 900.0));
-        window.point_at(at);
+        window.point_at(at - Vector::new(0.0, down));
+        let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -down };
+        let wheel = IcedEvent::Mouse(mouse::Event::WheelScrolled { delta });
         // Drawn long before.
-        let _ = window.frame(track(h.screen.view()), &[], t0 - Duration::from_secs(5));
+        let _ = window.frame(
+            track(h.screen.view()),
+            &[wheel],
+            t0 - Duration::from_secs(5),
+        );
         Self { window, t0 }
     }
 
@@ -645,6 +737,70 @@ impl PressedAt {
             .into_iter()
             .filter(|m| !matches!(m, Message::Media(media_section::Message::Hover(..))))
             .collect()
+    }
+}
+
+/// How far the page has scrolled.
+#[derive(Default)]
+struct Scrolled(f32);
+
+impl iced::advanced::widget::Operation for Scrolled {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&widget::Id>,
+        _: Rectangle,
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.0 = self.0.max(translation.y);
+    }
+}
+
+// With three lines in the two-line Summary, the wheel over it moved nothing
+// any more once they had scrolled, and a scroll of the page stopped at it as
+// it slid under the pointer.
+#[test]
+fn the_wheel_scrolls_the_page_over_and_past_the_prose_fields() {
+    let mut technique = twang(ID, vec![]);
+    technique.summary = "one\ntwo\nthree".into();
+    technique.description = ["a line"; 12].join("\n");
+    let mut h = Harness::loaded(Setup::new(technique));
+    h.size = Size::new(1200.0, 640.0);
+    h.edit();
+    let summary = h.find("Summary").expect("its caption");
+    let over = Point::new(summary.x + 40.0, summary.y + summary.height + 20.0);
+    let t0 = iced::time::Instant::now();
+    let mut window = Frames::new(h.size);
+    window.point_at(over);
+    window.frame(h.screen.view(), &[], t0);
+    // One notch of a wheel down: whether a field took it, and how far the
+    // page has scrolled since.
+    let mut notch = |window: &mut Frames, at: iced::time::Instant| {
+        let wheel = IcedEvent::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        });
+        let (_, messages) = handled_at(at, || window.frame_messages(h.screen.view(), &[wheel], at));
+        let taken = messages
+            .iter()
+            .any(|m| matches!(m, Message::Prose(_, text_editor::Action::Scroll { .. })));
+        h.feed(messages);
+        let mut page = Scrolled::default();
+        window.operate(h.screen.view(), &mut page);
+        (taken, page.0)
+    };
+    let ms = Duration::from_millis;
+    // Its third line first, then the page, field after field: Description,
+    // whose text overflows too, comes under the pointer.
+    assert_eq!(notch(&mut window, t0), (true, 0.0));
+    for n in 1..=8u8 {
+        let to = 40.0 * f32::from(n);
+        let at = t0 + ms(100) * u32::from(n);
+        assert_eq!(notch(&mut window, at), (false, to));
     }
 }
 
@@ -1185,13 +1341,15 @@ fn cancel_asks_before_discarding_typed_edits() {
     assert_eq!(h.setup.repo.st().base_saves, 0);
 }
 
-// "Keep editing" gives the keyboard back to the field the user was in: the
-// press on Cancel had taken it, and typing after the dialog went nowhere.
-// Before any field was used, the Name field, as the form opened. The app's
-// own question (a Back, a quit: `through_the_app.rs`) answers the same way,
-// through `keep_editing`.
+// "Keep editing" gives the keyboard back to the field that had it
+// (`app/tests/keyboard_back.rs`): the press on Cancel had taken it, and
+// typing after the dialog went nowhere. In a window that has drawn the form
+// anew since, as each here is, and as after a quit asked from Settings over
+// it, to the field last typed in; before any was, to the Name field, as the
+// form opened. The app's own question (a Back, a quit: `through_the_app.rs`)
+// answers the same way, through `keep_editing`.
 #[test]
-fn keep_editing_gives_the_keyboard_back_to_the_field_in_use() {
+fn keep_editing_in_a_form_drawn_anew_goes_on_in_the_field_last_typed_in() {
     use crate::ui::core::widgets::text_field::editor::{Action, Edit};
     let mut h = Harness::loaded(Setup::new(twang(ID, vec![])));
     let keep = |h: &mut Harness| {

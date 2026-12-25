@@ -59,6 +59,7 @@ use iced::{
     mouse, window, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 
+use super::gesture::pointer;
 use super::pan_zoom::{self, Held, Scroll, TOUCH_SLOP};
 
 // ----------------------------------------------------------------- constants
@@ -936,9 +937,11 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Dismissible<'_, M> {
                     }
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if dismiss.is_mouse_dragging() => {
-                dismiss.moved(*position, event_time(), height);
-                shell.request_redraw();
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if dismiss.is_mouse_dragging() => {
+                if let Some(to) = pointer(cursor) {
+                    dismiss.moved(to, event_time(), height);
+                    shell.request_redraw();
+                }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if dismiss.is_mouse_dragging() =>

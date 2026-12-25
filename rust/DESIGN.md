@@ -191,7 +191,8 @@ Line height 16 px for 11–12 px text unless noted.
   monitoring, lit as solo is); its knob is the monitor level, a level knob
   (the pan knob's look, its arc from the start of the track, its value
   below); its fader the record gain over the input's meter, its dB field
-  "+12.0".
+  "+12.0". Strips that do not all fit scroll sideways, under a scroll bar
+  that is up in the desk's padding for as long as they do not.
 - **Effect module** (inspector): a 24 px header (drag handle dots, power
   button, 12 px medium name, a right-aligned 11 px `TEXT_FAINT` badge such
   as "GR −2.1 dB" or "Bypassed"), then its parameter rows; 8/14/12 px

@@ -221,6 +221,16 @@ pub fn is_audio_path(path: &str) -> bool {
     AUDIO_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// The toast after a drop of `files` beside the Original gave the song its
+/// Accompaniment, the lane left on the Original.
+pub fn beside_original_toast(files: usize) -> &'static str {
+    if files > 1 {
+        "The drop was added as the Accompaniment and vocal takes."
+    } else {
+        "The drop was added as the Accompaniment."
+    }
+}
+
 /// The toast after a drop on a set backing slot became vocal takes.
 pub fn backing_set_toast(slot: &str) -> String {
     format!("The {slot} is already set, so the drop was added as vocal takes.")
@@ -556,6 +566,9 @@ struct DropRun {
     landed: usize,
     /// What the page said last of one that is not.
     why: Option<String>,
+    /// Its Accompaniment landed beside the Original, which the lane still
+    /// shows.
+    beside_shown: bool,
     /// The files were all dropped at once: a quit, and a page reopened on the
     /// song, wait for the last one. That page can stop the rest.
     imports: Imports,
@@ -564,11 +577,14 @@ struct DropRun {
 #[derive(Debug)]
 enum RunKind {
     /// `_dropBacking`: the first file fills the empty backing slot, or, the
-    /// slot `taken` (its name), every file becomes a take. `beside_original`:
-    /// the lane shows the Original, and the slot is the Accompaniment's.
+    /// slot `taken` (its name), every file becomes a take. `beside_original`,
+    /// until that file is in: the lane showed the Original, and the slot is
+    /// the Accompaniment's, which the lane goes over to, unless the user has
+    /// `picked` what it shows since.
     Backing {
         taken: Option<&'static str>,
         beside_original: bool,
+        picked: bool,
     },
     /// `_dropNewTake`.
     NewTake,

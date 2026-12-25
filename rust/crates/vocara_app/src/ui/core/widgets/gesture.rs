@@ -5,8 +5,9 @@
 //! - A press becomes a PAN once the pointer is more than [`DRAG_SLOP`] from
 //!   where it went down, however it went there. The
 //!   pan then wins the arena, so the press is no longer a tap. Its start
-//!   reports the movement up to that point: swallowed, as Dart did
-//!   (`DragStartBehavior.start`), all of a quick drag could be lost.
+//!   reports the movement past those pixels ([`drag_from`]): swallowed too,
+//!   as Dart did (`DragStartBehavior.start`), all of a quick drag could be
+//!   lost.
 //! - A press released before that is a TAP. A tap whose press is a double
 //!   click's second after the previous tap ([`is_double`]) completes a
 //!   DOUBLE TAP on release.
@@ -20,6 +21,9 @@
 //! Only the primary (left) button: Flutter's pan and double-tap recognizers
 //! take `kPrimaryButton` only.
 //!
+//! What follows a press reads where the pointer went off the cursor it is
+//! given ([`pointer`]), never off the event.
+//!
 //! [`AnyTap`] is a modal barrier's tap (`ModalBarrier`'s
 //! `_AnyTapGestureRecognizer`, which dismisses a dialog or popup route): a
 //! press of ANY button that comes back up within [`TOUCH_SLOP`]
@@ -28,18 +32,53 @@
 
 use std::time::{Duration, Instant};
 
-use iced::{Point, Vector};
+use iced::{mouse, Point, Vector};
 
 use super::confirm_dialog::settle;
 
-/// How far from where it went down a press is a drag, on every control one
-/// moves something by: up to here it is a click that wobbled, and moves
-/// nothing. The drag then counts from the press, so its first movement is
-/// all of this. Flutter's (`kPrecisePointerPanSlop`, 2 px along the path, and
+/// Where the pointer is while a press is followed, wherever it has gone: out
+/// of the control, of the scroll view around it, over a layer above.
+///
+/// A widget reads it here, off the cursor its `update` is given, and never
+/// off a `CursorMoved` or a `FingerMoved`. That event's position is the
+/// window's; the cursor's is in the coordinates the widget is laid out in,
+/// which a scroll view moves by as much as it is scrolled. With the press
+/// read off one and the moves off the other, the first move came with the
+/// whole of that scroll: a pan knob in a mixer scrolled one notch went hard
+/// left on 1 px of drag, and no control on a scrolled page took a wobbling
+/// click for one. (Nor off `Cursor::position`, which has none over a layer
+/// above or out of the scroll view, where the drag goes on.) A test here
+/// reads every widget's source for it.
+pub fn pointer(cursor: mouse::Cursor) -> Option<Point> {
+    cursor.land().position()
+}
+
+/// How far from where it went down a press is a drag, on every control whose
+/// drag sets something: up to here it is a click that wobbled, and moves
+/// nothing. Flutter's (`kPrecisePointerPanSlop`, 2 px along the path, and
 /// `kPrecisePointerHitSlop`, 1 px one way) took a click with a wobble of 3 px
-/// for one, and it was saved: an EQ band went 10 dB up, a pan knob 4 % off,
-/// a loop's edge out of its place.
+/// for a drag, and it was saved: an EQ band went 10 dB up, a pan knob 4 %
+/// off, a loop's edge out of its place.
+///
+/// Past it, what follows the pointer itself (a clip, a note, a loop's edge, a
+/// playhead, the scroll thumb, the dock's edge) has moved as far as the
+/// pointer has, from the press on. What holds a value (a slider, a fader, a
+/// knob, an EQ band) goes on from the value it had, these pixels behind the
+/// pointer ([`drag_from`]).
 pub const DRAG_SLOP: f32 = 4.0;
+
+/// Where a value's drag counts from, once the pointer has left the press at
+/// `from` for `to`; `None` while the press is still a click ([`DRAG_SLOP`]).
+/// It is that many pixels from the press, towards the pointer: the value
+/// goes on from where it stood, pixel by pixel, and a quick drag loses those
+/// pixels only, not the whole of its first movement. Counted from the press,
+/// a slow drag did nothing for 4 px and then jumped by all of them: a
+/// threshold went from -34 to -31.4 dB at once, and setting it 1 dB up took
+/// going past it and back.
+pub fn drag_from(from: Point, to: Point) -> Option<Point> {
+    let away = from.distance(to);
+    (away > DRAG_SLOP).then(|| from + (to - from) * (DRAG_SLOP / away))
+}
 
 /// `kDoubleTapTimeout`: the shortest a double click's interval is taken to
 /// be, whatever the system's (`confirm_dialog::SETTLE_RANGE`).
@@ -99,7 +138,8 @@ pub const TOUCH_SLOP: f32 = 18.0;
 /// What a pointer event completed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
-    /// The press at `from` became a pan, the pointer having moved `by` since.
+    /// The press at `from` became a pan, the pointer now `by` from where it
+    /// counts from ([`drag_from`]).
     PanStart {
         from: Point,
         by: Vector,
@@ -160,6 +200,11 @@ impl PanDoubleTap {
         });
     }
 
+    /// Whether the button is held on what this follows.
+    pub fn is_pressed(&self) -> bool {
+        self.down.is_some()
+    }
+
     /// The pointer moved to `to`.
     pub fn moved(&mut self, to: Point) -> Option<Gesture> {
         let down = self.down.as_mut()?;
@@ -169,16 +214,14 @@ impl PanDoubleTap {
             return Some(Gesture::PanUpdate(delta));
         }
         down.last = to;
-        if down.at.distance(to) > DRAG_SLOP {
-            // The pan wins the arena: no tap, and no double tap either.
-            down.panning = true;
-            self.first_tap = None;
-            return Some(Gesture::PanStart {
-                from: down.at,
-                by: to - down.at,
-            });
-        }
-        None
+        let start = drag_from(down.at, to)?;
+        // The pan wins the arena: no tap, and no double tap either.
+        down.panning = true;
+        self.first_tap = None;
+        Some(Gesture::PanStart {
+            from: down.at,
+            by: to - start,
+        })
     }
 
     /// The primary button went up.
@@ -323,14 +366,15 @@ pub fn any_tap_event(
     tap: &mut AnyTap,
     event: &iced::Event,
     on_barrier: impl Fn(Point) -> bool,
-    cursor: Option<Point>,
+    cursor: mouse::Cursor,
 ) -> (bool, bool) {
-    use iced::{mouse, touch, Event};
+    use iced::{touch, Event};
     match event {
-        Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+        | Event::Touch(touch::Event::FingerPressed { .. }) => {
             // A second button joins the press wherever the pointer is: it is
             // the same pointer, still the barrier's.
-            match cursor {
+            match cursor.position() {
                 Some(at) if tap.is_pressed() || on_barrier(at) => {
                     tap.press(at);
                     (false, true)
@@ -342,15 +386,11 @@ pub fn any_tap_event(
                 _ => (false, false),
             }
         }
-        Event::Touch(touch::Event::FingerPressed { position, .. })
-            if tap.is_pressed() || on_barrier(*position) =>
-        {
-            tap.press(*position);
-            (false, true)
-        }
-        Event::Mouse(mouse::Event::CursorMoved { position })
-        | Event::Touch(touch::Event::FingerMoved { position, .. }) => {
-            tap.moved(*position);
+        Event::Mouse(mouse::Event::CursorMoved { .. })
+        | Event::Touch(touch::Event::FingerMoved { .. }) => {
+            if let Some(to) = pointer(cursor) {
+                tap.moved(to);
+            }
             (false, false)
         }
         Event::Mouse(mouse::Event::ButtonReleased(_))
@@ -382,6 +422,162 @@ pub fn barrier_holds(event: &iced::Event) -> bool {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use std::fmt::Debug;
+
+    use iced::widget::{container, scrollable};
+    use iced::{Element, Event, Length, Padding, Size};
+
+    use super::*;
+    use crate::ui::song_practice_detail::widgets::mixer_shared;
+
+    /// Hands `ui` `events` as the app's window does: each with the cursor
+    /// where the last move took it. (`Simulator::simulate` hands them all in
+    /// with the cursor where `point_at` left it, a move's too.)
+    pub fn hand_in<M>(
+        ui: &mut iced_test::Simulator<'_, M>,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Vec<iced::event::Status> {
+        let mut statuses = Vec::new();
+        for event in events {
+            if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
+                ui.point_at(position);
+            }
+            statuses.extend(ui.simulate([event]));
+        }
+        statuses
+    }
+
+    /// `control`, `size` large, in a scroll view scrolled by `scroll`: the
+    /// window with it, and its top left there.
+    pub fn scrolled<'a, M: 'a>(
+        size: Size,
+        control: Element<'a, M>,
+        scroll: Vector,
+    ) -> (iced_test::Simulator<'a, M>, Point) {
+        const ROUND: f32 = 200.0;
+        let window = Size::new(size.width + 2.0 * ROUND, size.height + 2.0 * ROUND);
+        let laid = container(control)
+            .width(window.width + scroll.x)
+            .height(window.height + scroll.y)
+            .padding(Padding {
+                top: ROUND,
+                left: ROUND,
+                right: ROUND + scroll.x,
+                bottom: ROUND + scroll.y,
+            });
+        let bar = scrollable::Scrollbar::default();
+        let view = scrollable(laid)
+            .direction(scrollable::Direction::Both {
+                vertical: bar,
+                horizontal: bar,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let mut ui =
+            iced_test::Simulator::with_size(mixer_shared::testing::settings(), window, view);
+        // As far as it goes.
+        ui.point_at(Point::new(1.0, 1.0));
+        let delta = mouse::ScrollDelta::Pixels {
+            x: -2.0 * scroll.x,
+            y: -2.0 * scroll.y,
+        };
+        let _ = ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+        (ui, Point::new(ROUND, ROUND) - scroll)
+    }
+
+    /// Checks that `control`, `size` large, answers the pointer in a view
+    /// scrolled both ways as it does at rest ([`pointer`]): pressed at each
+    /// of `presses` (from its top left) with a wobbling click, a wobbling
+    /// double click, and drags, slow and quick, along both axes. What it
+    /// sent, the same both times, is given back.
+    pub fn assert_same_when_scrolled<'a, M: Debug + 'a>(
+        size: Size,
+        presses: &[Point],
+        control: impl Fn() -> Element<'a, M>,
+    ) -> Vec<M> {
+        // Where the pointer goes, from the press, while a button is held.
+        let mut paths: Vec<Vec<Vec<Vector>>> = Vec::new();
+        for way in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+            let along = |px: &[u8]| {
+                px.iter()
+                    .map(|&px| Vector::from(way) * f32::from(px))
+                    .collect()
+            };
+            paths.push(vec![along(&[1, 3])]);
+            paths.push(vec![along(&[1]), along(&[3, 2])]);
+            paths.push(vec![along(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])]);
+            paths.push(vec![along(&[16, 8, 48])]);
+        }
+        let mut all = Vec::new();
+        for &at in presses {
+            let mut answers = 0;
+            for path in &paths {
+                let [rest, scrolled] = [[0.0, 0.0], [150.0, 90.0]].map(|scroll| {
+                    let (mut ui, origin) = scrolled(size, control(), scroll.into());
+                    let at = origin + (at - Point::ORIGIN);
+                    let to = |position: Point| mouse::Event::CursorMoved { position };
+                    for held in path {
+                        let moves = held.iter().map(|&by| to(at + by));
+                        let events = [to(at), mouse::Event::ButtonPressed(mouse::Button::Left)]
+                            .into_iter()
+                            .chain(moves)
+                            .chain([mouse::Event::ButtonReleased(mouse::Button::Left)]);
+                        let _ = hand_in(&mut ui, events.map(Event::Mouse));
+                    }
+                    ui.into_messages().collect::<Vec<M>>()
+                });
+                assert_eq!(
+                    format!("{scrolled:?}"),
+                    format!("{rest:?}"),
+                    "pressed at {at:?}, then {path:?}"
+                );
+                answers += rest.len();
+                all.extend(rest);
+            }
+            assert!(answers > 0, "nothing to press at {at:?}");
+        }
+        all
+    }
+
+    /// Checks that a value's drag goes on from where the value stands
+    /// ([`drag_from`]), along `way` (a pixel) and back the other way, a pixel
+    /// worth `per_px`: pixel by pixel, each of them its own value, and `far`
+    /// pixels, in one movement or in many, all of them but the click's.
+    /// `drag` hands a control standing at `from` a press, the pointer's path
+    /// from there and a release, and gives the values it set.
+    pub fn assert_goes_on(
+        from: f64,
+        way: Vector,
+        per_px: f64,
+        far: u16,
+        mut drag: impl FnMut(&[Vector]) -> Vec<f64>,
+    ) {
+        let near = |a: f64, b: f64| (a - b).abs() < per_px.abs() / 100.0;
+        for (way, per_px) in [(way, per_px), (way * -1.0, -per_px)] {
+            let at = |px: u16| from + per_px * f64::from(px);
+            let mut path = |step: u16, to: u16| {
+                let steps = (1..).map(|i| i * step).take_while(|&px| px < to);
+                let path: Vec<_> = steps.chain([to]).map(|px| way * f32::from(px)).collect();
+                drag(&path)
+            };
+            let sent = path(1, 20);
+            assert!(
+                sent.len() == 16 && sent.iter().zip(1..).all(|(&v, px)| near(v, at(px))),
+                "from {from}, {per_px} a pixel: {sent:?}"
+            );
+            for step in [far, 9, 1] {
+                let sent = path(step, far);
+                assert!(
+                    sent.last().is_some_and(|&v| near(v, at(far - 4))),
+                    "from {from}, {far} px, {step} at a time: {sent:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -399,7 +595,7 @@ mod tests {
             g.moved(at(20.0)),
             Some(Gesture::PanStart {
                 from: at(5.0),
-                by: Vector::new(15.0, 0.0)
+                by: Vector::new(11.0, 0.0)
             })
         );
         assert_eq!(
@@ -409,10 +605,108 @@ mod tests {
         assert_eq!(g.release(t), Some(Gesture::PanEnd));
     }
 
+    // The one rule for where the pointer is ([`pointer`]), kept: the place in
+    // an event is the window's, and in a scrolled view the first move came
+    // with all of its scroll. It went unseen for as long as nobody dragged a
+    // control on a scrolled page.
+    #[test]
+    fn no_widget_reads_where_the_pointer_went_off_the_event() {
+        // Handed every event at the window's root, where the two are one.
+        const AT_THE_ROOT: [&str; 1] = ["last_press.rs"];
+        const TESTS_ALONE: [&str; 4] =
+            ["tests.rs", "testing.rs", "live_ui.rs", "through_the_app.rs"];
+
+        /// Every source file under `dir`, but the tests'.
+        fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("the sources") {
+                let path = entry.expect("an entry").path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    if name != "tests" {
+                        sources(&path, found);
+                    }
+                } else if !TESTS_ALONE.iter().any(|tests| name.ends_with(tests)) {
+                    found.push(path);
+                }
+            }
+        }
+        /// `source` without its comments, its tests and its spaces.
+        fn code(source: &str) -> String {
+            let mut lines = source.lines().peekable();
+            let mut code = String::new();
+            while let Some(line) = lines.next() {
+                if line == "#[cfg(test)]" && lines.peek().is_some_and(|l| l.ends_with('{')) {
+                    // To the item's own closing brace.
+                    let _ = lines.by_ref().find(|line| *line == "}");
+                } else {
+                    let line = line.split("//").next().unwrap_or_default();
+                    code.extend(line.split_whitespace());
+                }
+            }
+            code
+        }
+        /// The events in `code` whose position it takes.
+        fn read(code: &str) -> Vec<&str> {
+            [
+                "CursorMoved{",
+                "FingerMoved{",
+                "FingerPressed{",
+                "FingerLifted{",
+            ]
+            .iter()
+            .flat_map(|event| code.match_indices(event))
+            .filter_map(|(at, _)| code[at..].split_inclusive('}').next())
+            .filter(|taken| taken.contains("position"))
+            .collect()
+        }
+        let taken = "Event::CursorMoved {\n    position\n} => 1,\n// CursorMoved { position }";
+        assert_eq!(read(&code(taken)), ["CursorMoved{position}"]);
+        assert!(read(&code("Event::CursorMoved { .. } => at(position),")).is_empty());
+
+        let mut files = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&src, &mut files);
+        assert!(files.len() > 100, "{} files", files.len());
+        let mut moves = 0;
+        for path in files {
+            let code = code(&std::fs::read_to_string(&path).expect("a source file"));
+            moves += code.matches("CursorMoved{").count();
+            let read = read(&code);
+            let root = AT_THE_ROOT.iter().any(|root| path.ends_with(root));
+            assert!(
+                root || read.is_empty(),
+                "{}: {read:?}: take it from `gesture::pointer(cursor)`",
+                path.display()
+            );
+        }
+        assert!(moves > 20, "{moves} moves handled");
+    }
+
+    // Counted from the press, a slow drag did nothing for 4 px and then
+    // jumped by them; with the whole of its first movement taken off, a quick
+    // one moved nothing.
+    #[test]
+    fn a_values_drag_counts_from_the_click_s_edge_whichever_way_it_goes() {
+        let press = Point::new(10.0, 20.0);
+        for within in [[0.0, 0.0], [4.0, 0.0], [0.0, -4.0], [2.8, 2.8]] {
+            assert_eq!(drag_from(press, press + within.into()), None, "{within:?}");
+        }
+        for (to, start) in [
+            ([5.0, 0.0], [4.0, 0.0]),
+            ([-100.0, 0.0], [-4.0, 0.0]),
+            ([0.0, 8.0], [0.0, 4.0]),
+            ([30.0, -40.0], [2.4, -3.2]),
+        ] {
+            let start = press + Vector::from(start);
+            let from = drag_from(press, press + to.into()).expect("a drag");
+            assert!(from.distance(start) < 1e-4, "{to:?}: {from:?}");
+        }
+    }
+
     // Two pixels along the path made a drag, whose first movement moves what
     // is held: a click with a wobble moved a knob, and was no click any more.
     #[test]
-    fn a_press_that_wobbles_is_a_tap_and_a_pan_counts_from_the_press() {
+    fn a_press_that_wobbles_is_a_tap_and_a_pan_goes_on_from_there() {
         let mut g = PanDoubleTap::default();
         let t = Instant::now();
         for press in 0..2 {
@@ -429,7 +723,7 @@ mod tests {
             g.moved(at(15.0)),
             Some(Gesture::PanStart {
                 from: at(10.0),
-                by: Vector::new(5.0, 0.0)
+                by: Vector::new(1.0, 0.0)
             })
         );
         // Then however near the press.
@@ -575,13 +869,13 @@ mod tests {
 
     #[test]
     fn a_barrier_takes_any_buttons_press_on_it_and_the_release_that_taps() {
-        use iced::{mouse, Event};
+        use iced::Event;
         let press = |b| Event::Mouse(mouse::Event::ButtonPressed(b));
         let release = |b| Event::Mouse(mouse::Event::ButtonReleased(b));
         let on_barrier = |p: Point| p.x < 100.0;
         let mut tap = AnyTap::default();
         // Off the barrier (on the card): not its press.
-        let off = Some(at(150.0));
+        let off = mouse::Cursor::Available(at(150.0));
         assert_eq!(
             any_tap_event(&mut tap, &press(mouse::Button::Left), on_barrier, off),
             (false, false)
@@ -591,7 +885,7 @@ mod tests {
             (false, false)
         );
         // The secondary button on the barrier taps on its release.
-        let on = Some(at(10.0));
+        let on = mouse::Cursor::Available(at(10.0));
         assert_eq!(
             any_tap_event(&mut tap, &press(mouse::Button::Right), on_barrier, on),
             (false, true),

@@ -42,7 +42,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::gesture::{is_reset, tap_time, DRAG_SLOP};
+use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -820,6 +820,8 @@ pub fn destructive_button<'a, M: Clone + 'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogButton {
     Primary,
+    /// A primary one that does what cannot be undone.
+    ForGood,
     Secondary,
     Destructive,
 }
@@ -837,7 +839,7 @@ pub fn dialog_button_colors(
         };
     }
     match kind {
-        DialogButton::Primary => (
+        DialogButton::Primary | DialogButton::ForGood => (
             Some(if hovered {
                 Studio::ACCENT_BRIGHT
             } else {
@@ -863,9 +865,9 @@ pub fn dialog_button_colors(
     }
 }
 
-/// A 28 px dialog button of `kind`. A destructive one takes no press of the
-/// run of clicks that brought it up under the pointer (`last_press`), in
-/// whatever dialog.
+/// A 28 px dialog button of `kind`. A destructive one, or one that does what
+/// cannot be undone, takes no press of the run of clicks that brought it up
+/// under the pointer (`last_press`), in whatever dialog.
 pub fn dialog_button<'a, M: Clone + 'a>(
     label: impl Into<Cow<'a, str>>,
     on_press: Option<M>,
@@ -891,7 +893,7 @@ pub fn dialog_button<'a, M: Clone + 'a>(
             styled(fill, text, radius::WELL, outline)
         });
     match kind {
-        DialogButton::Destructive => just_placed_to_destroy(key, target),
+        DialogButton::Destructive | DialogButton::ForGood => just_placed_to_destroy(key, target),
         DialogButton::Primary | DialogButton::Secondary => target.into(),
     }
 }
@@ -1302,7 +1304,9 @@ pub const KNOB_GRAB_SLACK: f32 = 2.0;
 /// header's fader (`studio_controls::studio_fader`), taken as the mixer's
 /// vertical faders take theirs: a press on the knob holds it where it was
 /// grabbed, so the press alone moves nothing and a drag moves the level by
-/// the pointer's travel; a press elsewhere sets the level where it lands;
+/// the pointer's travel; a press elsewhere sets the level where it lands,
+/// and a drag goes on from there (both from where it stops being a click:
+/// [`drag_from`]);
 /// a double click sets the slider's reset value, as its second press is let
 /// go where it came down ([`is_reset`]), in place of what the first set.
 /// Positions are x from the slider's left edge. (A press on the knob jumped
@@ -1320,7 +1324,8 @@ pub struct SliderGrip {
 struct Grip {
     /// Where it went down.
     at: Point,
-    /// How far right of the level's place it holds the knob (0 off it).
+    /// How far right of the level's place it holds the knob: 0 off it, and
+    /// the pixels its drag counts from more ([`drag_from`]).
     grab: f32,
     /// Whether it has moved the level, and so owes the release.
     changed: bool,
@@ -1390,11 +1395,14 @@ impl SliderGrip {
 
     /// The pointer moved to `p`, `x` from the left edge, while held: the x
     /// to set the level from, if it moves the level. Not while the press is
-    /// still a click ([`DRAG_SLOP`]).
+    /// still a click.
     pub fn moved(&mut self, p: Point, x: f32) -> Option<f32> {
         let held = self.held.as_mut()?;
-        held.dragged |= held.at.distance(p) > DRAG_SLOP;
-        if !held.dragged || (!held.changed && p.x == held.at.x) {
+        if !held.dragged {
+            held.grab += drag_from(held.at, p)?.x - held.at.x;
+            held.dragged = true;
+        }
+        if !held.changed && p.x == held.at.x {
             // Across the knob only: the level stays.
             return None;
         }
@@ -1442,8 +1450,9 @@ impl<M: Clone> canvas::Program<Vec<M>> for ThinSlider<'_, M> {
                 );
                 Some(pressed.map_or_else(canvas::Action::capture, set))
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_held() => {
-                let moved = state.moved(*position, position.x - bounds.x);
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.is_held() => {
+                let p = pointer(cursor)?;
+                let moved = state.moved(p, p.x - bounds.x);
                 Some(moved.map_or_else(canvas::Action::capture, set))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -1981,6 +1990,8 @@ mod tests {
     use super::*;
     use crate::ui::core::widgets::animated::testing::{near, Frames, BACKGROUND};
     use crate::ui::core::widgets::confirm_dialog::settle;
+    use crate::ui::core::widgets::gesture::testing::assert_goes_on;
+    use crate::ui::core::widgets::gesture::testing::hand_in;
     use crate::ui::core::widgets::held_modifiers::track;
     use crate::ui::core::widgets::last_press;
     use crate::ui::core::widgets::pan_zoom::testing::handled_at;
@@ -2470,11 +2481,69 @@ mod tests {
         };
         let mut ui = iced_test::simulator(view());
         ui.point_at(Point::new(55.0, 6.0));
-        let _ = ui.simulate([press(), move_to(105.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(109.0, 6.0), release()]);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(0.5), Msg::Level(1.0), Msg::Done]
         );
+    }
+
+    // Down a scrolled page, a slider moved from the first pixel and a double
+    // click that wobbled reset nothing.
+    #[test]
+    fn a_scrolled_thin_slider_answers_as_at_rest() {
+        use crate::ui::core::widgets::gesture::testing::assert_same_when_scrolled;
+        let size = Size::new(110.0, SLIDER_HEIGHT);
+        let presses = [Point::new(56.0, 6.0), Point::new(20.0, 6.0)];
+        let sent = assert_same_when_scrolled(size, &presses, || {
+            thin_slider(0.5, Msg::Level, Msg::Done)
+                .reset_to(0.25)
+                .into()
+        });
+        assert!(sent.contains(&Msg::Level(0.25)), "{sent:?}");
+    }
+
+    // A slow drag did nothing for the 4 px of a click and then jumped by
+    // them all: a threshold went from -34 to -31.4 dB at once.
+    #[test]
+    fn a_thin_sliders_drag_goes_on_from_where_it_stands_pixel_by_pixel() {
+        // 200 px of travel for a 10 px knob.
+        let drag = |value: f32, at: f32, path: &[iced::Vector]| {
+            let slider = thin_slider(value, Msg::Level, Msg::Done);
+            let view: Element<'static, Msg> = container(slider).width(210).into();
+            let mut ui = iced_test::simulator(view);
+            ui.point_at(Point::new(at, 6.0));
+            let moves = path.iter().map(|by| move_to(at + by.x, 6.0 + by.y));
+            let _ = hand_in(
+                &mut ui,
+                [press()].into_iter().chain(moves).chain([release()]),
+            );
+            let mut sent: Vec<_> = ui.into_messages().collect();
+            assert_eq!(sent.pop(), Some(Msg::Done));
+            sent.into_iter()
+                .map(|m| match m {
+                    Msg::Level(v) => f64::from(v),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let across = iced::Vector::new(1.0, 0.0);
+        for value in [0.2, 0.5, 0.8] {
+            let knob = thin_slider_knob_x(value, 210.0, KNOB);
+            let far = if value == 0.5 { 100 } else { 30 };
+            // Held off its centre.
+            for off in [0.0, 3.0, -3.0] {
+                assert_goes_on(f64::from(value), across, 0.005, far, |path| {
+                    drag(value, knob + off, path)
+                });
+            }
+        }
+        // Pressed beside the knob, it goes on from where that set it.
+        assert_goes_on(0.5, across, 0.005, 100, |path| {
+            let mut sent = drag(0.1, 105.0, path);
+            assert_eq!(sent.remove(0), 0.5, "the press");
+            sent
+        });
     }
 
     // A double click reset a slider, a fader or a knob, and nothing said
@@ -2523,15 +2592,15 @@ mod tests {
         };
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(33.0, 6.0));
-        let _ = ui.simulate([press(), move_to(43.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(47.0, 6.0), release()]);
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             vec![Msg::Level(0.35), Msg::Done],
-            "moved by its travel alone"
+            "moved by its travel alone, past the 4 px of a click"
         );
         let mut ui = iced_test::simulator(view(true));
         ui.point_at(Point::new(27.0, 6.0));
-        let _ = ui.simulate([press(), move_to(30.0, 6.0), release()]);
+        let _ = hand_in(&mut ui, [press(), move_to(30.0, 6.0), release()]);
         let sent: Vec<_> = ui.into_messages().collect();
         assert!(sent.is_empty(), "a click on it holds, wobble and all");
         // The clicks 400 ms apart on the clock the slider times them by: a
@@ -2554,7 +2623,7 @@ mod tests {
         ui.point_at(Point::new(33.0, 6.0));
         let _ = handled_at(tick(), || ui.simulate([press(), release()]));
         let _ = handled_at(unhurried_tick(), || {
-            ui.simulate([press(), move_to(43.0, 6.0), release()])
+            hand_in(&mut ui, [press(), move_to(47.0, 6.0), release()])
         });
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
