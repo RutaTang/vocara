@@ -1470,6 +1470,7 @@ fn a_recording_the_launch_could_not_put_back_is_told_of_until_it_is_heard() {
 /// listens: it asks as it starts to listen, too.
 #[test]
 fn settings_reset_from_a_damaged_file_are_told_of_once() {
+    use iced::advanced::subscription::into_recipes;
     let services = Services::detached(Arc::new(Library::in_memory()), AppEnvironment::Dev);
     let settings = Arc::clone(&services.app_settings);
     let folder = services.local_storage.asset_dir("settings").expect("made");
@@ -1495,5 +1496,11 @@ fn settings_reset_from_a_damaged_file_are_told_of_once() {
     home.answer(DialogResult::Confirmed(false));
     home.send(Message::SettingsChanged);
     assert!(home.dialog.is_none(), "once");
+
+    // Over a practice, where a take may be recording, Home does not listen;
+    // it asks again when it is back on top.
+    assert!(!home.screen.timers().contains(&Timer::Consent));
+    let streams = |on_top| into_recipes(home.screen.subscription(on_top)).len();
+    assert_eq!(streams(true), streams(false) + 1);
     std::fs::remove_dir_all(folder.parent().expect("the storage")).expect("removed");
 }

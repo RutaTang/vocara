@@ -988,12 +988,16 @@ impl Screen for HomeScreen {
         subscriptions.push(self.snacks.subscription().map(snack_message));
         subscriptions
             .push(motion::frames(self.wants_frames(Instant::now())).map(Message::DialogFrame));
+        if on_top {
+            // For the notice over settings that were reset, which waits as
+            // the question does.
+            subscriptions.push(
+                Subscription::run_with(SettingsFeed(Arc::clone(&self.settings)), settings_feed)
+                    .map(|()| Message::SettingsChanged),
+            );
+        }
         // Freshness reloads when sync applies remote rows; with no sync
         // configured the stream simply never fires.
-        subscriptions.push(
-            Subscription::run_with(SettingsFeed(Arc::clone(&self.settings)), settings_feed)
-                .map(|()| Message::SettingsChanged),
-        );
         subscriptions.push(
             Subscription::run_with(Feed(Arc::clone(&self.remote_applied)), feed_stream)
                 .map(Message::RemoteApplied),
