@@ -17,8 +17,7 @@
 //!   the tab, its caret and scroll kept for the tab's return while the edit
 //!   goes on; the readers latch the line under the playhead (`_onTick`) or
 //!   re-pick it for new lyrics (`didUpdateWidget`) and scroll it into view;
-//!   the sync list re-centres its target on every notification of the view
-//!   model.
+//!   the sync list centres its target as that changes.
 //! - A drop or a picked file runs through [`LyricsPanelState::begin_import`]
 //!   and [`LyricsPanelState::end_import`] around the view model's import
 //!   (`_importDrop`); Save through [`LyricsPanelState::save_ticket`] and
@@ -255,6 +254,11 @@ pub const NO_TECHNIQUES_HINT: &str = "No techniques on this take yet.\nUse + to 
 pub const SYNC_HINT: &str = "Press Space to play, then Space or Tap on each line as you reach it. \
                              Click a line to re-time it.";
 
+/// The sync view's hint once every line has its time, where a tap has none
+/// to time: it leaves the times lines have, and Space plays and pauses.
+pub const SYNC_ALL_TIMED_HINT: &str = "Every line has its time. Click a line as you reach it to \
+                                       re-time it, or clear the times to start over.";
+
 /// The sync view's hint in a song with nothing to play, where Space does
 /// nothing.
 pub const SYNC_NOTHING_TO_PLAY_HINT: &str = "There is nothing to play yet. Add a backing track or \
@@ -333,6 +337,9 @@ pub struct RightPanelData<'a> {
     pub ended_until: Option<Instant>,
     /// The song has something to play.
     pub playable: bool,
+    /// `vm.timesLyrics`: the playhead marks a place in the song, which a tap
+    /// or a click in Sync times a line by.
+    pub times_lyrics: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
     /// `vm.selectedTrackNotes`.
@@ -347,7 +354,7 @@ pub struct RightPanelData<'a> {
     /// an editor made now does not take the keyboard from it.
     pub under_dialog: bool,
     /// Bumped on every notification of the view model: the sync list
-    /// re-centres its target when it moves (Dart's `didUpdateWidget`).
+    /// looks for a new target when it moves (Dart's `didUpdateWidget`).
     pub revision: u64,
 }
 
@@ -524,6 +531,23 @@ struct Reader {
     lines: Vec<LyricLine>,
 }
 
+/// What the sync list last centred.
+struct SyncList {
+    /// The view model's revision it was last looked at in.
+    revision: u64,
+    /// The next line Tap stamps.
+    target: i64,
+    /// The lines it stands among.
+    words: Vec<String>,
+}
+
+impl SyncList {
+    fn same_words(&self, lyrics: &[LyricLine]) -> bool {
+        self.words.len() == lyrics.len()
+            && self.words.iter().zip(lyrics).all(|(was, l)| *was == l.text)
+    }
+}
+
 /// What the panel's widgets kept between builds in Dart; the screen keeps
 /// one per panel and [`sync`](Self::sync)s it after every update.
 pub struct LyricsPanelState {
@@ -539,8 +563,8 @@ pub struct LyricsPanelState {
     focus_reader: Option<Reader>,
     /// The Focus view's lines while it is up over the editor.
     focus_draft: Option<FocusDraft>,
-    /// The sync list is on screen, built at this revision.
-    sync_list: Option<u64>,
+    /// The sync list, while it is on screen.
+    sync_list: Option<SyncList>,
     /// The lists scrolling to a revealed line, each from where it was.
     scrolls: Vec<(widget::Id, Implicit<f32>)>,
 }
@@ -781,12 +805,24 @@ impl LyricsPanelState {
             requests.extend(self.reveal(List::Focus, idx, lines, 0.4));
         }
 
-        // The sync list: on screen, it re-centres its target on every
-        // notification (not when it is first built).
+        // The sync list: it centres its target as it comes on screen, and as
+        // the target or the words change. Not on every notification, as
+        // Dart's did: a line re-timed by a click up the list left the target
+        // where it was, and the list ran off to it from under the pointer
+        // before the next line could be clicked.
         if lyrics_tab && data.lyrics_mode == LyricsMode::Sync && data.has_lyrics {
-            match self.sync_list {
-                Some(revision) if revision != data.revision => {
-                    self.sync_list = Some(data.revision);
+            let shown = self.sync_list.as_ref().is_some_and(|list| {
+                list.revision == data.revision
+                    || list.target == data.sync_index && list.same_words(data.lyrics)
+            });
+            match &mut self.sync_list {
+                Some(list) if shown => list.revision = data.revision,
+                list => {
+                    *list = Some(SyncList {
+                        revision: data.revision,
+                        target: data.sync_index,
+                        words: data.lyrics.iter().map(|l| l.text.clone()).collect(),
+                    });
                     requests.extend(self.reveal(
                         List::Sync,
                         data.sync_index,
@@ -794,8 +830,6 @@ impl LyricsPanelState {
                         0.5,
                     ));
                 }
-                Some(_) => {}
-                None => self.sync_list = Some(data.revision),
             }
         } else {
             self.sync_list = None;
@@ -1725,10 +1759,12 @@ pub fn sync_time(ms: i64) -> String {
 
 /// The how-to hint: 11 px `TEXT_FAINT`, full width over the lines.
 fn sync_hint<'a>(data: &RightPanelData<'_>) -> Element<'a, Message> {
-    let hint = if data.playable || data.running {
+    let hint = if !data.playable && !data.running {
+        SYNC_NOTHING_TO_PLAY_HINT
+    } else if line_left(data) {
         SYNC_HINT
     } else {
-        SYNC_NOTHING_TO_PLAY_HINT
+        SYNC_ALL_TIMED_HINT
     };
     container(
         text(hint)
@@ -1741,12 +1777,18 @@ fn sync_hint<'a>(data: &RightPanelData<'_>) -> Element<'a, Message> {
     .into()
 }
 
+/// Whether a line is left for a tap to time.
+fn line_left(data: &RightPanelData<'_>) -> bool {
+    let next = usize::try_from(data.sync_index).unwrap_or(0);
+    data.lyrics.iter().skip(next).any(|l| !l.is_blank())
+}
+
 /// `_LyricsSync`: the lines with their times, the next one to stamp
 /// outlined; Tap, or Space while the song plays, stamps it, a click re-times
-/// a line.
+/// a line. Neither Tap nor a click does anything where the playhead marks no
+/// place in the song (`times_lyrics`).
 fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Element<'a, Message> {
-    let next = usize::try_from(data.sync_index).unwrap_or(0);
-    let line_left = data.lyrics.iter().skip(next).any(|l| !l.is_blank());
+    let line_left = line_left(&data);
     let view = responsive(move |size| {
         let pin_hint = size.height >= PINNED_HINT_MIN_HEIGHT;
         let mut items = Column::new();
@@ -1804,8 +1846,12 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                     Space::new().width(Length::Fill),
                     secondary_button("Done", Some(Message::SetLyricsMode(LyricsMode::Read))),
                     Space::new().width(8),
-                    // Dead with every line stamped, as Clear with none.
-                    primary_button("Tap", line_left.then_some(Message::StampNextLyric)),
+                    // Dead with every line stamped, as Clear with none, and
+                    // while the song stands at its start or end.
+                    primary_button(
+                        "Tap",
+                        (line_left && data.times_lyrics).then_some(Message::StampNextLyric),
+                    ),
                 ])
                 .padding([10, 12]),
             ]
@@ -1850,7 +1896,7 @@ fn space_stamps<'a>(
 }
 
 /// Line `i` of the sync list: its time (`mm:ss.cc`) and text, the next
-/// line to stamp on the current-line pill with an accent outline; a tap
+/// line to stamp on the current-line pill with an accent outline; a click
 /// stamps it.
 fn sync_line<'a>(
     state: &'a LyricsPanelState,
@@ -1911,10 +1957,12 @@ fn sync_line<'a>(
                 boxed(None, radius::WELL, None)
             }
         });
-    container(bare(face, Message::StampLyricAt(i)).width(Length::Fill))
+    let line = button(face)
+        .padding(0)
         .width(Length::Fill)
-        .id(id)
-        .into()
+        .style(theme::bare_button)
+        .on_press_maybe(data.times_lyrics.then_some(Message::StampLyricAt(i)));
+    container(line).width(Length::Fill).id(id).into()
 }
 
 // ------------------------------------------------------- notes, techniques

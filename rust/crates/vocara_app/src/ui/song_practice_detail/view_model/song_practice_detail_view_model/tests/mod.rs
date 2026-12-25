@@ -1136,6 +1136,27 @@ impl Fixture {
         (fixture, screen)
     }
 
+    /// [`Fixture::open`] on the seeded song, a minute long and paused inside
+    /// it: the playhead marks a place there to time a lyric line by, as it
+    /// does wherever a test puts it before the end.
+    pub(super) fn open_in_song() -> (Fixture, Screen) {
+        let mut practice = seed_practice(None);
+        practice.vocal_tracks[0] = Arc::new(
+            AudioTrack::new("single", AudioTrackKind::Vocal, "Take 1", at()).with_audio(
+                "/pool/take1.wav",
+                0,
+                60_000,
+                Vec::new(),
+            ),
+        );
+        let (fixture, mut screen) = Fixture::open(Setup {
+            practice,
+            ..Setup::default()
+        });
+        screen.at_ms(500);
+        (fixture, screen)
+    }
+
     pub(super) fn screen(&self, parts: Parts) -> Screen {
         let Parts {
             analyze,
