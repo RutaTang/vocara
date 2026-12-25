@@ -563,7 +563,7 @@ impl RecordingFinalizer {
         let mut s = self.lock();
         while s.landing.contains_key(practice_id) {
             let run = s.imports.iter().find(|(id, ..)| id == practice_id);
-            if false && run.map(|(_, _, run)| *run) != seen {
+            if run.map(|(_, _, run)| *run) != seen {
                 return false;
             }
             s = self

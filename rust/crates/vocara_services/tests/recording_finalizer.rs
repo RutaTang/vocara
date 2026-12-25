@@ -894,14 +894,14 @@ fn imports_are_followed_file_by_file_and_stopped_by_whoever_waits_for_them() {
     assert_eq!(f.importing("p"), at(1, false));
     assert!(f.is_landing("p") && f.has_active());
 
-    // Not where the caller saw it: told at once. Where it did: once it moves.
-    assert!(!f.settled_or_importing("p", None));
     let wait = |seen| {
         let (tx, moved) = mpsc::channel();
         let f = Arc::clone(&f);
         thread::spawn(move || tx.send(f.settled_or_importing("p", seen)));
         moved
     };
+    // Not where the caller saw it: told at once. Where it did: once it moves.
+    assert_eq!(wait(None).recv_timeout(LIVENESS), Ok(false));
     let moved = wait(at(1, false));
     assert!(run.next_file());
     assert_eq!(moved.recv_timeout(LIVENESS), Ok(false));
