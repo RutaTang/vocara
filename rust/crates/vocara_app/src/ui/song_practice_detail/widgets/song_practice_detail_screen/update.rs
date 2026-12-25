@@ -272,6 +272,7 @@ impl SongPracticeDetailScreen {
             Message::RecordingJob(done) => self.vm.recording_job_done(done),
             Message::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Message::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
+            Message::SaveRetry => self.vm.save_retry_due(),
             Message::MonitorPermission(granted) => self.vm.monitor_permission_answered(granted),
             Message::CleanedUp(op, outcome) => self.vm.interpretations_cleaned_up(op, outcome),
             _ => return,
@@ -285,6 +286,10 @@ impl SongPracticeDetailScreen {
         for effect in effects {
             match effect {
                 Effect::Toast(text) => self.toast(text),
+                Effect::Failed(text) => {
+                    self.toast(text.clone());
+                    step.update.failed.push(text);
+                }
                 Effect::Leave => {
                     if !self.disposed {
                         step.update.navigation = Some(Navigation::PopOrGo(Route::Home));

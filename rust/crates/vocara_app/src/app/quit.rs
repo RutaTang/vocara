@@ -10,6 +10,9 @@
 //! 2. finalize (save) every in-flight recording (`RecordingFinalizer.instance
 //!    .finalizeAll()`), instead of losing it as a 0-length take.
 //!
+//! What they could not save is said before the exit (`leaving::unfinished`):
+//! once the app is gone, nothing would.
+//!
 //! The app runs with [`ServiceQuitHooks`], which calls the two services;
 //! tests use [`NoQuitHooks`] or their own counting hooks.
 
@@ -25,6 +28,12 @@ pub trait QuitHooks: Send + Sync {
 
     /// Finalizes every in-flight recording; returns when they are saved.
     fn finalize_recordings(&self);
+
+    /// Whether [`Self::finalize_recordings`] stopped waiting on work that
+    /// is still running, which the exit would cut off.
+    fn cut_off(&self) -> bool {
+        false
+    }
 }
 
 /// Hooks with nothing to do (no services yet, or a test).
@@ -47,5 +56,9 @@ impl QuitHooks for ServiceQuitHooks {
 
     fn finalize_recordings(&self) {
         RecordingFinalizer::instance().finalize_all();
+    }
+
+    fn cut_off(&self) -> bool {
+        RecordingFinalizer::instance().cut_off()
     }
 }

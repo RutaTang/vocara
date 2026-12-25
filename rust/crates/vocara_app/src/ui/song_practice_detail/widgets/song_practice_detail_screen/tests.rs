@@ -124,7 +124,7 @@ fn at() -> DateTime {
 
 /// A Dart completer the test completes: [`Gate::wait`] returns once opened.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     open: Mutex<bool>,
     changed: Condvar,
 }
@@ -134,7 +134,7 @@ impl Gate {
         Arc::new(Gate::default())
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         *guard(&self.open) = true;
         self.changed.notify_all();
     }
@@ -149,7 +149,7 @@ impl Gate {
 
 /// The in-memory store: `stored` plays the on-disk aggregate.
 #[derive(Default)]
-struct MemRepo {
+pub(super) struct MemRepo {
     s: Mutex<RepoState>,
 }
 
@@ -159,6 +159,8 @@ struct RepoState {
     saves: usize,
     /// When set, saves park on it.
     save_gate: Option<Arc<Gate>>,
+    /// Every save fails.
+    fail_saves: bool,
     /// Every load fails.
     unreadable: bool,
 }
@@ -174,8 +176,20 @@ impl MemRepo {
         guard(&self.s)
     }
 
-    fn stored(&self) -> SongPractice {
+    pub(super) fn stored(&self) -> SongPractice {
         self.s().stored.clone().expect("stored")
+    }
+
+    /// Whether every save fails from now on.
+    pub(super) fn fail_saves(&self, fail: bool) {
+        self.s().fail_saves = fail;
+    }
+
+    /// Parks every save on the gate it returns.
+    pub(super) fn hold_saves(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        self.s().save_gate = Some(Arc::clone(&gate));
+        gate
     }
 }
 
@@ -227,6 +241,9 @@ impl SongPracticeRepository for MemRepo {
         }
         let mut s = self.s();
         s.saves += 1;
+        if s.fail_saves {
+            return Err(store_error("disk full"));
+        }
         s.stored = Some(practice.clone());
         Ok(Loaded::new(practice.clone(), IndexMap::new()))
     }
@@ -1254,6 +1271,8 @@ impl Harness {
                 thread::sleep(after);
                 Message::FinalizeRetry(op)
             }),
+            // No wait: the timing is the screen's timer's.
+            Effect::SaveRetry { .. } => self.spawn(|| Message::SaveRetry),
             Effect::MonitorMicPermission => self.spawn(|| Message::MonitorPermission(true)),
             Effect::InterpretationsCleanUp(op, run) => {
                 self.spawn(move || Message::CleanedUp(op, run.run()));
@@ -4735,6 +4754,23 @@ pub(super) fn take_flow_page(
         SongPracticeDetailScreen::with_options("p1".into(), services, fakes.deps, fakes.options);
     mic.wire_quit(page.0.vm.recording().quit_hook());
     page
+}
+
+/// A page holding "Take 1" over the app's `services`, for the app to host
+/// (`through_the_app`), its first task, and the store its edits go to;
+/// `finalizer` is what a quit waits on for them.
+pub(super) fn hosted_page(
+    services: &Services,
+    finalizer: &Arc<RecordingFinalizer>,
+) -> (SongPracticeDetailScreen, Task<Message>, Arc<MemRepo>) {
+    let setup = Setup {
+        finalizer: Some(Arc::clone(finalizer)),
+        ..Setup::default()
+    };
+    let fakes = Fakes::new(setup, services);
+    let (page, opening) =
+        SongPracticeDetailScreen::with_options("p1".into(), services, fakes.deps, fakes.options);
+    (page, opening, fakes.repo)
 }
 
 fn take_ids(p: &SongPractice) -> Vec<String> {

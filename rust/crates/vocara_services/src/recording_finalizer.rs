@@ -299,6 +299,16 @@ impl RecordingFinalizer {
         !self.lock().pending.is_empty()
     }
 
+    /// Whether a quit gave up waiting ([`finalize_all`]) on work that is still
+    /// running, which an exit now would cut off.
+    ///
+    /// [`finalize_all`]: RecordingFinalizer::finalize_all
+    pub fn cut_off(&self) -> bool {
+        let s = self.lock();
+        // The clock runs on only past a run that cut something off.
+        s.in_flight.is_none() && s.quit_clock.is_some() && !s.pending.is_empty()
+    }
+
     /// Lists [finalize] for the next quit. [starts_work] marks one that
     /// begins work no quit run has budgeted yet — an armed take's
     /// stop-and-save — as opposed to a wait on work already under way (a

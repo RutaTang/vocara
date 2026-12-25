@@ -1240,7 +1240,7 @@ impl SongPracticeDetailViewModel {
         }
         self.ensure_selection_analyzed();
         self.c.notify();
-        self.c.toast("Couldn\u{2019}t save the separated track.");
+        self.c.failed("Couldn\u{2019}t save the separated track.");
         self.separation_clean_up(sep, Ok(()));
     }
 
@@ -1266,7 +1266,12 @@ impl SongPracticeDetailViewModel {
         self.c.separation_cell = None;
         self.c.separation_committing = false;
         self.c.notify();
-        self.c.finish_gate(outcome);
+        // A toast, not a failure that outlives the page: leaving the page (or
+        // the app) is what stops a separation, and there is nothing to say of
+        // it then.
+        if let Some(f) = self.c.end_gate(outcome) {
+            self.c.toast(&f.friendly());
+        }
     }
 
     /// Aborts an in-flight separation (best-effort).

@@ -976,3 +976,87 @@ fn an_unsaved_lyrics_draft_is_never_saved_behind_the_user() {
     s.vm.set_lyrics_mode(LyricsMode::Read);
     assert_eq!(s.vm.lyrics_draft(), None, "closing the editor drops it");
 }
+
+// --- A save that fails once its page is closed ------------------------------------
+
+/// A fixture closed while its take's rename is being written, until the gate
+/// opens.
+fn left_mid_save() -> (Fixture, Screen, Arc<Gate>) {
+    let (f, mut s) = Fixture::open(Setup::default());
+    let gate = Gate::new();
+    f.repo.s().save_gate = Some(Arc::clone(&gate));
+    s.act(|vm| vm.rename_track("single", "Keeper"));
+    s.pump_until(|_| f.repo.s().saves_started == 1);
+    s.vm.dispose();
+    f.repo.s().save_gate = None;
+    (f, s, gate)
+}
+
+// Rename, Back, and the write fails: the edit was dropped without another
+// try and without a word.
+#[test]
+fn a_closed_pages_failed_save_is_made_again() {
+    let (f, mut s, gate) = left_mid_save();
+    f.repo.s().fail_at = vec![1, 2];
+    assert!(f.finalizer.has_active(), "a quit waits for it");
+    gate.open();
+    s.settle();
+    assert_eq!(f.repo.stored().vocal_tracks[0].display_name, "Keeper");
+    assert_eq!(s.failures, Vec::<String>::new());
+    assert!(!s.vm.has_work_in_flight());
+    assert!(!f.finalizer.has_active());
+}
+
+#[test]
+fn a_closed_page_says_which_songs_changes_it_could_not_save() {
+    let (f, mut s, gate) = left_mid_save();
+    f.repo.s().fail_saves = true;
+    gate.open();
+    s.settle();
+    assert_eq!(f.repo.s().save_no, 3, "tried again, but not for ever");
+    assert_eq!(
+        s.failures,
+        ["Couldn\u{2019}t save your last changes to \u{201C}Song\u{201D}."]
+    );
+    assert!(!s.vm.has_work_in_flight(), "the page may go");
+    assert!(!f.finalizer.has_active(), "and so may the app");
+}
+
+// The write failed with the page open, which was re-reading the store to
+// revert to it when Back closed the page: the edit it had shown went.
+#[test]
+fn a_page_closed_before_its_failed_save_is_reverted_saves_it_after_all() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    f.repo.s().fail_next_save = true;
+    let gate = Gate::new();
+    f.repo.s().load_gate = Some(Arc::clone(&gate));
+    s.act(|vm| vm.rename_track("single", "Keeper"));
+    s.pump_until(|_| f.repo.s().loads_parked == 1);
+    s.vm.dispose();
+    gate.open();
+    s.settle();
+    assert_eq!(f.repo.stored().vocal_tracks[0].display_name, "Keeper");
+    assert_eq!(s.failures, Vec::<String>::new());
+}
+
+// An edit whose save is queued behind the failed one: that save sends the
+// whole model, so nothing is lost and nothing is said.
+#[test]
+fn a_closed_pages_failed_save_is_carried_by_the_one_behind_it() {
+    let (f, mut s) = Fixture::open(Setup::default());
+    let gate = Gate::new();
+    f.repo.s().save_gate = Some(Arc::clone(&gate));
+    s.act(|vm| vm.rename_track("single", "Keeper"));
+    s.act(|vm| vm.rename_track("multi", "Second"));
+    s.pump_until(|_| f.repo.s().saves_started == 1);
+    s.vm.dispose();
+    f.repo.s().fail_next_save = true;
+    f.repo.s().save_gate = None;
+    gate.open();
+    s.settle();
+    let stored = f.repo.stored();
+    assert_eq!(stored.vocal_tracks[0].display_name, "Keeper");
+    assert_eq!(stored.vocal_tracks[1].display_name, "Second");
+    assert_eq!(f.repo.s().save_no, 2);
+    assert_eq!(s.failures, Vec::<String>::new());
+}

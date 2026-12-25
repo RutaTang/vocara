@@ -468,6 +468,7 @@ pub enum Message {
     RecordingJob(recording_controller::JobDone),
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
+    SaveRetry,
     MonitorPermission(bool),
     CleanedUp(VersionsOp, BusyOutcome<String>),
 
@@ -712,6 +713,11 @@ fn work_task(effect: Effect) -> Task<Message> {
                 Message::FinalizeRetry(op)
             })
         }
+        Effect::SaveRetry { after } => {
+            Task::perform(async move { tokio::time::sleep(after).await }, |()| {
+                Message::SaveRetry
+            })
+        }
         Effect::MonitorMicPermission => Task::perform(blocking(mic_permission::request), |r| {
             Message::MonitorPermission(r.unwrap_or(false))
         }),
@@ -719,7 +725,7 @@ fn work_task(effect: Effect) -> Task<Message> {
             run.into_task(move |o| Message::CleanedUp(op, o))
         }
         // Handled where they come up.
-        Effect::Toast(_) | Effect::Leave | Effect::Reply(_) => Task::none(),
+        Effect::Toast(_) | Effect::Failed(_) | Effect::Leave | Effect::Reply(_) => Task::none(),
     }
 }
 

@@ -96,6 +96,9 @@ pub struct SnackBar {
     /// (`clearSnackBars()`, then `showSnackBar`), or queued it behind them
     /// (`showSnackBar` alone).
     pub clears: bool,
+    /// Whether one that clears the snack bars up leaves it waiting its turn
+    /// ([`SnackBar::kept`]).
+    pub kept: bool,
     /// How it enters and leaves.
     pub style: SnackStyle,
     /// Its page's widget for it.
@@ -117,9 +120,17 @@ impl SnackBar {
             left: duration,
             entrance: TRANSITION,
             clears,
+            kept: false,
             style,
             look,
         }
+    }
+
+    /// Shown whatever comes before its turn: it says that work was lost,
+    /// which nothing else will.
+    pub fn kept(mut self) -> Self {
+        self.kept = true;
+        self
     }
 }
 
@@ -219,11 +230,13 @@ impl SnackQueue {
 
     /// Shows `bar` at `now` (see the module docs for a clearing one).
     pub fn show(&mut self, bar: SnackBar, now: Instant) {
+        let mut kept = VecDeque::new();
         if bar.clears {
-            self.queue.truncate(1);
             if let Some(showing) = self.queue.pop_front() {
                 self.leave(showing, now);
             }
+            kept = std::mem::take(&mut self.queue);
+            kept.retain(|e| e.bar.kept);
         }
         self.made += 1;
         self.queue.push_back(Entry {
@@ -231,6 +244,7 @@ impl SnackQueue {
             bar,
             motion: None,
         });
+        self.queue.append(&mut kept);
         self.start_first(now);
     }
 

@@ -1380,6 +1380,29 @@ fn a_take_whose_save_fails_twice_says_it_will_be_recovered_at_the_next_launch() 
     );
 }
 
+// Stop, then Back while the take is still landing: the only word of what
+// went wrong with it was dropped with the page, and the user left believing
+// the take safe.
+#[test]
+fn a_take_whose_save_fails_after_back_is_said_all_the_same() {
+    let w = World::new(seed(false));
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    s.select("take1");
+    s.record();
+    w.repo.s().fail_saves = usize::MAX;
+    let gate = w.waveforms.hold(); // the take is being analyzed
+    s.stop();
+    s.vm.dispose();
+    gate.open();
+    s.settle();
+    assert_eq!(
+        s.failures,
+        ["Couldn\u{2019}t save the take. It will be recovered the next time Vocara opens."]
+    );
+    assert!(!w.finalizer.has_active());
+}
+
 #[test]
 fn a_take_whose_save_fails_beside_an_edit_whose_save_fails_too_still_lands_on_its_lane() {
     // The take's save failed while an edit made during it queued a save of

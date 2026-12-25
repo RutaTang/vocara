@@ -12,7 +12,8 @@
 //! shows as Back leaves, which stays up on Home (Dart's `ScaffoldMessenger`
 //! sat above the pages) until its time is up or Home toasts over it. And
 //! the lyrics and the note typed and not saved yet, which a Back, a quit
-//! and an update's relaunch ask about first (`app::leaving`).
+//! and an update's relaunch ask about first (`app::leaving`). And what a
+//! closed page, or a quit, could not save.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -1093,4 +1094,160 @@ fn importing_lyrics_over_typed_ones_asks_first() {
         song(&app).1.lyrics.editor_text().as_deref(),
         Some("First line")
     );
+}
+
+// ------------------------------------------- what could not be saved
+
+use super::tests::{hosted_page, MemRepo};
+use vocara_services::recording_finalizer::RecordingFinalizer;
+
+/// The quit guard over the finalizer the page holds its saves with.
+struct QuitsOver(Arc<RecordingFinalizer>);
+
+impl QuitHooks for QuitsOver {
+    fn kill_separation_sidecars(&self) {}
+    fn finalize_recordings(&self) {
+        self.0.finalize_all();
+    }
+    fn cut_off(&self) -> bool {
+        self.0.cut_off()
+    }
+}
+
+/// "Song" with its "Take 1" over Home, the store it is saved to, in an app
+/// whose quit waits for its saves as `finalizer` does.
+fn song_over_home(finalizer: RecordingFinalizer) -> (App, Arc<MemRepo>) {
+    let finalizer = Arc::new(finalizer);
+    let hooks = Arc::new(QuitsOver(Arc::clone(&finalizer)));
+    let library = Arc::new(Library::in_memory());
+    let mut app = boot_hooked(library, None, Services::detached, hooks);
+    let (screen, opening, repo) = hosted_page(app.services(), &finalizer);
+    let task = app.push_page(Page::Song(Box::new(screen)), move |id| {
+        opening.map(move |m| app::Message::Song(id, m))
+    });
+    settle(&mut app, task);
+    assert!(song(&app).1.view_model().practice().is_some(), "loaded");
+    (app, repo)
+}
+
+/// Clicks the M of "Take 1": its save, not run yet.
+fn mute(app: &mut App) -> Task<app::Message> {
+    let (id, _) = song(app);
+    app.update(app::Message::Song(
+        id,
+        Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::ToggleMute,
+        },
+    ))
+}
+
+/// Whether `task` ends the app.
+fn exits(task: Task<app::Message>) -> bool {
+    use iced::futures::{FutureExt, StreamExt};
+    use iced_test::runtime::Action;
+    let Some(mut actions) = iced_test::runtime::task::into_stream(task) else {
+        return false;
+    };
+    matches!(actions.next().now_or_never(), Some(Some(Action::Exit)))
+}
+
+const NOT_SAVED: &str = "Couldn\u{2019}t save your changes.";
+const LOST: &str = "Quit without saving everything?";
+const STILL_SAVING: &str = "Quit before everything is saved?";
+
+// An edit, then Back at once, and the write fails: Home showed nothing, and
+// the change was gone.
+#[test]
+fn a_closed_songs_failed_save_is_said_on_home() {
+    let (mut app, repo) = song_over_home(RecordingFinalizer::for_testing());
+    repo.fail_saves(true);
+    let save = mute(&mut app);
+    back(&mut app);
+    assert_eq!(app.routes(), [Some(Route::Home)]);
+    assert_eq!(app.lingering(), 1, "its save is on its way");
+    settle(&mut app, save);
+    let said = "Couldn\u{2019}t save your last changes to \u{201C}Song\u{201D}.";
+    assert_eq!(app.snack_bar().map(|b| b.text.as_str()), Some(said));
+    assert!(shows(&app, said), "over Home");
+    assert_eq!(app.lingering(), 0);
+}
+
+// Cmd+Q with a save on its way, which fails: the app exited with the message
+// on screen for no time at all.
+#[test]
+fn a_quit_says_what_it_could_not_save_before_the_app_exits() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let quit_over_a_failing_save = || {
+        let (mut app, repo) = song_over_home(RecordingFinalizer::for_testing());
+        repo.fail_saves(true);
+        let save = mute(&mut app);
+        let quit = app.update(app::Message::QuitRequested);
+        pump(&mut app, Task::batch([save, quit]));
+        assert!(app.quitting());
+        assert_eq!(app.dialogs(), 1);
+        assert!(shows(&app, LOST) && shows(&app, NOT_SAVED));
+        app
+    };
+    // Staying, the user can make the change again.
+    let mut app = quit_over_a_failing_save();
+    click(&mut app, "Don\u{2019}t quit");
+    assert!(!app.quitting());
+    assert_eq!(app.dialogs(), 0);
+    assert!(shows(&app, "Take 1"));
+    // Its button quits, and so does asking again.
+    for answer in [
+        app::Message::Dialog(confirm_dialog::Message::Confirm),
+        app::Message::QuitRequested,
+        app::Message::CloseRequested(iced::window::Id::unique()),
+    ] {
+        let mut app = quit_over_a_failing_save();
+        app.on_screen();
+        assert!(exits(app.update(answer)));
+    }
+}
+
+// A quit waits a few seconds for a save, then exited under it.
+#[test]
+fn a_quit_past_its_wait_says_so_and_goes_once_the_save_has_landed() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let short = std::time::Duration::from_millis(20);
+    let (mut app, repo) = song_over_home(
+        RecordingFinalizer::for_testing()
+            .with_per_finalizer_budget(short)
+            .with_total_budget(short),
+    );
+    let gate = repo.hold_saves();
+    let save = spawn_task(mute(&mut app));
+    cmd_q(&mut app);
+    assert!(shows(&app, STILL_SAVING), "it says so, and waits on");
+    assert!(!exits(app.update(app::Message::StillSavingTick)));
+    assert_eq!(app.dialogs(), 1);
+    gate.open();
+    for message in save {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    assert!(repo.stored().vocal_tracks[0].muted);
+    assert!(exits(app.update(app::Message::StillSavingTick)));
+    assert_eq!(app.dialogs(), 0);
+}
+
+// With everything saved there is nothing to say.
+#[test]
+fn a_quit_whose_saves_land_exits_without_a_question() {
+    let (mut app, repo) = song_over_home(RecordingFinalizer::for_testing());
+    let save = spawn_task(mute(&mut app));
+    let quit = spawn_task(app.update(app::Message::QuitRequested));
+    for message in save {
+        let task = app.update(message);
+        settle(&mut app, task);
+    }
+    let mut last = Task::none();
+    for message in quit {
+        last = app.update(message);
+    }
+    assert!(exits(last));
+    assert_eq!(app.dialogs(), 0);
+    assert!(repo.stored().vocal_tracks[0].muted);
 }

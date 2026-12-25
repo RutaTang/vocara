@@ -17,11 +17,14 @@ use super::super::recording_controller::RecordingOp;
 use super::edits::{EditStep, EmptyTake, TakeBack};
 use super::jobs::{Failure, Output};
 use super::lyrics::LyricsThen;
-use super::{Call, JobKind, SongPracticeDetailViewModel};
+use super::{Call, Effect, JobKind, SongPracticeDetailViewModel};
 
 /// How long a reopen waits for what the last screen on this practice left
 /// landing before it opens on the store as it is (see `start_load`).
 const LANDING_GRACE: Duration = Duration::from_millis(300);
+
+/// What the page says of a save that failed.
+const NOT_SAVED: &str = "Couldn\u{2019}t save your changes.";
 
 /// What a job's result resumes.
 pub(in super::super) enum Pending {
@@ -137,7 +140,15 @@ pub(in super::super) struct RunningSave {
     wire: Arc<SongPractice>,
     stage: Stage,
     ok: bool,
+    /// How often its write was made again (see [`SAVE_RETRIES`]).
+    retries: usize,
 }
+
+/// How long after a failed write of a closed page the next one is made, for
+/// as many as there are: nobody is left to make the edit again, and the
+/// store may be busy only for a moment. Short enough together for a quit to
+/// wait for them.
+const SAVE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
 
 fn loaded_of(output: Output) -> Result<Loaded<SongPractice>, String> {
     match output {
@@ -526,7 +537,9 @@ impl SongPracticeDetailViewModel {
     fn end_catch_up(&mut self, outcome: Result<(), Failure>) {
         let guarded = self.c.catch_up.as_ref().is_some_and(|cu| cu.guarded);
         if guarded {
-            self.c.finish_gate(outcome);
+            if let Some(f) = self.c.end_gate(outcome) {
+                self.c.toast(&f.friendly());
+            }
         }
         self.c.catch_up = None;
         self.c.catching_up = false;
@@ -857,10 +870,7 @@ impl SongPracticeDetailViewModel {
         // is in.
         self.c.reload_epoch += 1;
         self.c.saving = true;
-        let repo = Arc::clone(&self.c.repository);
-        let base = self.c.base_hashes.clone();
         let wire = self.c.to_send(&sent);
-        let practice = Arc::clone(&wire);
         self.c.running_save = Some(RunningSave {
             kind: q.kind,
             then: q.then,
@@ -870,7 +880,19 @@ impl SongPracticeDetailViewModel {
             wire,
             stage: Stage::Writing,
             ok: false,
+            retries: 0,
         });
+        self.write_save();
+    }
+
+    /// Writes what the running save sends.
+    fn write_save(&mut self) {
+        let Some(running) = self.c.running_save.as_ref() else {
+            return;
+        };
+        let repo = Arc::clone(&self.c.repository);
+        let practice = Arc::clone(&running.wire);
+        let base = self.c.base_hashes.clone();
         // Three-way save against the base captured at load / the previous
         // save, so a stale aggregate can't revert or tombstone concurrent
         // (synced-in) changes; the returned fresh base replaces ours for the
@@ -881,6 +903,65 @@ impl SongPracticeDetailViewModel {
                     .map_err(|e| e.to_string()),
             )
         });
+    }
+
+    /// The running save's write failed, and the page is closed: nobody sees
+    /// a revert there, or can make the edit again. So the model keeps it, and
+    /// the write is made again: by the save queued behind this one, which
+    /// sends the whole model, or else by this one, a little later. Only once
+    /// that is used up is the edit lost, and said to be.
+    fn closed_save_failed(&mut self) {
+        let queued = !self.c.save_queue.is_empty();
+        let Some(running) = self.c.running_save.as_mut() else {
+            return;
+        };
+        if !queued {
+            if let Some(&after) = SAVE_RETRIES.get(running.retries) {
+                running.retries += 1;
+                self.c.out.push(Effect::SaveRetry { after });
+                return;
+            }
+        }
+        self.save_failed(queued);
+        self.save_finished(Ok(false));
+    }
+
+    /// The wait before a closed page's write is made again is over: it sends
+    /// the model as it is by now.
+    #[must_use]
+    pub fn save_retry_due(&mut self) -> Vec<Effect> {
+        if let (Some(sent), true) = (self.c.practice.clone(), self.c.running_save.is_some()) {
+            let wire = self.c.to_send(&sent);
+            if let Some(running) = self.c.running_save.as_mut() {
+                running.sent = sent;
+                running.wire = wire;
+            }
+            self.write_save();
+        }
+        self.finish()
+    }
+
+    /// Says that the running save failed; `carried`: the save queued behind it
+    /// holds the same edit, so it is not lost yet.
+    fn save_failed(&mut self, carried: bool) {
+        // A take's save is made again by the recording, which says itself
+        // when the take is lost.
+        let takes = matches!(
+            self.c.running_save.as_ref().map(|r| &r.then),
+            Some(SaveThen::Recording(_))
+        );
+        if carried || takes {
+            return self.c.toast(NOT_SAVED);
+        }
+        let closed = self.c.practice.as_ref().filter(|_| self.c.disposed);
+        // Said on another page: of which song.
+        let said = closed.map(|p| {
+            format!(
+                "Couldn\u{2019}t save your last changes to \u{201C}{}\u{201D}.",
+                p.title
+            )
+        });
+        self.c.failed(said.as_deref().unwrap_or(NOT_SAVED));
     }
 
     fn set_stage(&mut self, stage: Stage) {
@@ -924,7 +1005,9 @@ impl SongPracticeDetailViewModel {
                 let result = match output {
                     Output::Saved(r) => r,
                     // The repository threw: the save throws out of its
-                    // `finally`, nothing adopted, nothing reverted.
+                    // `finally`, nothing adopted, nothing reverted. With the
+                    // page closed it is a write that failed like any other.
+                    Output::Panicked(m) if self.c.disposed => Err(m),
                     Output::Panicked(m) => return self.save_finished(Err(Failure::Other(m))),
                     _ => Err("unexpected job output".into()),
                 };
@@ -966,6 +1049,8 @@ impl SongPracticeDetailViewModel {
                     self.save_tail();
                 }
             }
+            // The page closed during the re-read.
+            Stage::Reverting if self.c.disposed => self.closed_save_failed(),
             Stage::Reverting => {
                 let reloaded = loaded_of(output);
                 // The identity guard protects a NEWER queued model from the
@@ -981,6 +1066,7 @@ impl SongPracticeDetailViewModel {
                     }
                     _ => false,
                 };
+                let carried = !reverted && !self.c.save_queue.is_empty();
                 if lyrics {
                     // And the engine and selection with it, as the practice
                     // save's revert does: the disk's model can differ in more
@@ -993,10 +1079,10 @@ impl SongPracticeDetailViewModel {
                         self.ensure_loop_range();
                         return self.save_resync(Stage::LyricsRevertResync);
                     }
-                    self.c.toast("Couldn\u{2019}t save your changes.");
+                    self.save_failed(carried);
                     self.lyrics_end();
                 } else {
-                    self.c.toast("Couldn\u{2019}t save your changes.");
+                    self.save_failed(carried);
                     self.save_tail();
                 }
             }
@@ -1016,7 +1102,7 @@ impl SongPracticeDetailViewModel {
             },
             Stage::LyricsRevertResync => match synced_of(output) {
                 Ok(()) => {
-                    self.c.toast("Couldn\u{2019}t save your changes.");
+                    self.save_failed(false);
                     self.lyrics_end();
                 }
                 Err(e) => self.save_finished(Err(Failure::from_sync(&e))),
@@ -1032,16 +1118,18 @@ impl SongPracticeDetailViewModel {
         result: Result<Loaded<SongPractice>, String>,
         lyrics: bool,
     ) {
-        let ok = result.is_ok();
         // If the route was popped mid-save (e.g. a second back while
         // finalizing a recording), the write above still committed — the take
         // is safe — but the playback/selection resync below must not touch
         // what the page owned.
         if self.c.disposed {
-            if let Ok(saved) = result {
-                self.adopt_saved_base(sent, saved);
-            }
-            return self.save_finished(Ok(ok && !lyrics));
+            return match result {
+                Ok(saved) => {
+                    self.adopt_saved_base(sent, saved);
+                    self.save_finished(Ok(!lyrics));
+                }
+                Err(_) => self.closed_save_failed(),
+            };
         }
         let Ok(saved) = result else {
             // Revert the optimistic in-memory model to what's actually on

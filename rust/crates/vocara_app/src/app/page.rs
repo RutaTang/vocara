@@ -233,6 +233,7 @@ pub struct PageUpdate {
     pub task: Task<Message>,
     pub navigation: Option<Navigation>,
     pub dialog: Option<super::PendingDialog>,
+    pub failed: Vec<String>,
 }
 
 /// Tags a screen's [`Update`] with its page.
@@ -249,6 +250,7 @@ pub fn erase<M: Send + 'static>(
             dialog: d.dialog,
             on_result: Box::new(move |r| wrap(id, (d.on_result)(r))),
         }),
+        failed: update.failed,
     }
 }
 

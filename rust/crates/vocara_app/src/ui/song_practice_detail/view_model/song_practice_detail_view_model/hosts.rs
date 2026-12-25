@@ -265,6 +265,10 @@ impl RecordingHost for RecordingView<'_> {
         self.c.toast(message);
     }
 
+    fn failed(&mut self, message: &str) {
+        self.c.failed(message);
+    }
+
     /// Every error a start can throw is one Dart's `_friendlyError` said as
     /// "Something went wrong." (an id that is not a path component, a file
     /// system failure, a panic): the empty take's failed save says its own,

@@ -647,3 +647,18 @@ fn a_two_finger_swipe_that_started_off_it_leaves_it_at_rest() {
     assert!(white(&window, 62.0), "at rest");
     crate::ui::core::widgets::dismissible::testing::set_event_time(None);
 }
+
+// A snack bar saying that work was lost waits behind another: a toast that
+// clears the ones up dropped it unseen.
+#[test]
+fn a_kept_snack_bar_has_its_turn_whatever_clears_the_others() {
+    let mut q = SnackQueue::new();
+    let t0 = Instant::now();
+    q.show(bar("showing", false, SnackStyle::Floating), t0);
+    q.show(bar("waiting", false, SnackStyle::Floating), t0);
+    q.show(bar("lost", false, SnackStyle::Floating).kept(), t0);
+    q.show(bar("clears", true, SnackStyle::Floating), t0);
+    assert_eq!(q.texts().collect::<Vec<_>>(), ["clears", "lost"]);
+    q.expired(q.current_seq().expect("a seq"), t0 + DURATION);
+    assert_eq!(q.timer().map(|t| t.seq), q.current_seq(), "it enters");
+}

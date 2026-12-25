@@ -123,7 +123,7 @@ impl Rig {
                 Effect::AnalysisMicPermission => self.vm.analysis_mic_permission_answered(false),
                 Effect::MonitorMicPermission => self.vm.monitor_permission_answered(false),
                 Effect::LaneHealRetry { .. } => Vec::new(),
-                Effect::Toast(message) => {
+                Effect::Toast(message) | Effect::Failed(message) => {
                     self.toasts.push(message);
                     Vec::new()
                 }
@@ -136,8 +136,11 @@ impl Rig {
                 | Effect::RecordingWork(_)
                 | Effect::FinalizeTake(..)
                 | Effect::FinalizeRetry { .. }
+                | Effect::SaveRetry { .. }
                 | Effect::InterpretationsCleanUp(..) => {
-                    panic!("the pipeline records nothing and edits no interpretation")
+                    panic!(
+                        "the pipeline records nothing, edits no interpretation and leaves no page"
+                    )
                 }
             };
             self.queue.extend(next);

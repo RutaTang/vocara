@@ -777,6 +777,7 @@ enum Msg {
     RecordingJob(recording_controller::JobDone),
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
+    SaveRetry,
     /// A quit asks something of the recording (the quit waker fired).
     QuitAsked,
 }
@@ -788,6 +789,9 @@ pub(super) struct Screen {
     rx: mpsc::Receiver<Msg>,
     in_flight: usize,
     pub toasts: Vec<String>,
+    /// What was lost, said on whichever page is open (each is among the
+    /// toasts too).
+    pub failures: Vec<String>,
     pub replies: Vec<Reply>,
     pub leaves: usize,
 }
@@ -806,6 +810,7 @@ impl Screen {
             rx,
             in_flight: 0,
             toasts: Vec::new(),
+            failures: Vec::new(),
             replies: Vec::new(),
             leaves: 0,
         };
@@ -855,7 +860,13 @@ impl Screen {
                 Effect::InterpretationsCleanUp(op, run) => {
                     self.spawn(move || Msg::CleanedUp(op, run.run()));
                 }
+                // No wait: the timing is the screen's timer's.
+                Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
                 Effect::Toast(m) => self.toasts.push(m),
+                Effect::Failed(m) => {
+                    self.toasts.push(m.clone());
+                    self.failures.push(m);
+                }
                 Effect::Leave => self.leaves += 1,
                 Effect::Reply(r) => self.replies.push(r),
             }
@@ -877,6 +888,7 @@ impl Screen {
             Msg::RecordingJob(done) => self.vm.recording_job_done(done),
             Msg::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Msg::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
+            Msg::SaveRetry => self.vm.save_retry_due(),
             Msg::QuitAsked => self.vm.serve_quit_requests(),
         };
         self.run(fx);

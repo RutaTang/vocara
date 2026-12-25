@@ -35,9 +35,11 @@
 //! | [`Effect::RecordingWork`] | [`RecordingJob::run`] on a worker | [`SongPracticeDetailViewModel::recording_job_done`] |
 //! | [`Effect::FinalizeTake`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::finalize_ran`] |
 //! | [`Effect::FinalizeRetry`] | a timer | [`SongPracticeDetailViewModel::finalize_retry_due`] |
+//! | [`Effect::SaveRetry`] | a timer | [`SongPracticeDetailViewModel::save_retry_due`] |
 //! | [`Effect::MonitorMicPermission`] | `mic_permission::request` on a worker | [`SongPracticeDetailViewModel::monitor_permission_answered`] |
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
 //! | [`Effect::Toast`] | show it (Dart's `toasts` stream) | — |
+//! | [`Effect::Failed`] | show it, on whichever page is open by now | — |
 //! | [`Effect::Leave`] | pop the page (the answer to [`SongPracticeDetailViewModel::stop_before_leaving`]) | — |
 //! | [`Effect::Reply`] | the answer to a call the screen awaits (see [`Reply`]) | — |
 //!
@@ -783,14 +785,26 @@ pub enum Effect {
     Run(Job),
     Analysis(AnalysisJob),
     AnalysisMicPermission,
-    LaneHealRetry { after: Duration },
+    LaneHealRetry {
+        after: Duration,
+    },
     StartRecording(StartJob),
     RecordingWork(RecordingJob),
     FinalizeTake(RecordingOp, BusyRun<String>),
-    FinalizeRetry { op: RecordingOp, after: Duration },
+    FinalizeRetry {
+        op: RecordingOp,
+        after: Duration,
+    },
+    SaveRetry {
+        after: Duration,
+    },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
     Toast(String),
+    /// Work the user asked for was lost, or part of it. Unlike a toast it
+    /// also comes once the page is closed, where nothing else would tell
+    /// them.
+    Failed(String),
     Leave,
     Reply(Reply),
 }
@@ -813,11 +827,15 @@ impl fmt::Debug for Effect {
                 .field("op", op)
                 .field("after", after)
                 .finish(),
+            Effect::SaveRetry { after } => {
+                f.debug_struct("SaveRetry").field("after", after).finish()
+            }
             Effect::MonitorMicPermission => f.write_str("MonitorMicPermission"),
             Effect::InterpretationsCleanUp(op, _) => {
                 f.debug_tuple("InterpretationsCleanUp").field(op).finish()
             }
             Effect::Toast(m) => f.debug_tuple("Toast").field(m).finish(),
+            Effect::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
             Effect::Leave => f.write_str("Leave"),
             Effect::Reply(r) => f.debug_tuple("Reply").field(r).finish(),
         }
@@ -1069,6 +1087,12 @@ impl Core {
         if !self.disposed {
             self.out.push(Effect::Toast(message.to_string()));
         }
+    }
+
+    /// Says that work the user asked for was lost, or part of it (see
+    /// [`Effect::Failed`]).
+    fn failed(&mut self, message: &str) {
+        self.out.push(Effect::Failed(message.to_string()));
     }
 
     fn reply(&mut self, reply: Reply) {
@@ -1486,6 +1510,24 @@ impl Core {
     /// Hands the gate back as a guarded edit ends: a failure is kept as the
     /// gate's error and said (Dart's `onError`).
     fn finish_gate(&mut self, outcome: Result<(), Failure>) {
+        let Some(f) = self.end_gate(outcome) else {
+            return;
+        };
+        match (&f, self.practice.as_ref().filter(|_| self.disposed)) {
+            // Said on another page, where "Something went wrong." would be
+            // about anything.
+            (Failure::Other(_), Some(practice)) => {
+                let title = &practice.title;
+                self.failed(&format!(
+                    "Couldn\u{2019}t make your last change to \u{201C}{title}\u{201D}."
+                ));
+            }
+            _ => self.failed(&f.friendly()),
+        }
+    }
+
+    /// [`Core::finish_gate`], the failure left to the caller to say.
+    fn end_gate(&mut self, outcome: Result<(), Failure>) -> Option<Failure> {
         let error = self.gate.finish(
             outcome
                 .as_ref()
@@ -1494,11 +1536,7 @@ impl Core {
         );
         self.sync_gate_landing();
         self.notify();
-        if error.is_some() {
-            if let Err(f) = outcome {
-                self.toast(&f.friendly());
-            }
-        }
+        error.and(outcome.err())
     }
 }
 
@@ -2314,7 +2352,7 @@ impl SongPracticeDetailViewModel {
                         ActionError::Failed(message) => message,
                         ActionError::Panicked(_) => jobs::SOMETHING_WENT_WRONG.to_string(),
                     };
-                    self.c.toast(&friendly);
+                    self.c.failed(&friendly);
                 }
                 RecordingEffect::RequestMicPermission => {
                     self.c.out.push(Effect::MonitorMicPermission);
