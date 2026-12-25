@@ -54,7 +54,9 @@
 //!   [`SAME_SCROLL`], while the pointer rests, no modifier comes or goes and
 //!   no button is pressed, are one scroll, and one that moved the view stays
 //!   the view's, whatever its content brings under the pointer, as on the
-//!   Mac. Flutter asked anew at each signal: the page stopped at the first
+//!   Mac. One the content had first, and handed on at its end, is the
+//!   content's again once the wheel has turned back and the view is at its
+//!   own. Flutter asked anew at each signal: the page stopped at the first
 //!   text field that slid under the pointer, whose text then scrolled to its
 //!   end, and the inspector at the EQ, where the next notches changed a
 //!   band's Q.
@@ -876,13 +878,25 @@ struct Pan {
     drag: Option<PanDrag>,
 }
 
-/// A wheel's scroll that moves the view: its last signal's time, where the
-/// pointer was as it began, and with what modifiers held.
+/// A wheel's scroll over the view: its last signal's time, where the pointer
+/// was as it began, with what modifiers held, and what it moves.
 #[derive(Debug, Clone, Copy)]
 struct Turning {
     last: Instant,
     from: Point,
     modifiers: keyboard::Modifiers,
+    moves: Turned,
+}
+
+/// What a wheel's scroll moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Turned {
+    /// Something in the view.
+    Content,
+    /// The view, from the start.
+    View,
+    /// The view, since what is in it came to its end turned `down` or up.
+    HandedOn { down: bool },
 }
 
 /// Where the view's drag recognizer is on a gesture.
@@ -968,7 +982,7 @@ struct State {
     asked: u64,
     /// The pan-zoom gesture last started over the view.
     pan: Option<Pan>,
-    /// The wheel's scroll that last moved the view.
+    /// The wheel's scroll that last moved the view or what is in it.
     turning: Option<Turning>,
 }
 
@@ -1181,29 +1195,53 @@ impl State {
         Some(to)
     }
 
-    /// Whether a scroll signal with the pointer at `at` goes on with the
-    /// wheel's scroll that moved the view (see the module docs).
-    fn turns_on(&mut self, at: Point, now: Instant) -> bool {
-        let Some(turning) = &mut self.turning else {
-            return false;
-        };
-        let goes_on = now.saturating_duration_since(turning.last) <= SAME_SCROLL
-            && at.distance(turning.from) < SAME_SCROLL_SLOP
-            && turning.modifiers == self.modifiers;
-        if goes_on {
-            turning.last = now;
-        } else {
-            self.turning = None;
-        }
-        goes_on
+    /// The wheel's scroll that a signal with the pointer at `at` goes on with,
+    /// if any (see the module docs).
+    fn same_turning(&mut self, at: Point) -> Option<&mut Turning> {
+        let now = pan_zoom::event_time();
+        self.turning = self.turning.filter(|turning| {
+            now.saturating_duration_since(turning.last) <= SAME_SCROLL
+                && at.distance(turning.from) < SAME_SCROLL_SLOP
+                && turning.modifiers == self.modifiers
+        });
+        let turning = self.turning.as_mut()?;
+        turning.last = now;
+        Some(turning)
     }
 
-    /// The wheel moved the view, the pointer at `at`: a scroll begins.
-    fn turned(&mut self, at: Option<Point>) {
-        self.turning = at.map(|from| Turning {
+    /// Whether a scroll signal of `delta` in `0..=range` with the pointer at
+    /// `at` goes on with the wheel's scroll that moves the view. One handed on
+    /// to the view goes back to its content where the view cannot go back any
+    /// further: the page at its top held it, and the list the scroll had begun
+    /// in did not move until the wheel had rested.
+    fn turns_on(&mut self, at: Point, delta: f32, range: f32) -> bool {
+        let pixels = self.pixels.unwrap_or(0.0);
+        let at_end = pixels == (pixels + delta).clamp(0.0, range.max(0.0));
+        let Some(turning) = self.same_turning(at) else {
+            return false;
+        };
+        if at_end && turning.moves == (Turned::HandedOn { down: delta < 0.0 }) {
+            turning.moves = Turned::Content;
+        }
+        turning.moves != Turned::Content
+    }
+
+    /// The wheel moved the view by `delta`, the pointer at `at`, or if none
+    /// what is in the view: the scroll goes on, or one begins.
+    fn turned(&mut self, at: Option<Point>, delta: Option<f32>) {
+        let Some(at) = at else { return };
+        let before = self.same_turning(at).copied();
+        let moves = match (delta, before.map(|turning| turning.moves)) {
+            (None, _) => Turned::Content,
+            (Some(_), None) => Turned::View,
+            (Some(delta), Some(Turned::Content)) => Turned::HandedOn { down: delta > 0.0 },
+            (Some(_), Some(moves)) => moves,
+        };
+        self.turning = Some(Turning {
             last: pan_zoom::event_time(),
-            from,
+            from: before.map_or(at, |turning| turning.from),
             modifiers: self.modifiers,
+            moves,
         });
     }
 
@@ -1791,7 +1829,7 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                         if signal != 0.0
                             && cursor
                                 .position_over(bounds)
-                                .is_some_and(|at| state.turns_on(at, pan_zoom::event_time())) =>
+                                .is_some_and(|at| state.turns_on(at, signal, range)) =>
                     {
                         pass = false;
                         if let Some(to) = state.pointer_scroll(signal, range) {
@@ -1813,12 +1851,12 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                             state.stop_runs();
                             scroll(scrollable, child, to);
                             state.moved(to, true);
-                            state.turned(at);
+                            state.turned(at, Some(by));
                             shell.capture_event();
                         } else if let Some(at) = at.filter(|_| by != 0.0) {
                             // Against its end the wheel's scroll goes on
                             // too, for when the bar has faded.
-                            state.turns_on(at, pan_zoom::event_time());
+                            state.same_turning(at);
                         }
                     }
                     (Scroll::InertiaCancel, Some(_)) => {
@@ -1893,12 +1931,14 @@ impl<M> Widget<M, Theme, Renderer> for FadingScrollbar<'_, M> {
                 let can_drag = range > PRECISION || pixels != 0.0;
                 let mut held = false;
                 match scroll_event {
-                    Scroll::Signal if !taken && over => {
+                    Scroll::Signal if over => {
                         let delta = pan_zoom::scroll_delta(delta, state.modifiers.shift());
                         let along = axis.signal(delta, state.modifiers.shift());
-                        if let Some(to) = state.pointer_scroll(along, range) {
+                        if taken {
+                            state.turned(at, None);
+                        } else if let Some(to) = state.pointer_scroll(along, range) {
                             scroll(scrollable, child, to);
-                            state.turned(at);
+                            state.turned(at, Some(along));
                             held = true;
                         }
                     }
