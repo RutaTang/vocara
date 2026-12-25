@@ -37,6 +37,8 @@
 mod at_rest;
 pub mod core;
 pub mod home;
+#[cfg(test)]
+mod redrawn;
 pub mod settings;
 pub mod snack;
 pub mod song_practice_detail;

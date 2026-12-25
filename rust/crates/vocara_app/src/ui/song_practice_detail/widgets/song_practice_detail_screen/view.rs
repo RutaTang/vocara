@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::canvas::{self, Geometry, Path};
 use iced::widget::{
     button, canvas as canvas_widget, column, container, mouse_area, opaque, responsive, row, stack,
     Space,
@@ -48,6 +48,7 @@ use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::line_icon::glyphs;
+use crate::ui::core::widgets::painter::{color_key, Drawn, KeyedCache};
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
 use crate::ui::core::widgets::studio_controls::studio_fader;
@@ -1688,38 +1689,40 @@ struct DashedOutline {
 }
 
 impl<M> canvas::Program<M> for DashedOutline {
-    type State = ();
+    type State = KeyedCache<[u32; 4]>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let outline = Path::rounded_rectangle(
-            Point::new(0.5, 0.5),
-            Size::new(
-                (bounds.width - 1.0).max(0.0),
-                (bounds.height - 1.0).max(0.0),
-            ),
-            theme::radius::WELL.into(),
-        );
-        frame.stroke(
-            &outline,
-            canvas::Stroke {
-                line_dash: canvas::LineDash {
-                    segments: &[4.0, 3.0],
-                    offset: 0,
-                },
-                ..canvas::Stroke::default()
-                    .with_color(self.color)
-                    .with_width(1.0)
-            },
-        );
-        vec![frame.into_geometry()]
+        vec![
+            cache.draw(renderer, bounds.size(), color_key(self.color), |frame| {
+                let outline = Path::rounded_rectangle(
+                    Point::new(0.5, 0.5),
+                    Size::new(
+                        (bounds.width - 1.0).max(0.0),
+                        (bounds.height - 1.0).max(0.0),
+                    ),
+                    theme::radius::WELL.into(),
+                );
+                frame.stroke(
+                    &outline,
+                    canvas::Stroke {
+                        line_dash: canvas::LineDash {
+                            segments: &[4.0, 3.0],
+                            offset: 0,
+                        },
+                        ..canvas::Stroke::default()
+                            .with_color(self.color)
+                            .with_width(1.0)
+                    },
+                );
+            }),
+        ]
     }
 }
 
@@ -2770,11 +2773,11 @@ impl Scrollbar {
 }
 
 impl canvas::Program<Message> for Scrollbar {
-    type State = ThumbDrag;
+    type State = Drawn<ThumbDrag, (Rectangle, bool)>;
 
     fn update(
         &self,
-        state: &mut ThumbDrag,
+        state: &mut Self::State,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -2826,28 +2829,34 @@ impl canvas::Program<Message> for Scrollbar {
 
     fn draw(
         &self,
-        state: &ThumbDrag,
+        state: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
         let (thumb, _) = self.thumb(bounds);
         let hot = state.press.is_some()
             || cursor
                 .position_in(bounds)
                 .is_some_and(|p| thumb.contains(p));
-        frame.fill(
-            &Path::rounded_rectangle(thumb.position(), thumb.size(), (thumb.height / 2.0).into()),
-            if hot { SCROLL_THUMB_HOT } else { SCROLL_THUMB },
-        );
-        vec![frame.into_geometry()]
+        vec![state
+            .cache
+            .draw(renderer, bounds.size(), (thumb, hot), |frame| {
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        thumb.position(),
+                        thumb.size(),
+                        (thumb.height / 2.0).into(),
+                    ),
+                    if hot { SCROLL_THUMB_HOT } else { SCROLL_THUMB },
+                );
+            })]
     }
 
     fn mouse_interaction(
         &self,
-        state: &ThumbDrag,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
@@ -2872,34 +2881,34 @@ struct ProgressBar {
 }
 
 impl<M> canvas::Program<M> for ProgressBar {
-    type State = ();
+    type State = KeyedCache<f32>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let r = bounds.height / 2.0;
-        frame.fill(
-            &Path::rounded_rectangle(Point::ORIGIN, bounds.size(), r.into()),
-            Studio::CONTROL_ACTIVE,
-        );
-        let w = self.value * bounds.width;
-        if w > 0.0 {
+        vec![cache.draw(renderer, bounds.size(), self.value, |frame| {
+            let r = bounds.height / 2.0;
             frame.fill(
-                &Path::rounded_rectangle(
-                    Point::ORIGIN,
-                    Size::new(w, bounds.height),
-                    r.min(w / 2.0).into(),
-                ),
-                Studio::ACCENT,
+                &Path::rounded_rectangle(Point::ORIGIN, bounds.size(), r.into()),
+                Studio::CONTROL_ACTIVE,
             );
-        }
-        vec![frame.into_geometry()]
+            let w = self.value * bounds.width;
+            if w > 0.0 {
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::ORIGIN,
+                        Size::new(w, bounds.height),
+                        r.min(w / 2.0).into(),
+                    ),
+                    Studio::ACCENT,
+                );
+            }
+        })]
     }
 }
 

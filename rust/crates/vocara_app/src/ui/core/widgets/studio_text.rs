@@ -1031,6 +1031,16 @@ struct Key {
 /// The widget's tree state: the last layout and what it was made from.
 #[derive(Default)]
 struct State {
+    laid: LaidText,
+    /// The layout before it. A parent that measures a label, then gives it
+    /// the room there is (a marker's chip on its lane), lays it out twice in
+    /// each frame: both had it shaped again, for every marker of a song.
+    before: LaidText,
+}
+
+/// A text laid out, and what for.
+#[derive(Default)]
+struct LaidText {
     key: Option<Key>,
     buffer: Option<Arc<Buffer>>,
     min_bounds: Size,
@@ -1092,7 +1102,10 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                 cut: self.cut,
                 version: font_system.version(),
             };
-            if state.key.as_ref() != Some(&key) {
+            if state.laid.key.as_ref() != Some(&key) {
+                std::mem::swap(&mut state.laid, &mut state.before);
+            }
+            if state.laid.key.as_ref() != Some(&key) {
                 #[cfg(test)]
                 testing::LAID_OUT.with(|n| n.set(n.get() + 1));
                 let laid = match self.cut {
@@ -1100,12 +1113,14 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
                     CutAt::Middle => lay_out_middle(font_system.raw(), &spec, bounds),
                     CutAt::Quoted => lay_out_quoted(font_system.raw(), &spec, bounds),
                 };
-                state.buffer = Some(Arc::new(laid.buffer));
-                state.min_bounds = laid.min_bounds;
-                state.shown = laid.shown;
-                state.key = Some(key);
+                state.laid = LaidText {
+                    key: Some(key),
+                    buffer: Some(Arc::new(laid.buffer)),
+                    min_bounds: laid.min_bounds,
+                    shown: laid.shown,
+                };
             }
-            state.min_bounds
+            state.laid.min_bounds
         })
     }
 
@@ -1119,7 +1134,7 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_ref::<State>();
+        let state = &tree.state.downcast_ref::<State>().laid;
         let Some(buffer) = &state.buffer else {
             return;
         };
@@ -1143,7 +1158,7 @@ impl<M> Widget<M, Theme, Renderer> for StudioText<'_> {
         operation: &mut dyn Operation,
     ) {
         operation.text(None, layout.bounds(), &self.content);
-        if let Some(shown) = &tree.state.downcast_ref::<State>().shown {
+        if let Some(shown) = &tree.state.downcast_ref::<State>().laid.shown {
             operation.text(None, layout.bounds(), shown);
             operation.custom(None, layout.bounds(), &mut Cut);
         }

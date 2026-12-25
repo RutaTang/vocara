@@ -212,6 +212,41 @@ pub fn editor_extent(editor: &editor::Weak) -> Option<Rectangle> {
     extent
 }
 
+/// vocara: what `buffer`'s text may draw on, set at `position`: each line's
+/// box, wider by half the text's size on every side, which is as far as a
+/// glyph reaches out of it (an italic's end, an accent over a capital in a
+/// tight line); `None` while it draws nothing.
+pub fn ink_bounds(
+    buffer: &cosmic_text::Buffer,
+    position: Point,
+) -> Option<Rectangle> {
+    buffer
+        .layout_runs()
+        .filter_map(|run| {
+            let (left, right, size) = run.glyphs.iter().fold(
+                (f32::INFINITY, f32::NEG_INFINITY, 0.0_f32),
+                |(left, right, size), glyph| {
+                    (
+                        left.min(glyph.x),
+                        right.max(glyph.x + glyph.w),
+                        size.max(glyph.font_size),
+                    )
+                },
+            );
+
+            (left <= right).then(|| {
+                Rectangle {
+                    x: position.x + left,
+                    y: position.y + run.line_top,
+                    width: right - left,
+                    height: run.line_height,
+                }
+                .expand(size / 2.0)
+            })
+        })
+        .reduce(|ink, line| ink.union(&line))
+}
+
 fn draw(
     font_system: &mut cosmic_text::FontSystem,
     glyph_cache: &mut GlyphCache,

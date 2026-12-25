@@ -6,7 +6,7 @@
 //! voice), the markers keep their place, dimmed, and the panel says so.
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
 use iced::widget::text::Alignment;
 use iced::widget::{canvas as canvas_widget, column, container, row, stack, Space};
 use iced::{
@@ -20,6 +20,7 @@ use crate::ui::core::text;
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::controls::labelled;
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable};
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 
 /// The panel's width.
@@ -401,6 +402,7 @@ fn shows_ends(h: f32) -> bool {
 
 /// A component's track: the 2 px line, the band over its recent range, the
 /// marker with its glow, and the range's ends above the line.
+#[derive(Clone, PartialEq)]
 struct Track {
     lo: &'static str,
     hi: &'static str,
@@ -410,73 +412,73 @@ struct Track {
 }
 
 impl canvas::Program<Message> for Track {
-    type State = ();
+    type State = KeyedCache<Self>;
 
     fn draw(
         &self,
-        _state: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let (knob, label_y, glow) = track_marks(w, bounds.height, self.position);
-        let mid = knob.y;
-        let live = 1.0 - 0.55 * self.rest;
-        frame.fill(
-            &Path::rounded_rectangle(Point::new(0.0, mid - 1.0), Size::new(w, 2.0), 1.0.into()),
-            TRACK,
-        );
-        if let Some((a, b)) = self.band {
-            // Along the marker's travel, so the band lies under it.
-            let at = |p: f32| track_marks(w, bounds.height, p).0.x;
-            let (a, b) = (at(a.min(b)), at(a.max(b)));
-            let width = (b - a).max(6.0);
-            let left = ((a + b) / 2.0 - width / 2.0).clamp(0.0, (w - width).max(0.0));
+        vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
+            let w = bounds.width;
+            let (knob, label_y, glow) = track_marks(w, bounds.height, self.position);
+            let mid = knob.y;
+            let live = 1.0 - 0.55 * self.rest;
             frame.fill(
-                &Path::rounded_rectangle(
-                    Point::new(left, mid - 3.0),
-                    Size::new(width, 6.0),
-                    3.0.into(),
-                ),
-                alpha(BAND, BAND.a * live),
+                &Path::rounded_rectangle(Point::new(0.0, mid - 1.0), Size::new(w, 2.0), 1.0.into()),
+                TRACK,
             );
-        }
-        // The glow (`0 0 10px`), the ring (`0 0 0 3px` at 20 %), the knob;
-        // the rings drawn in towards the knob as the glow's reach is.
-        let reach = |r: f32| {
-            KNOB_RADIUS + (r - KNOB_RADIUS) * (glow - KNOB_RADIUS) / (GLOW_RADIUS - KNOB_RADIUS)
-        };
-        for (r, a) in [(GLOW_RADIUS, 0.07), (8.0, 0.10), (6.5, 0.14)] {
-            frame.fill(&Path::circle(knob, reach(r)), alpha(GLOW, a * live * live));
-        }
-        frame.fill(&Path::circle(knob, reach(8.0)), alpha(GLOW, 0.20 * live));
-        frame.fill(
-            &Path::circle(knob, KNOB_RADIUS),
-            if self.rest > 0.0 {
-                mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6)
-            } else {
-                KNOB
-            },
-        );
-        let end = |content: &str, x: f32, align: Alignment| canvas::Text {
-            content: content.to_string(),
-            position: Point::new(x, label_y),
-            color: RANGE_END,
-            size: Pixels(END_SIZE),
-            line_height: text::NATURAL,
-            font: font::REGULAR,
-            align_x: align,
-            align_y: Vertical::Center,
-            ..canvas::Text::default()
-        };
-        if shows_ends(bounds.height) {
-            frame.fill_text(end(self.lo, 0.0, Alignment::Left));
-            frame.fill_text(end(self.hi, w, Alignment::Right));
-        }
-        vec![frame.into_geometry()]
+            if let Some((a, b)) = self.band {
+                // Along the marker's travel, so the band lies under it.
+                let at = |p: f32| track_marks(w, bounds.height, p).0.x;
+                let (a, b) = (at(a.min(b)), at(a.max(b)));
+                let width = (b - a).max(6.0);
+                let left = ((a + b) / 2.0 - width / 2.0).clamp(0.0, (w - width).max(0.0));
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(left, mid - 3.0),
+                        Size::new(width, 6.0),
+                        3.0.into(),
+                    ),
+                    alpha(BAND, BAND.a * live),
+                );
+            }
+            // The glow (`0 0 10px`), the ring (`0 0 0 3px` at 20 %), the knob;
+            // the rings drawn in towards the knob as the glow's reach is.
+            let reach = |r: f32| {
+                KNOB_RADIUS + (r - KNOB_RADIUS) * (glow - KNOB_RADIUS) / (GLOW_RADIUS - KNOB_RADIUS)
+            };
+            for (r, a) in [(GLOW_RADIUS, 0.07), (8.0, 0.10), (6.5, 0.14)] {
+                frame.fill(&Path::circle(knob, reach(r)), alpha(GLOW, a * live * live));
+            }
+            frame.fill(&Path::circle(knob, reach(8.0)), alpha(GLOW, 0.20 * live));
+            frame.fill(
+                &Path::circle(knob, KNOB_RADIUS),
+                if self.rest > 0.0 {
+                    mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6)
+                } else {
+                    KNOB
+                },
+            );
+            let end = |content: &str, x: f32, align: Alignment| canvas::Text {
+                content: content.to_string(),
+                position: Point::new(x, label_y),
+                color: RANGE_END,
+                size: Pixels(END_SIZE),
+                line_height: text::NATURAL,
+                font: font::REGULAR,
+                align_x: align,
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            };
+            if shows_ends(bounds.height) {
+                frame.fill_text(end(self.lo, 0.0, Alignment::Left));
+                frame.fill_text(end(self.hi, w, Alignment::Right));
+            }
+        })]
     }
 }
 
@@ -588,6 +590,7 @@ fn vowel_map_label(at: Option<(f32, f32)>) -> String {
 }
 
 /// The vowel map (see the module docs).
+#[derive(Clone, PartialEq)]
 struct VowelMap {
     at: Option<(f32, f32)>,
     trail: Vec<(f32, f32)>,
@@ -595,86 +598,86 @@ struct VowelMap {
 }
 
 impl canvas::Program<Message> for VowelMap {
-    type State = ();
+    type State = KeyedCache<Self>;
 
     fn draw(
         &self,
-        _state: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (s, origin) = map_fit(bounds.size());
-        let at = |p: Point| Point::new(origin.x + p.x * s, origin.y + p.y * s);
-        frame.stroke(
-            &Path::new(|b| {
-                b.move_to(at(Point::new(22.0, 16.0)));
-                b.line_to(at(Point::new(128.0, 16.0)));
-                b.line_to(at(Point::new(104.0, 78.0)));
-                b.line_to(at(Point::new(46.0, 78.0)));
-                b.close();
-            }),
-            Stroke::default().with_color(MAP_EDGE).with_width(1.0),
-        );
-        for (name, x, y) in MAP_CORNERS {
+        vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
+            let (s, origin) = map_fit(bounds.size());
+            let at = |p: Point| Point::new(origin.x + p.x * s, origin.y + p.y * s);
+            frame.stroke(
+                &Path::new(|b| {
+                    b.move_to(at(Point::new(22.0, 16.0)));
+                    b.line_to(at(Point::new(128.0, 16.0)));
+                    b.line_to(at(Point::new(104.0, 78.0)));
+                    b.line_to(at(Point::new(46.0, 78.0)));
+                    b.close();
+                }),
+                Stroke::default().with_color(MAP_EDGE).with_width(1.0),
+            );
+            for (name, x, y) in MAP_CORNERS {
+                frame.fill_text(canvas::Text {
+                    content: name.to_string(),
+                    position: at(Point::new(x, y)),
+                    color: Studio::TEXT_DISABLED,
+                    size: Pixels(corner_size(s)),
+                    line_height: text::NATURAL,
+                    font: font::REGULAR,
+                    align_x: Alignment::Left,
+                    align_y: Vertical::Bottom,
+                    ..canvas::Text::default()
+                });
+            }
+            let live = 1.0 - 0.6 * self.rest;
+            if self.trail.len() > 1 {
+                let pts: Vec<Point> = self
+                    .trail
+                    .iter()
+                    .map(|&(a, b)| at(map_point(a, b)))
+                    .collect();
+                frame.stroke(
+                    &Path::new(|b| {
+                        b.move_to(pts[0]);
+                        for p in &pts[1..] {
+                            b.line_to(*p);
+                        }
+                    }),
+                    Stroke::default()
+                        .with_color(alpha(GLOW, 0.45 * live))
+                        .with_width(2.0)
+                        .with_line_cap(LineCap::Round),
+                );
+            }
+            if let Some((f1, f2)) = self.at {
+                let p = at(map_point(f1, f2));
+                frame.fill(&Path::circle(p, 7.0), alpha(GLOW, 0.25 * live));
+                frame.fill(
+                    &Path::circle(p, 3.5),
+                    mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6),
+                );
+            }
+            let name = match self.at {
+                Some((f1, f2)) => format!("Vowel \u{b7} {}", quoted_vowel(f1, f2)),
+                None => "Vowel".to_string(),
+            };
             frame.fill_text(canvas::Text {
-                content: name.to_string(),
-                position: at(Point::new(x, y)),
-                color: Studio::TEXT_DISABLED,
-                size: Pixels(corner_size(s)),
+                content: name,
+                position: Point::new(10.0, bounds.height - CAPTION_INSET),
+                color: Studio::TEXT_FAINT,
+                size: Pixels(type_scale::AXIS),
                 line_height: text::NATURAL,
                 font: font::REGULAR,
                 align_x: Alignment::Left,
                 align_y: Vertical::Bottom,
                 ..canvas::Text::default()
             });
-        }
-        let live = 1.0 - 0.6 * self.rest;
-        if self.trail.len() > 1 {
-            let pts: Vec<Point> = self
-                .trail
-                .iter()
-                .map(|&(a, b)| at(map_point(a, b)))
-                .collect();
-            frame.stroke(
-                &Path::new(|b| {
-                    b.move_to(pts[0]);
-                    for p in &pts[1..] {
-                        b.line_to(*p);
-                    }
-                }),
-                Stroke::default()
-                    .with_color(alpha(GLOW, 0.45 * live))
-                    .with_width(2.0)
-                    .with_line_cap(LineCap::Round),
-            );
-        }
-        if let Some((f1, f2)) = self.at {
-            let p = at(map_point(f1, f2));
-            frame.fill(&Path::circle(p, 7.0), alpha(GLOW, 0.25 * live));
-            frame.fill(
-                &Path::circle(p, 3.5),
-                mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6),
-            );
-        }
-        let name = match self.at {
-            Some((f1, f2)) => format!("Vowel \u{b7} {}", quoted_vowel(f1, f2)),
-            None => "Vowel".to_string(),
-        };
-        frame.fill_text(canvas::Text {
-            content: name,
-            position: Point::new(10.0, bounds.height - CAPTION_INSET),
-            color: Studio::TEXT_FAINT,
-            size: Pixels(type_scale::AXIS),
-            line_height: text::NATURAL,
-            font: font::REGULAR,
-            align_x: Alignment::Left,
-            align_y: Vertical::Bottom,
-            ..canvas::Text::default()
-        });
-        vec![frame.into_geometry()]
+        })]
     }
 }
 

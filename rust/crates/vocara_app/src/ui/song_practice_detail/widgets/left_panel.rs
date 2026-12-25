@@ -87,6 +87,7 @@ use crate::ui::core::widgets::controls::{
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -920,31 +921,31 @@ fn rail<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
 struct RailLabel;
 
 impl<M> canvas::Program<M> for RailLabel {
-    type State = ();
+    type State = KeyedCache<()>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.translate(Vector::new(bounds.width / 2.0, 0.0));
-        frame.rotate(std::f32::consts::FRAC_PI_2);
-        frame.fill_text(canvas::Text {
-            content: "Inspector".to_string(),
-            position: Point::ORIGIN,
-            color: Studio::TEXT_SECONDARY,
-            size: Pixels(type_scale::LABEL),
-            line_height: Pixels(type_scale::LINE).into(),
-            font: font::SEMIBOLD,
-            align_x: Alignment::Left,
-            align_y: Vertical::Center,
-            ..canvas::Text::default()
-        });
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), (), |frame| {
+            frame.translate(Vector::new(bounds.width / 2.0, 0.0));
+            frame.rotate(std::f32::consts::FRAC_PI_2);
+            frame.fill_text(canvas::Text {
+                content: "Inspector".to_string(),
+                position: Point::ORIGIN,
+                color: Studio::TEXT_SECONDARY,
+                size: Pixels(type_scale::LABEL),
+                line_height: Pixels(type_scale::LINE).into(),
+                font: font::SEMIBOLD,
+                align_x: Alignment::Left,
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        })]
     }
 }
 
@@ -1969,58 +1970,65 @@ pub fn range_x(midi: i64, lo: i64, hi: i64, width: f32) -> f32 {
 }
 
 impl<M> canvas::Program<M> for RangeBar<'_> {
-    type State = ();
+    type State = KeyedCache<[Option<i64>; 5]>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
         let p = self.profile;
-        let (Some(lo), Some(hi)) = (p.low_midi, p.high_midi) else {
-            return vec![frame.into_geometry()];
-        };
-        let (w, h) = (bounds.width, bounds.height);
-        let x = |midi| range_x(midi, lo, hi, w);
-        let mid = (h / 2.0).round();
-        frame.fill(
-            &Path::rounded_rectangle(
-                Point::new(0.0, mid - 2.0),
-                Size::new(w, 4.0),
-                Radius::from(2.0),
-            ),
-            Studio::CONTROL_ACTIVE,
-        );
-        // Tessitura highlight.
-        if let (Some(t_lo), Some(t_hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
-            let (left, right) = (x(t_lo), x(t_hi));
-            if right > left {
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(left, mid - 2.0),
-                        Size::new(right - left, 4.0),
-                        Radius::from(2.0),
-                    ),
-                    alpha(Studio::GOOD, 0.85),
-                );
-            }
-        }
-        // Passaggio marker.
-        if let Some(passaggio) = p.passaggio_midi {
+        let key = [
+            p.low_midi,
+            p.high_midi,
+            p.tess_lo_midi,
+            p.tess_hi_midi,
+            p.passaggio_midi,
+        ];
+        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+            let (Some(lo), Some(hi)) = (p.low_midi, p.high_midi) else {
+                return;
+            };
+            let (w, h) = (bounds.width, bounds.height);
+            let x = |midi| range_x(midi, lo, hi, w);
+            let mid = (h / 2.0).round();
             frame.fill(
                 &Path::rounded_rectangle(
-                    Point::new(x(passaggio) - 1.0, 0.0),
-                    Size::new(2.0, h),
-                    Radius::from(1.0),
+                    Point::new(0.0, mid - 2.0),
+                    Size::new(w, 4.0),
+                    Radius::from(2.0),
                 ),
-                Studio::ACCENT_BRIGHT,
+                Studio::CONTROL_ACTIVE,
             );
-        }
-        vec![frame.into_geometry()]
+            // Tessitura highlight.
+            if let (Some(t_lo), Some(t_hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
+                let (left, right) = (x(t_lo), x(t_hi));
+                if right > left {
+                    frame.fill(
+                        &Path::rounded_rectangle(
+                            Point::new(left, mid - 2.0),
+                            Size::new(right - left, 4.0),
+                            Radius::from(2.0),
+                        ),
+                        alpha(Studio::GOOD, 0.85),
+                    );
+                }
+            }
+            // Passaggio marker.
+            if let Some(passaggio) = p.passaggio_midi {
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(x(passaggio) - 1.0, 0.0),
+                        Size::new(2.0, h),
+                        Radius::from(1.0),
+                    ),
+                    Studio::ACCENT_BRIGHT,
+                );
+            }
+        })]
     }
 }
 
@@ -2087,37 +2095,37 @@ struct LevelBar {
 }
 
 impl<M> canvas::Program<M> for LevelBar {
-    type State = ();
+    type State = KeyedCache<Option<f32>>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let size = bounds.size();
-        let r = Radius::from(size.height / 2.0);
-        frame.fill(
-            &Path::rounded_rectangle(Point::ORIGIN, size, r),
-            Studio::CONTROL_ACTIVE,
-        );
-        if let Some(level) = self.level.filter(|l| l.is_finite()) {
-            let w = level.clamp(0.0, 1.0) * size.width;
-            if w > 0.0 {
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::ORIGIN,
-                        Size::new(w.max(size.height), size.height),
-                        r,
-                    ),
-                    METRIC_BAR_FILL,
-                );
+        vec![cache.draw(renderer, bounds.size(), self.level, |frame| {
+            let size = bounds.size();
+            let r = Radius::from(size.height / 2.0);
+            frame.fill(
+                &Path::rounded_rectangle(Point::ORIGIN, size, r),
+                Studio::CONTROL_ACTIVE,
+            );
+            if let Some(level) = self.level.filter(|l| l.is_finite()) {
+                let w = level.clamp(0.0, 1.0) * size.width;
+                if w > 0.0 {
+                    frame.fill(
+                        &Path::rounded_rectangle(
+                            Point::ORIGIN,
+                            Size::new(w.max(size.height), size.height),
+                            r,
+                        ),
+                        METRIC_BAR_FILL,
+                    );
+                }
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 }
 
@@ -2195,20 +2203,20 @@ struct RegisterSplit<'a> {
 }
 
 impl<M> canvas::Program<M> for RegisterSplit<'_> {
-    type State = ();
+    type State = KeyedCache<[f32; 3]>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
         let widths = register_widths(self.reg, bounds.width);
-        draw_register_bar(&mut frame, 0.0, bounds.height, widths);
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), widths, |frame| {
+            draw_register_bar(frame, 0.0, bounds.height, widths);
+        })]
     }
 }
 

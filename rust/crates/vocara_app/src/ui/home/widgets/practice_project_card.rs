@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
-use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::canvas::{self, Geometry, Path};
 use iced::widget::{button, canvas as canvas_widget, column, container, hover, row, stack, Space};
 use iced::{
     mouse, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
@@ -37,6 +37,7 @@ use crate::ui::core::theme::{alpha, bare_button, boxed, font, type_scale, Studio
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::widgets::mixer_shared::{Opens, PopupMenu};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
@@ -364,6 +365,7 @@ fn band<'a, M: 'a>(
 /// The band's waveform: a filled, symmetric peak envelope over a faint
 /// centre line, each level scaled to the loudest (which reaches 26 px
 /// either side of the middle of the 60 px area), never thinner than 0.4.
+#[derive(Clone, PartialEq)]
 struct Waveform {
     peaks: Vec<f32>,
     color: Color,
@@ -374,44 +376,44 @@ const ENVELOPE: f32 = 26.0;
 const LEAST: f32 = 0.4;
 
 impl<M> canvas::Program<M> for Waveform {
-    type State = ();
+    type State = KeyedCache<Self>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let mid = (bounds.height / 2.0).round();
-        frame.fill_rectangle(
-            Point::new(0.0, mid - 0.5),
-            Size::new(bounds.width, 1.0),
-            Studio::BORDER_SUBTLE,
-        );
-        let loudest = self.peaks.iter().copied().fold(0.0f32, f32::max);
-        if self.peaks.len() >= 2 && loudest > 0.0 {
-            let step = bounds.width / (self.peaks.len() - 1) as f32;
-            let half = |v: f32| (v / loudest * ENVELOPE).max(LEAST);
-            let envelope = Path::new(|b| {
-                for (i, v) in self.peaks.iter().enumerate() {
-                    let p = Point::new(i as f32 * step, mid - half(*v));
-                    if i == 0 {
-                        b.move_to(p);
-                    } else {
-                        b.line_to(p);
+        vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
+            let mid = (bounds.height / 2.0).round();
+            frame.fill_rectangle(
+                Point::new(0.0, mid - 0.5),
+                Size::new(bounds.width, 1.0),
+                Studio::BORDER_SUBTLE,
+            );
+            let loudest = self.peaks.iter().copied().fold(0.0f32, f32::max);
+            if self.peaks.len() >= 2 && loudest > 0.0 {
+                let step = bounds.width / (self.peaks.len() - 1) as f32;
+                let half = |v: f32| (v / loudest * ENVELOPE).max(LEAST);
+                let envelope = Path::new(|b| {
+                    for (i, v) in self.peaks.iter().enumerate() {
+                        let p = Point::new(i as f32 * step, mid - half(*v));
+                        if i == 0 {
+                            b.move_to(p);
+                        } else {
+                            b.line_to(p);
+                        }
                     }
-                }
-                for (i, v) in self.peaks.iter().enumerate().rev() {
-                    b.line_to(Point::new(i as f32 * step, mid + half(*v)));
-                }
-                b.close();
-            });
-            frame.fill(&envelope, self.color);
-        }
-        vec![frame.into_geometry()]
+                    for (i, v) in self.peaks.iter().enumerate().rev() {
+                        b.line_to(Point::new(i as f32 * step, mid + half(*v)));
+                    }
+                    b.close();
+                });
+                frame.fill(&envelope, self.color);
+            }
+        })]
     }
 }
 

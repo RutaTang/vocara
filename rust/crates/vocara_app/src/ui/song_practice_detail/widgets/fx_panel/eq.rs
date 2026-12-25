@@ -419,10 +419,13 @@ pub struct EqState {
     /// Shift is held (macOS turns the wheel sideways under it).
     shift: bool,
     spectrum: SpectrumData,
+    /// How often the spectrum has changed.
+    moves: u64,
     ticker: SpectrumTicker,
     /// The response at the render points, for the bands it was summed for.
     response: RefCell<Option<(Vec<EqBand>, Vec<f64>)>>,
     grid: KeyedCache<()>,
+    trace: KeyedCache<(u64, Vec<EqBand>, bool)>,
     curve: KeyedCache<(Vec<EqBand>, bool)>,
 }
 
@@ -524,6 +527,7 @@ impl canvas::Program<Message> for EqGraph<'_> {
                 // The analyzer's frame.
                 let dt = state.ticker.frame(now);
                 let changed = spectrum_tick(&mut state.spectrum, self.input, dt);
+                state.moves += u64::from(changed);
                 let ticking = if !changed && dt > 0.0 {
                     state.ticker.stop();
                     false
@@ -558,8 +562,11 @@ impl canvas::Program<Message> for EqGraph<'_> {
         let grid = state
             .grid
             .draw(renderer, size, (), |frame| draw_grid(frame, size));
-        let mut spectrum = Frame::new(renderer, size);
-        if state.spectrum.has_signal {
+        let key = (state.moves, self.bands.to_vec(), self.on);
+        let spectrum = state.trace.draw(renderer, size, key, |frame| {
+            if !state.spectrum.has_signal {
+                return;
+            }
             let mut memo = state.response.borrow_mut();
             let response = if self.on {
                 if memo
@@ -572,14 +579,14 @@ impl canvas::Program<Message> for EqGraph<'_> {
             } else {
                 None
             };
-            draw_spectrum(&mut spectrum, size, &state.spectrum, response);
-        }
+            draw_spectrum(frame, size, &state.spectrum, response);
+        });
         let curve = state
             .curve
             .draw(renderer, size, (self.bands.to_vec(), self.on), |frame| {
                 draw_curve(frame, size, self.bands, self.on);
             });
-        let mut layers = vec![grid, spectrum.into_geometry(), curve];
+        let mut layers = vec![grid, spectrum, curve];
         // Live freq/gain readout for the band being dragged.
         if let Some(band) = state.dragging.and_then(|i| self.bands.get(i)) {
             let mut pill = Frame::new(renderer, size);

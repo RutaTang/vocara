@@ -89,7 +89,7 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::DRAG_SLOP;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
-use crate::ui::core::widgets::painter::{draw_dots, KeyedCache, Same};
+use crate::ui::core::widgets::painter::{color_key, draw_dots, KeyedCache, Same};
 use crate::ui::core::widgets::spectrogram_painter::{
     FormantTrackPainter, FrequencyGridPainter, LiveFormantPainter, PowerSpectrumPainter,
     RenderRequest, Rendered, SpectrogramImage, VowelSpacePainter, F0_COLOR, FORMANT_COLORS,
@@ -1306,21 +1306,26 @@ impl RoundedCorners {
 }
 
 impl<M> canvas::Program<M> for RoundedCorners {
-    type State = ();
+    type State = KeyedCache<(f32, [u32; 4])>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        if self.radius > 0.0 {
-            frame.fill(&self.path(bounds.size()), self.backdrop);
-        }
-        vec![frame.into_geometry()]
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            (self.radius, color_key(self.backdrop)),
+            |frame| {
+                if self.radius > 0.0 {
+                    frame.fill(&self.path(bounds.size()), self.backdrop);
+                }
+            },
+        )]
     }
 }
 
@@ -2407,27 +2412,27 @@ struct RotatedLabel {
 }
 
 impl<M> canvas::Program<M> for RotatedLabel {
-    type State = ();
+    type State = KeyedCache<&'static str>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.translate(Vector::new(bounds.width / 2.0, bounds.height / 2.0));
-        frame.rotate(-FRAC_PI_2);
-        frame.fill_text(label_text(
-            self.label.to_string(),
-            Point::ORIGIN,
-            Studio::TEXT_DISABLED,
-            Alignment::Center,
-            Vertical::Center,
-        ));
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), self.label, |frame| {
+            frame.translate(Vector::new(bounds.width / 2.0, bounds.height / 2.0));
+            frame.rotate(-FRAC_PI_2);
+            frame.fill_text(label_text(
+                self.label.to_string(),
+                Point::ORIGIN,
+                Studio::TEXT_DISABLED,
+                Alignment::Center,
+                Vertical::Center,
+            ));
+        })]
     }
 }
 

@@ -95,30 +95,24 @@ fn row(message: track_row::Message) -> Message {
     }
 }
 
-/// A selected take with its compressor on had the page drawn nine times a
-/// second for as long as it was open: the gain reduction's bar asked for ten
-/// frames after any other, and the device watch drew one each second.
-#[test]
-fn the_page_rests_with_every_effect_lane_and_tab_shown() {
+/// Opens [`one_of_everything`] over the native engine, and takes it through
+/// all the page can show, `look`ing at each.
+fn through_everything(mut look: impl FnMut(&mut Window<Harness>, &str)) -> Window<Harness> {
     let mut window = Window::over(Harness::open(Setup {
         practice: one_of_everything(),
         graph: true,
         analyses: true,
         ..Setup::default()
     }));
-    assert!(
-        window.shown.vm().recording().device_watch_active(),
-        "the devices are watched all the while"
-    );
-    assert_eq!(window.settle("opened"), Rest::Still);
+    look(&mut window, "opened");
     // The inspector on the bus, then on the take: their compressors' meters,
     // their equalizers.
     window.shown.take_in(Message::SelectBus("b1".into()));
     assert!(window.shown.shows("Compressor"));
-    assert_eq!(window.settle("a bus selected"), Rest::Still);
+    look(&mut window, "a bus selected");
     window.shown.take_in(row(track_row::Message::Select));
     assert!(window.shown.shows("Compressor"));
-    assert_eq!(window.settle("a take selected"), Rest::Still);
+    look(&mut window, "a take selected");
 
     // Its analysis lanes, every one, and each tab of the dock.
     window.shown.take_in(row(track_row::Message::ToggleExpand));
@@ -133,13 +127,28 @@ fn the_page_rests_with_every_effect_lane_and_tab_shown() {
             });
         }
     }
-    assert_eq!(window.settle("its lanes"), Rest::Still);
+    look(&mut window, "its lanes");
     for tab in DockTab::ALL {
         window
             .shown
             .take_in(Message::Dock(bottom_dock::Message::ShowDockTab(tab)));
-        assert_eq!(window.settle(&format!("{tab:?}")), Rest::Still, "{tab:?}");
+        look(&mut window, &format!("{tab:?}"));
     }
+    window
+}
+
+/// A selected take with its compressor on had the page drawn nine times a
+/// second for as long as it was open: the gain reduction's bar asked for ten
+/// frames after any other, and the device watch drew one each second.
+#[test]
+fn the_page_rests_with_every_effect_lane_and_tab_shown() {
+    let mut window = through_everything(|window, what| {
+        assert!(
+            window.shown.vm().recording().device_watch_active(),
+            "the devices are watched all the while"
+        );
+        assert_eq!(window.settle(what), Rest::Still, "{what}");
+    });
 
     // A field with the keyboard: its caret blinks, and nothing else moves.
     window.shown.take_in(row(track_row::Message::AddNote));
@@ -157,6 +166,18 @@ fn the_page_rests_with_every_effect_lane_and_tab_shown() {
         repeat: false,
     })]);
     assert_eq!(window.settle("its field focused"), Rest::Blinking);
+}
+
+/// While a take is analysed its spinner has the window drawn sixty times a
+/// second, and all it shows with it. Every canvas of it was cut into
+/// triangles again, each note's label shaped twice more, and without a GPU
+/// the whole window painted: a processor's work for as long as it took.
+#[test]
+fn a_frame_of_the_same_page_draws_nothing_again() {
+    through_everything(|window, what| {
+        window.settle(what);
+        window.draws_nothing_again(what);
+    });
 }
 
 /// What the watch finds at rest still reaches the page, once.

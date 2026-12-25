@@ -69,7 +69,7 @@ use std::time::Instant;
 use crate::ui::core::text;
 use iced::alignment::Horizontal;
 use iced::border::Radius;
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, canvas as canvas_widget, center, column, container, responsive, row, stack, Column,
@@ -101,7 +101,7 @@ use crate::ui::core::widgets::gesture::{is_reset, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
-use crate::ui::core::widgets::painter::KeyedCache;
+use crate::ui::core::widgets::painter::{Drawn, KeyedCache};
 use crate::ui::core::widgets::studio_controls::{
     fader_db, minus_sign, signed_fixed, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
 };
@@ -1021,34 +1021,34 @@ fn add_bus_tile<'a>() -> Element<'a, Message> {
 struct DashedOutline;
 
 impl canvas::Program<Message> for DashedOutline {
-    type State = ();
+    type State = KeyedCache<()>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.stroke(
-            &Path::rounded_rectangle(
-                Point::new(0.5, 0.5),
-                Size::new(bounds.width - 1.0, bounds.height - 1.0),
-                Radius::from(radius::WELL - 0.5),
-            ),
-            Stroke {
-                line_dash: canvas::LineDash {
-                    segments: &[3.0, 3.0],
-                    offset: 0,
+        vec![cache.draw(renderer, bounds.size(), (), |frame| {
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    Point::new(0.5, 0.5),
+                    Size::new(bounds.width - 1.0, bounds.height - 1.0),
+                    Radius::from(radius::WELL - 0.5),
+                ),
+                Stroke {
+                    line_dash: canvas::LineDash {
+                        segments: &[3.0, 3.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default()
+                        .with_color(Studio::GRID_STRONG)
+                        .with_width(1.0)
                 },
-                ..Stroke::default()
-                    .with_color(Studio::GRID_STRONG)
-                    .with_width(1.0)
-            },
-        );
-        vec![frame.into_geometry()]
+            );
+        })]
     }
 }
 
@@ -1298,11 +1298,11 @@ struct KnobDrag {
 }
 
 impl canvas::Program<Vec<Message>> for LevelKnob {
-    type State = KnobDrag;
+    type State = Drawn<KnobDrag, f64>;
 
     fn update(
         &self,
-        state: &mut KnobDrag,
+        state: &mut Self::State,
         event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -1318,7 +1318,7 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
                     .last_click
                     .take()
                     .is_some_and(|(at, up)| is_reset(at, up, p, now));
-                *state = KnobDrag {
+                **state = KnobDrag {
                     from: Some((p.x, self.value)),
                     moved: false,
                     at: Some(p),
@@ -1366,7 +1366,7 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
 
     fn draw(
         &self,
-        _state: &KnobDrag,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -1374,54 +1374,56 @@ impl canvas::Program<Vec<Message>> for LevelKnob {
     ) -> Vec<Geometry> {
         use iced::widget::canvas::path::Arc;
         use iced::Radians;
-        let mut frame = Frame::new(renderer, bounds.size());
-        let unit = bounds.width.min(bounds.height) / 26.0;
-        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let arc = |from: f32, to: f32| {
-            Path::new(|b| {
-                b.arc(Arc {
-                    center: c,
-                    radius: 10.0 * unit,
-                    start_angle: Radians(from),
-                    end_angle: Radians(to),
-                });
-            })
-        };
-        let line = |color: Color, width: f32| {
-            Stroke::default()
-                .with_color(color)
-                .with_width(width * unit)
-                .with_line_cap(LineCap::Round)
-        };
-        // Angles from the +x axis, clockwise on screen: the top is -90°.
-        let top = -std::f32::consts::FRAC_PI_2;
-        let sweep = 0.75 * std::f32::consts::PI;
-        let start = top - sweep;
-        frame.stroke(&arc(start, top + sweep), line(Studio::CONTROL_ACTIVE, 2.2));
-        let value = self.value as f32;
-        let to = start + value * 2.0 * sweep;
-        if value >= 0.005 {
-            frame.stroke(&arc(start, to), line(Studio::TEXT_SECONDARY, 2.2));
-        }
-        let cap = Path::circle(c, 6.5 * unit);
-        frame.fill(&cap, Color::from_rgb8(0x20, 0x20, 0x26));
-        frame.stroke(
-            &cap,
-            Stroke::default()
-                .with_color(Studio::SEGMENT_SELECTED)
-                .with_width(unit),
-        );
-        let dir = iced::Vector::new(to.cos(), to.sin());
-        frame.stroke(
-            &Path::line(c, c + dir * (5.5 * unit)),
-            line(Studio::TEXT_PRIMARY, 1.6),
-        );
-        vec![frame.into_geometry()]
+        vec![state
+            .cache
+            .draw(renderer, bounds.size(), self.value, |frame| {
+                let unit = bounds.width.min(bounds.height) / 26.0;
+                let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+                let arc = |from: f32, to: f32| {
+                    Path::new(|b| {
+                        b.arc(Arc {
+                            center: c,
+                            radius: 10.0 * unit,
+                            start_angle: Radians(from),
+                            end_angle: Radians(to),
+                        });
+                    })
+                };
+                let line = |color: Color, width: f32| {
+                    Stroke::default()
+                        .with_color(color)
+                        .with_width(width * unit)
+                        .with_line_cap(LineCap::Round)
+                };
+                // Angles from the +x axis, clockwise on screen: the top is -90°.
+                let top = -std::f32::consts::FRAC_PI_2;
+                let sweep = 0.75 * std::f32::consts::PI;
+                let start = top - sweep;
+                frame.stroke(&arc(start, top + sweep), line(Studio::CONTROL_ACTIVE, 2.2));
+                let value = self.value as f32;
+                let to = start + value * 2.0 * sweep;
+                if value >= 0.005 {
+                    frame.stroke(&arc(start, to), line(Studio::TEXT_SECONDARY, 2.2));
+                }
+                let cap = Path::circle(c, 6.5 * unit);
+                frame.fill(&cap, Color::from_rgb8(0x20, 0x20, 0x26));
+                frame.stroke(
+                    &cap,
+                    Stroke::default()
+                        .with_color(Studio::SEGMENT_SELECTED)
+                        .with_width(unit),
+                );
+                let dir = iced::Vector::new(to.cos(), to.sin());
+                frame.stroke(
+                    &Path::line(c, c + dir * (5.5 * unit)),
+                    line(Studio::TEXT_PRIMARY, 1.6),
+                );
+            })]
     }
 
     fn mouse_interaction(
         &self,
-        state: &KnobDrag,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {

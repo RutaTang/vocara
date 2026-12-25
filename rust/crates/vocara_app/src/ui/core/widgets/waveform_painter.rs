@@ -928,35 +928,37 @@ pub struct PlayheadPainter {
 }
 
 impl<M> canvas::Program<M> for PlayheadPainter {
-    type State = ();
+    type State = KeyedCache<(Option<f32>, [u32; 4], bool)>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        if let Some(x) = playhead_x(
+        let x = playhead_x(
             self.position_ms,
             self.start_ms,
             self.timeline_duration_ms,
             f64::from(bounds.width),
-        ) {
-            // The view's very end lies past its last pixel column, where the
-            // line was clipped away: it is drawn in that column.
-            let x = crisp(x as f32).min(crisp(bounds.width - 1.0));
-            frame.stroke(
-                &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
-                Stroke::default().with_color(self.color).with_width(1.0),
-            );
-            if self.show_head {
-                frame.fill(&playhead_marker(x), self.color);
+        )
+        // The view's very end lies past its last pixel column, where the
+        // line was clipped away: it is drawn in that column.
+        .map(|x| crisp(x as f32).min(crisp(bounds.width - 1.0)));
+        let key = (x, color_key(self.color), self.show_head);
+        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+            if let Some(x) = x {
+                frame.stroke(
+                    &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
+                    Stroke::default().with_color(self.color).with_width(1.0),
+                );
+                if self.show_head {
+                    frame.fill(&playhead_marker(x), self.color);
+                }
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 }
 

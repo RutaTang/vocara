@@ -1,0 +1,207 @@
+//! What a frame draws again. Something small that moves for as long as work
+//! runs (a spinner, most of all) must cost little: the software renderer
+//! draws only what changed since the last frame, and a canvas whose picture
+//! has not changed hands the renderer the one it has, where one drawn anew
+//! has the Mac's cut into triangles again, sixty times a second.
+
+use iced::{Point, Rectangle, Renderer, Size};
+use iced_renderer::fallback;
+use iced_renderer::graphics::{damage, Viewport};
+use iced_renderer::tiny_skia::tiny_skia::{Mask, PixmapMut};
+use iced_renderer::tiny_skia::{self as software, Effect, Item, Layer};
+
+use crate::ui::core::widgets::animated::testing::{Frames, BACKGROUND};
+
+/// The software renderer in `renderer`, which every test draws with.
+fn software(renderer: &mut Renderer) -> &mut software::Renderer {
+    match renderer {
+        fallback::Renderer::Secondary(renderer) => renderer,
+        fallback::Renderer::Primary(_) => panic!("the tests draw without a GPU"),
+    }
+}
+
+/// A window's pixels, kept from one frame to the next as the window's own
+/// surface keeps them.
+pub(crate) struct Surface {
+    size: Size,
+    pixels: Vec<u8>,
+    /// What they show; nothing yet at first.
+    layers: Option<Vec<Layer>>,
+}
+
+impl Surface {
+    pub fn new(size: Size) -> Self {
+        Self {
+            size,
+            pixels: vec![0; size.width as usize * size.height as usize * 4],
+            layers: None,
+        }
+    }
+
+    /// Draws the last of `frames` where it differs from the one before, as
+    /// the window does (`iced_tiny_skia::window::compositor::present`):
+    /// where that is.
+    pub fn draw(&mut self, frames: &mut Frames) -> Vec<Rectangle> {
+        let renderer = software(frames.renderer());
+        let window = Rectangle::with_size(self.size);
+        let layers = renderer.layers().to_vec();
+        let differs = match &self.layers {
+            Some(last) => damage::group(Layer::damage_all(last, &layers), window),
+            None => vec![window],
+        };
+        self.layers = Some(layers);
+        let (width, height) = (self.size.width as u32, self.size.height as u32);
+        renderer.draw(
+            &mut PixmapMut::from_bytes(&mut self.pixels, width, height).expect("a window's worth"),
+            &mut Mask::new(width, height).expect("a mask"),
+            &Viewport::with_physical_size(Size::new(width, height), 1.0),
+            &differs,
+            BACKGROUND,
+        );
+        differs
+    }
+
+    /// Where the pixels differ from `whole`: the same frame drawn all over
+    /// again ([`Frames::pixels`]).
+    pub fn unlike(&self, whole: &[u8]) -> Option<Rectangle> {
+        let width = self.size.width as usize;
+        self.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(whole.as_chunks::<4>().0)
+            .enumerate()
+            // The surface's pixels are blue first; one drawn through a clip
+            // has its blends rounded another way.
+            .filter(|(_, (a, b))| {
+                a[2].abs_diff(b[0]) > 4 || a[1].abs_diff(b[1]) > 4 || a[0].abs_diff(b[2]) > 4
+            })
+            .map(|(i, _)| {
+                let at = Point::new((i % width) as f32, (i / width) as f32);
+                Rectangle::new(at, Size::new(1.0, 1.0))
+            })
+            .reduce(|a, b| a.union(&b))
+    }
+}
+
+/// Where the last of `frames` drew a canvas anew, not from its cache.
+pub(crate) fn drawn_anew(frames: &mut Frames) -> Vec<Rectangle> {
+    fn collect(layers: &[Layer], into: &mut Vec<Rectangle>) {
+        for layer in layers {
+            match &layer.effect {
+                Some(Effect::Group(group)) => collect(group.layers.as_slice(), into),
+                Some(Effect::Clip(clip)) => collect(clip.layers.as_slice(), into),
+                Some(Effect::Backdrop(_)) | None => {}
+            }
+            into.extend(layer.primitives.iter().filter_map(|item| match item {
+                Item::Group(drawn, bounds, _) if !drawn.is_empty() => {
+                    bounds.intersection(&layer.bounds)
+                }
+                _ => None,
+            }));
+        }
+    }
+    let mut anew = Vec::new();
+    collect(software(frames.renderer()).layers(), &mut anew);
+    anew
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::time::Instant;
+    use iced::widget::{column, container, row, Space};
+    use iced::{Color, Element, Length, Pixels, Shadow, Vector};
+
+    use super::*;
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::opacity_layer::opacity_layer;
+    use crate::ui::core::widgets::studio_hint::spinner;
+    use crate::ui::core::widgets::studio_text::studio_text;
+
+    const SIZE: Size = Size::new(400.0, 300.0);
+
+    /// A window of labels (one longer than its box, some half shown), a card
+    /// that casts a shadow, and a spinner 16 px in from the bottom right.
+    fn window<'a>(label: &'a str, down: f32) -> Element<'a, ()> {
+        let card = container(studio_text(label))
+            .width(60)
+            .height(24)
+            .clip(true)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgb8(0x30, 0x30, 0x38).into()),
+                shadow: Shadow {
+                    color: Color::BLACK,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                ..container::Style::default()
+            });
+        container(column![
+            studio_text("A title").size(Pixels(20.0)),
+            opacity_layer(0.5, studio_text("Half shown")),
+            Space::new().height(down),
+            card,
+            Space::new().height(Length::Fill),
+            row![
+                Space::new().width(Length::Fill),
+                spinner(24.0, 2.0, Color::WHITE)
+            ],
+        ])
+        .padding(16)
+        .style(|_| container::Style {
+            background: Some(Color::from_rgb8(0x60, 0x40, 0x40).into()),
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    /// The spinner's box, with its stroke and what is shaded beside it.
+    const SPINNER: Rectangle = Rectangle {
+        x: 400.0 - 16.0 - 24.0 - 4.0,
+        y: 300.0 - 16.0 - 24.0 - 4.0,
+        width: 24.0 + 8.0,
+        height: 24.0 + 8.0,
+    };
+
+    // Any label in the window had all of it painted again, sixty times a
+    // second while a spinner turned.
+    #[test]
+    fn a_spinners_frame_draws_its_own_box_again_and_no_more() {
+        let mut frames = Frames::new(SIZE);
+        let mut surface = Surface::new(SIZE);
+        let start = Instant::now();
+        frames.record(window("Card", 0.0), start);
+        surface.draw(&mut frames);
+        for i in 1..10 {
+            frames.record(window("Card", 0.0), start + 16 * i * MS);
+            let drew = surface.draw(&mut frames);
+            assert!(!drew.is_empty(), "it turns");
+            for drawn in drew.into_iter().chain(drawn_anew(&mut frames)) {
+                assert!(drawn.is_within(&SPINNER), "{drawn:?}");
+            }
+        }
+    }
+
+    // Drawn only where it changed, a window still shows what it would drawn
+    // whole: what moved leaves nothing behind (a shadow, a stroke's edge),
+    // and what is under or beside it is there.
+    #[test]
+    fn a_window_drawn_where_it_changed_is_the_window_drawn_whole() {
+        let mut frames = Frames::new(SIZE);
+        let mut surface = Surface::new(SIZE);
+        let start = Instant::now();
+        let changes = [
+            ("Card", 0.0),
+            ("Card", 10.5),
+            ("Another card", 10.5),
+            ("Another card", 60.0),
+            ("Card", 0.0),
+        ];
+        for (i, (label, down)) in changes.into_iter().enumerate() {
+            frames.record(window(label, down), start + 40 * i as u32 * MS);
+            surface.draw(&mut frames);
+            frames.shoot();
+            assert_eq!(surface.unlike(frames.pixels()), None, "{label} at {down}");
+        }
+    }
+}

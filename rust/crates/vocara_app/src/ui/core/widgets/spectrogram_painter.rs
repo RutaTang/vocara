@@ -815,38 +815,47 @@ impl FrequencyGridPainter {
 }
 
 impl<M> canvas::Program<M> for FrequencyGridPainter {
-    type State = ();
+    type State = KeyedCache<[f64; 3]>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let top = self.y(self.singers_formant_high, bounds.height);
-        let bottom = self.y(self.singers_formant_low, bounds.height);
-        frame.fill_rectangle(
-            Point::new(0.0, top),
-            Size::new(bounds.width, bottom - top),
-            SINGERS_FORMANT_BAND,
-        );
-        // Faint over the image (the grid's `GRID` would vanish into it).
-        let line = Stroke::default()
-            .with_color(alpha(Studio::TEXT_PRIMARY, 0.07))
-            .with_width(1.0);
-        let mut hz = 1000.0;
-        while hz < self.max_hz {
-            let y = self.y(hz, bounds.height);
-            frame.stroke(
-                &Path::line(Point::new(0.0, y), Point::new(bounds.width, y)),
-                line,
-            );
-            hz += 1000.0;
-        }
-        vec![frame.into_geometry()]
+        vec![cache.draw(
+            renderer,
+            bounds.size(),
+            [
+                self.max_hz,
+                self.singers_formant_low,
+                self.singers_formant_high,
+            ],
+            |frame| {
+                let top = self.y(self.singers_formant_high, bounds.height);
+                let bottom = self.y(self.singers_formant_low, bounds.height);
+                frame.fill_rectangle(
+                    Point::new(0.0, top),
+                    Size::new(bounds.width, bottom - top),
+                    SINGERS_FORMANT_BAND,
+                );
+                // Faint over the image (the grid's `GRID` would vanish into it).
+                let line = Stroke::default()
+                    .with_color(alpha(Studio::TEXT_PRIMARY, 0.07))
+                    .with_width(1.0);
+                let mut hz = 1000.0;
+                while hz < self.max_hz {
+                    let y = self.y(hz, bounds.height);
+                    frame.stroke(
+                        &Path::line(Point::new(0.0, y), Point::new(bounds.width, y)),
+                        line,
+                    );
+                    hz += 1000.0;
+                }
+            },
+        )]
     }
 }
 
@@ -980,55 +989,68 @@ fn polyline(points: &[(f64, f64)], close: bool) -> Path {
 }
 
 impl<M> canvas::Program<M> for PowerSpectrumPainter {
-    type State = ();
+    /// Its column by what it holds: a view reads it anew.
+    type State = KeyedCache<(Arc<[f32]>, [u64; 4], Vec<u64>)>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        if let Some(shape) = self.shape(f64::from(bounds.width), f64::from(bounds.height)) {
-            let (l, r) = shape.band;
-            frame.fill_rectangle(
-                Point::new(l as f32, 0.0),
-                Size::new((r - l) as f32, bounds.height),
-                SINGERS_FORMANT_BAND,
-            );
-            frame.fill(&polyline(&shape.area, true), SPECTRUM_FILL);
-            frame.stroke(
-                &polyline(&shape.envelope, false),
-                Stroke::default()
-                    .with_color(SPECTRUM_ENVELOPE)
-                    .with_width(1.2),
-            );
-            for (fx, i) in shape.markers {
-                let fx = fx as f32;
-                let color = FORMANT_COLORS[i];
+        // By their bits: a formant that was not found is no number, and
+        // unlike itself.
+        let key = (
+            Arc::clone(&self.column),
+            [
+                self.bin_hz.to_bits(),
+                self.max_hz.to_bits(),
+                self.dynamic_range_db.to_bits(),
+                self.min_ceil_db.unwrap_or(f64::NAN).to_bits(),
+            ],
+            self.formants.iter().map(|hz| hz.to_bits()).collect(),
+        );
+        vec![cache.draw(renderer, bounds.size(), key, |frame| {
+            if let Some(shape) = self.shape(f64::from(bounds.width), f64::from(bounds.height)) {
+                let (l, r) = shape.band;
+                frame.fill_rectangle(
+                    Point::new(l as f32, 0.0),
+                    Size::new((r - l) as f32, bounds.height),
+                    SINGERS_FORMANT_BAND,
+                );
+                frame.fill(&polyline(&shape.area, true), SPECTRUM_FILL);
                 frame.stroke(
-                    &Path::line(Point::new(fx, 0.0), Point::new(fx, bounds.height)),
+                    &polyline(&shape.envelope, false),
                     Stroke::default()
-                        .with_color(alpha(color, 0.85))
+                        .with_color(SPECTRUM_ENVELOPE)
                         .with_width(1.2),
                 );
-                // The marker's label: 10 px Inter medium in its colour
-                // (`DESIGN.md`'s axis size).
-                frame.fill_text(canvas::Text {
-                    content: format!("F{}", i + 1),
-                    position: Point::new(fx + 4.0, 4.0),
-                    color,
-                    size: Pixels(10.0),
-                    line_height: crate::ui::core::text::NATURAL,
-                    font: crate::ui::core::theme::font::MEDIUM,
-                    align_y: Vertical::Top,
-                    ..canvas::Text::default()
-                });
+                for (fx, i) in shape.markers {
+                    let fx = fx as f32;
+                    let color = FORMANT_COLORS[i];
+                    frame.stroke(
+                        &Path::line(Point::new(fx, 0.0), Point::new(fx, bounds.height)),
+                        Stroke::default()
+                            .with_color(alpha(color, 0.85))
+                            .with_width(1.2),
+                    );
+                    // The marker's label: 10 px Inter medium in its colour
+                    // (`DESIGN.md`'s axis size).
+                    frame.fill_text(canvas::Text {
+                        content: format!("F{}", i + 1),
+                        position: Point::new(fx + 4.0, 4.0),
+                        color,
+                        size: Pixels(10.0),
+                        line_height: crate::ui::core::text::NATURAL,
+                        font: crate::ui::core::theme::font::MEDIUM,
+                        align_y: Vertical::Top,
+                        ..canvas::Text::default()
+                    });
+                }
             }
-        }
-        vec![frame.into_geometry()]
+        })]
     }
 }
 
@@ -1229,59 +1251,62 @@ pub fn vowel_position(f1: f64, f2: f64, size: Size) -> Point {
 }
 
 impl<M> canvas::Program<M> for VowelSpacePainter {
-    type State = ();
+    type State = KeyedCache<[u64; 2]>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
-        let mut frame = Frame::new(renderer, size);
-        // A faint quarter grid (`GRID`) to read positions by.
-        let grid = Stroke::default().with_color(Studio::GRID).with_width(1.0);
-        for k in 1..4 {
-            let x = (size.width * k as f32 / 4.0).round() + 0.5;
-            let y = (size.height * k as f32 / 4.0).round() + 0.5;
-            frame.stroke(
-                &Path::line(Point::new(x, 0.0), Point::new(x, size.height)),
-                grid,
-            );
-            frame.stroke(
-                &Path::line(Point::new(0.0, y), Point::new(size.width, y)),
-                grid,
-            );
-        }
-        for (label, rf1, rf2) in VOWEL_REFS {
-            let p = vowel_position(rf1, rf2, size);
-            frame.fill(&Path::circle(p, 2.5), Studio::TEXT_DISABLED);
-            // The reference vowel: 11 px Inter, `TEXT_FAINT`.
-            frame.fill_text(canvas::Text {
-                content: label.to_string(),
-                position: p + Vector::new(5.0, -7.0),
-                color: Studio::TEXT_FAINT,
-                size: Pixels(11.0),
-                line_height: crate::ui::core::text::NATURAL,
-                font: crate::ui::core::theme::font::REGULAR,
-                align_y: Vertical::Top,
-                ..canvas::Text::default()
-            });
-        }
-        if !self.f1.is_nan() && !self.f2.is_nan() && self.f1 > 0.0 && self.f2 > 0.0 {
-            let at = vowel_position(self.f1, self.f2, size);
-            // A soft halo, then the dot ringed in the well's colour.
-            frame.fill(&Path::circle(at, 9.0), alpha(Studio::TEXT_PRIMARY, 0.10));
-            let dot = Path::circle(at, 4.5);
-            frame.fill(&dot, Studio::TEXT_PRIMARY);
-            frame.stroke(
-                &dot,
-                Stroke::default().with_color(Studio::WELL).with_width(1.5),
-            );
-        }
-        vec![frame.into_geometry()]
+        // By their bits: one that was not found is no number, and unlike
+        // itself.
+        let key = [self.f1.to_bits(), self.f2.to_bits()];
+        vec![cache.draw(renderer, size, key, |frame| {
+            // A faint quarter grid (`GRID`) to read positions by.
+            let grid = Stroke::default().with_color(Studio::GRID).with_width(1.0);
+            for k in 1..4 {
+                let x = (size.width * k as f32 / 4.0).round() + 0.5;
+                let y = (size.height * k as f32 / 4.0).round() + 0.5;
+                frame.stroke(
+                    &Path::line(Point::new(x, 0.0), Point::new(x, size.height)),
+                    grid,
+                );
+                frame.stroke(
+                    &Path::line(Point::new(0.0, y), Point::new(size.width, y)),
+                    grid,
+                );
+            }
+            for (label, rf1, rf2) in VOWEL_REFS {
+                let p = vowel_position(rf1, rf2, size);
+                frame.fill(&Path::circle(p, 2.5), Studio::TEXT_DISABLED);
+                // The reference vowel: 11 px Inter, `TEXT_FAINT`.
+                frame.fill_text(canvas::Text {
+                    content: label.to_string(),
+                    position: p + Vector::new(5.0, -7.0),
+                    color: Studio::TEXT_FAINT,
+                    size: Pixels(11.0),
+                    line_height: crate::ui::core::text::NATURAL,
+                    font: crate::ui::core::theme::font::REGULAR,
+                    align_y: Vertical::Top,
+                    ..canvas::Text::default()
+                });
+            }
+            if !self.f1.is_nan() && !self.f2.is_nan() && self.f1 > 0.0 && self.f2 > 0.0 {
+                let at = vowel_position(self.f1, self.f2, size);
+                // A soft halo, then the dot ringed in the well's colour.
+                frame.fill(&Path::circle(at, 9.0), alpha(Studio::TEXT_PRIMARY, 0.10));
+                let dot = Path::circle(at, 4.5);
+                frame.fill(&dot, Studio::TEXT_PRIMARY);
+                frame.stroke(
+                    &dot,
+                    Stroke::default().with_color(Studio::WELL).with_width(1.5),
+                );
+            }
+        })]
     }
 }
 

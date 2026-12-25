@@ -11,6 +11,8 @@ use crate::graphics::{self, Image};
 use std::sync::Arc;
 
 use crate::effect::HardClip; // vocara
+use crate::engine::shadowed; // vocara
+use crate::text::ink_bounds; // vocara
 
 pub type Stack = layer::Stack<Layer>;
 
@@ -149,9 +151,24 @@ impl Layer {
 
     pub fn draw_text_raw(
         &mut self,
-        raw: graphics::text::Raw,
+        mut raw: graphics::text::Raw,
         transformation: Transformation,
     ) {
+        // vocara: clipped to what it may draw on, while its buffer is there
+        // to tell: that is what the next frame, which may no longer have
+        // the buffer, draws again where the text has changed. Upstream drew
+        // the text's whole clip again, for most the page.
+        let Some(clip_bounds) = raw
+            .buffer
+            .upgrade()
+            .and_then(|buffer| ink_bounds(&buffer, raw.position))
+            .and_then(|ink| ink.intersection(&raw.clip_bounds))
+        else {
+            return;
+        };
+
+        raw.clip_bounds = clip_bounds;
+
         let raw = Text::Raw {
             raw,
             transformation,
@@ -262,20 +279,32 @@ impl Layer {
     }
 
     pub fn damage(previous: &Self, current: &Self) -> Vec<Rectangle> {
-        // vocara: an effect depends on more than its own layer (what the
-        // subtree drew, or what lies under the shape): it is drawn again.
-        if previous.bounds != current.bounds
-            || previous.effect.is_some()
-            || current.effect.is_some()
-        {
+        if previous.bounds != current.bounds {
             return vec![previous.bounds, current.bounds];
+        }
+
+        // vocara: a subtree composited as before is drawn again where what
+        // it drew has changed; any other effect whole (a backdrop's filter
+        // depends on what lies under the shape).
+        match (&previous.effect, &current.effect) {
+            (None, None) => {}
+            (Some(Effect::Group(a)), Some(Effect::Group(b)))
+                if a.opacity == b.opacity =>
+            {
+                return Self::damage_all(
+                    a.layers.as_slice(),
+                    b.layers.as_slice(),
+                );
+            }
+            _ => return vec![previous.bounds, current.bounds],
         }
 
         let mut damage = damage::list(
             &previous.quads,
             &current.quads,
+            // vocara: with its shadow, which upstream left behind.
             |(quad, _)| {
-                quad.bounds
+                shadowed(quad)
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
@@ -292,7 +321,7 @@ impl Layer {
             |item| {
                 item.as_slice()
                     .iter()
-                    .filter_map(Text::visible_bounds)
+                    .filter_map(text_bounds)
                     .map(|bounds| bounds * item.transformation())
                     .collect()
             },
@@ -301,12 +330,12 @@ impl Layer {
                     text_a.as_slice(),
                     text_b.as_slice(),
                     |text| {
-                        text.visible_bounds()
+                        text_bounds(text)
                             .into_iter()
                             .map(|bounds| bounds * text_a.transformation())
                             .collect()
                     },
-                    |text_a, text_b| text_a == text_b,
+                    same_text,
                 )
             },
         );
@@ -338,6 +367,16 @@ impl Layer {
                         && bounds_a == bounds_b
                         && transformation_a == transformation_b
                 }
+                // vocara: a canvas drawn anew each frame draws the same as
+                // before in most; upstream took each for changed.
+                (
+                    Item::Group(group_a, bounds_a, transformation_a),
+                    Item::Group(group_b, bounds_b, transformation_b),
+                ) => {
+                    bounds_a == bounds_b
+                        && transformation_a == transformation_b
+                        && group_a == group_b
+                }
                 _ => false,
             },
         );
@@ -353,6 +392,55 @@ impl Layer {
         damage.extend(primitives);
         damage.extend(images);
         damage
+    }
+
+    /// vocara: what differs between the frames that drew `previous` and
+    /// `current`.
+    pub fn damage_all(previous: &[Self], current: &[Self]) -> Vec<Rectangle> {
+        damage::diff(
+            previous,
+            current,
+            |layer| vec![layer.bounds],
+            Self::damage,
+        )
+    }
+}
+
+/// vocara: [`Text::visible_bounds`], a raw text's where it is drawn:
+/// upstream gives them without its transformation, those of a scrolled one
+/// where it was laid out.
+fn text_bounds(text: &Text) -> Option<Rectangle> {
+    let bounds = text.visible_bounds()?;
+
+    Some(match text {
+        Text::Raw { transformation, .. } => bounds * *transformation,
+        _ => bounds,
+    })
+}
+
+/// vocara: whether two frames drew the same text. Upstream takes no two raw
+/// texts for equal, and the app's labels are raw texts (`studio_text`): any
+/// frame of anything drew the whole window again. A buffer is never written
+/// to while a frame holds it, so the same one shows the same.
+fn same_text(a: &Text, b: &Text) -> bool {
+    match (a, b) {
+        (
+            Text::Raw {
+                raw: raw_a,
+                transformation: transformation_a,
+            },
+            Text::Raw {
+                raw: raw_b,
+                transformation: transformation_b,
+            },
+        ) => {
+            raw_a.buffer.ptr_eq(&raw_b.buffer)
+                && raw_a.position == raw_b.position
+                && raw_a.color == raw_b.color
+                && raw_a.clip_bounds == raw_b.clip_bounds
+                && transformation_a == transformation_b
+        }
+        _ => a == b,
     }
 }
 

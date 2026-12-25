@@ -111,6 +111,7 @@ use crate::ui::core::widgets::gesture::{is_double, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
+use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::studio_fader;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::waveform_painter::{
@@ -1557,28 +1558,28 @@ fn note_marker<'a>() -> Element<'a, Message> {
 struct Diamond;
 
 impl iced::widget::canvas::Program<Message> for Diamond {
-    type State = ();
+    type State = KeyedCache<()>;
 
     fn draw(
         &self,
-        _: &(),
+        cache: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
-        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let r = NOTE_REACH;
-        let diamond = iced::widget::canvas::Path::new(|b| {
-            b.move_to(Point::new(c.x, c.y - r));
-            b.line_to(Point::new(c.x + r, c.y));
-            b.line_to(Point::new(c.x, c.y + r));
-            b.line_to(Point::new(c.x - r, c.y));
-            b.close();
-        });
-        frame.fill(&diamond, Studio::TEXT_PRIMARY);
-        vec![frame.into_geometry()]
+        vec![cache.draw(renderer, bounds.size(), (), |frame| {
+            let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+            let r = NOTE_REACH;
+            let diamond = iced::widget::canvas::Path::new(|b| {
+                b.move_to(Point::new(c.x, c.y - r));
+                b.line_to(Point::new(c.x + r, c.y));
+                b.line_to(Point::new(c.x, c.y + r));
+                b.line_to(Point::new(c.x - r, c.y));
+                b.close();
+            });
+            frame.fill(&diamond, Studio::TEXT_PRIMARY);
+        })]
     }
 }
 

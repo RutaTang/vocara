@@ -62,6 +62,36 @@ impl<K: PartialEq> KeyedCache<K> {
     }
 }
 
+/// The state of a canvas that takes input, with the picture it drew last.
+pub struct Drawn<S, K> {
+    state: S,
+    /// The picture (see [`KeyedCache`]).
+    pub cache: KeyedCache<K>,
+}
+
+impl<S: Default, K> Default for Drawn<S, K> {
+    fn default() -> Self {
+        Self {
+            state: S::default(),
+            cache: KeyedCache::default(),
+        }
+    }
+}
+
+impl<S, K> std::ops::Deref for Drawn<S, K> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.state
+    }
+}
+
+impl<S, K> std::ops::DerefMut for Drawn<S, K> {
+    fn deref_mut(&mut self) -> &mut S {
+        &mut self.state
+    }
+}
+
 /// Draws a round dot of `radius` at each of `centers`, all in `color`.
 ///
 /// Each is a stroke of no length with round ends, as Dart's batches of round
