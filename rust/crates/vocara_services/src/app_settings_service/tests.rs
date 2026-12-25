@@ -571,6 +571,66 @@ fn the_outputs_only_refresh_switches_back_to_a_chosen_output_that_returns_and_le
     );
 }
 
+/// What an idle song page asks each second instead of the refresh itself:
+/// only a change is worth the page's tick, and one taken in is asked about
+/// no more, or the page would be drawn again each second for ever.
+#[test]
+fn the_outputs_count_as_moved_until_the_watch_has_taken_the_change_in() {
+    let f = Fixture::new();
+    f.outs(vec![built_in_out(), headphones()]);
+    f.service.load();
+    let engine = Engine::with(|e| e.actual_output = built_in_out().uid);
+    f.service.attach_engine(engine.handle());
+    let take_in = || {
+        f.service.refresh_output_devices();
+        f.service.reconcile_monitor_safety();
+    };
+    take_in();
+    assert!(!f.service.outputs_moved());
+
+    // A device unplugged, or plugged back in.
+    f.outs(vec![built_in_out()]);
+    assert!(f.service.outputs_moved());
+    assert!(f.service.outputs_moved(), "asking takes nothing in");
+    take_in();
+    assert!(!f.service.outputs_moved());
+
+    // The engine moved to another device by itself, one no list has yet, then
+    // the list has it, then the list can't be read.
+    engine.s().actual_output = "monitor".into();
+    assert!(f.service.outputs_moved());
+    take_in();
+    assert!(!f.service.outputs_moved(), "not listed, and still not");
+    let listed = |uid: &str| {
+        f.outs(vec![
+            built_in_out(),
+            AudioDevice {
+                uid: uid.into(),
+                ..headphones()
+            },
+        ]);
+    };
+    listed("monitor");
+    assert!(f.service.outputs_moved());
+    take_in();
+    assert!(!f.service.outputs_moved());
+    f.outs(Vec::new());
+    assert!(f.service.outputs_moved());
+    take_in();
+    assert!(!f.service.outputs_moved(), "unreadable, and still so");
+
+    // A read that failed for the monitor's safety alone is made good.
+    listed("tv");
+    take_in();
+    engine.s().actual_output = "tv".into();
+    f.outs(Vec::new());
+    f.service.reconcile_monitor_safety();
+    listed("tv");
+    assert!(f.service.outputs_moved());
+    take_in();
+    assert!(!f.service.outputs_moved());
+}
+
 #[test]
 fn a_returning_output_the_engine_refuses_is_not_reported_as_switched() {
     // The song's device watch skips its own re-open of a lost output when

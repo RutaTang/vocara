@@ -65,6 +65,12 @@ pub trait EngineBindings: Send + Sync {
         unexpected("ve_poll_device_event")
     }
 
+    /// The pending device events, all of them left pending
+    /// (`ve_pending_device_events`): whether a poll has anything to claim.
+    fn pending_device_events(&self) -> u32 {
+        unexpected("ve_pending_device_events")
+    }
+
     /// Total streaming-source underruns (`ve_stream_xruns`): frames a
     /// disk-streamed track rendered silent because its ring was empty. 0 is
     /// healthy; it never decreases, across commits and dropped feeders.

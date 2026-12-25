@@ -957,6 +957,13 @@ pub extern "C" fn ve_poll_device_event(e: *mut VeEngine, mask: u32) -> u32 {
     })
 }
 
+/// The pending device events (see [`ve_poll_device_event`]), none of them cleared: whether a
+/// poller has anything to come for.
+#[no_mangle]
+pub extern "C" fn ve_pending_device_events(e: *mut VeEngine) -> u32 {
+    with_engine(e, 0, |eng| eng.device_event.load(Ordering::Acquire))
+}
+
 /// Select the input device by UID (reopens the input stream live if monitoring is active).
 /// 0 = ok, negative = failure.
 #[no_mangle]

@@ -23,7 +23,7 @@
 //! flight, the port's gated decode hands the test each decode as it starts.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -1337,6 +1337,54 @@ fn without_an_engine_every_call_is_a_silent_no_op() {
     assert!(svc.pull_input_frames().is_empty());
     assert_eq!(svc.record_latency_ms(), 0.0);
     assert_eq!(svc.track_gain_reduction_db("a"), 0.0);
+}
+
+/// A look at the events leaves them for the poll that claims them, and still
+/// does what a poll does besides: the engine's own upkeep, its lines into the
+/// app's log.
+#[test]
+fn a_look_at_the_device_events_claims_none() {
+    #[derive(Default)]
+    struct Pending {
+        events: AtomicU32,
+        masks: Mutex<Vec<u32>>,
+        lines: Mutex<Vec<String>>,
+    }
+    impl EngineBindings for Pending {
+        fn sample_rate(&self) -> f64 {
+            48_000.0
+        }
+        fn destroy(&self) {}
+        fn poll_device_event(&self, mask: u32) -> u32 {
+            self.masks.lock().unwrap().push(mask);
+            self.events.fetch_and(!mask, Ordering::SeqCst) & mask
+        }
+        fn pending_device_events(&self) -> u32 {
+            self.events.load(Ordering::SeqCst)
+        }
+        fn take_diagnostics(&self) -> Vec<String> {
+            std::mem::take(&mut self.lines.lock().unwrap())
+        }
+    }
+    const LOST: u32 = GraphAudioPlaybackService::EVENT_OUTPUT_LOST;
+    const LIMIT: u32 = GraphAudioPlaybackService::EVENT_RECORD_LIMIT;
+    let engine = Arc::new(Pending::default());
+    let svc = GraphAudioPlaybackService::with_bindings(engine.clone(), None);
+    assert_eq!(svc.peek_device_events(LOST | LIMIT), 0);
+
+    engine.events.store(LOST | LIMIT, Ordering::SeqCst);
+    engine.lines.lock().unwrap().push("engine 1: lost".into());
+    assert_eq!(svc.peek_device_events(LOST), LOST);
+    assert_eq!(svc.peek_device_events(LOST), LOST, "still there");
+    assert_eq!(
+        *engine.masks.lock().unwrap(),
+        [0, 0, 0],
+        "each poll for none"
+    );
+    assert!(engine.lines.lock().unwrap().is_empty());
+    assert_eq!(svc.poll_device_events(LOST | LIMIT), LOST | LIMIT);
+    assert_eq!(svc.peek_device_events(LOST | LIMIT), 0);
+    assert_eq!(GraphAudioPlaybackService::new().peek_device_events(LOST), 0);
 }
 
 /// The mic recovery's service calls: the reopen reaches the engine with the

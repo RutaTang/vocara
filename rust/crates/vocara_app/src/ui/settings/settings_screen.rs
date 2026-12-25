@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc;
-use iced::futures::{Stream, StreamExt};
+use iced::futures::{stream, Stream, StreamExt};
 use iced::widget::{button, column, container, row, stack, Column, Space};
 use iced::{Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use vocara_model::diagnostics::DiagnosticsLog;
@@ -455,8 +455,6 @@ pub enum Exported {
 pub enum Message {
     /// The header's back chevron (`popOrGo(context, Routes.home)`).
     Back,
-    /// The device poll's tick.
-    Poll,
     /// A device card's "Refresh devices".
     RefreshDevices,
     /// A device refresh finished.
@@ -1111,7 +1109,6 @@ impl Screen for SettingsScreen {
         }
         match message {
             Message::Back => Update::pop_or_go(Route::Home),
-            Message::Poll => self.refresh().into(),
             Message::RefreshDevices => {
                 self.refresh_asked = true;
                 self.refresh().into()
@@ -1322,7 +1319,8 @@ impl Screen for SettingsScreen {
     /// not (Dart's timer and `watch` lasted until `dispose`).
     fn subscription(&self, _on_top: bool) -> Subscription<Message> {
         let mut subscriptions = vec![
-            iced::time::every(DEVICE_POLL).map(|_| Message::Poll),
+            Subscription::run_with(DevicePoll(Arc::clone(&self.settings)), device_poll)
+                .map(|()| Message::SettingsChanged),
             Subscription::run_with(SettingsFeed(Arc::clone(&self.settings)), settings_changes)
                 .map(|()| Message::SettingsChanged),
         ];
@@ -1343,6 +1341,30 @@ impl Hash for SettingsFeed {
     fn hash<H: Hasher>(&self, state: &mut H) {
         Arc::as_ptr(&self.0).hash(state);
     }
+}
+
+/// The device poll as a subscription's identity (its settings, by address).
+struct DevicePoll(Arc<AppSettingsService>);
+
+impl Hash for DevicePoll {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+/// Re-reads the device lists every [`DEVICE_POLL`], off the UI thread, for as
+/// long as it runs. It says nothing itself: a list that changed comes as the
+/// settings' own change ([`settings_changes`]), and one that did not would
+/// draw the page again for nothing.
+fn device_poll(poll: &DevicePoll) -> impl Stream<Item = ()> {
+    let settings = Arc::clone(&poll.0);
+    stream::once(async move {
+        loop {
+            tokio::time::sleep(DEVICE_POLL).await;
+            let settings = Arc::clone(&settings);
+            let _ = crate::util::blocking(move || settings.refresh_devices()).await;
+        }
+    })
 }
 
 /// Removes its listener when the stream holding it is dropped.

@@ -1308,6 +1308,21 @@ impl GraphAudioPlaybackService {
         events
     }
 
+    /// What [`GraphAudioPlaybackService::poll_device_events`] would claim now
+    /// for `mask`, all of it left pending, once the poll's own upkeep is done
+    /// (the clock-drift estimator, the monitor's safety mute, the diagnostics
+    /// lines). For the song page's watch at rest, which looks off the UI
+    /// thread: an event is claimed where it is answered, so one that a take
+    /// starting meanwhile clears as stale is never answered.
+    pub fn peek_device_events(&self, mask: u32) -> u32 {
+        let events = self.live().map_or(0, |e| {
+            e.poll_device_event(0);
+            e.pending_device_events() & mask
+        });
+        self.log_engine_diagnostics();
+        events
+    }
+
     /// The engine's queued diagnostics lines, oldest first: what its audio host and mic unit
     /// decided (input syncs, the mic's negotiated format, failed stops), each naming its
     /// engine. Process-wide, so lines of an engine already destroyed come out of the next one

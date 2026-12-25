@@ -2508,15 +2508,21 @@ impl SongPracticeDetailScreen {
     }
 
     /// The FX panel's EQ analyzer input and compressor reading, for the
-    /// channel the inspector shows (the panel polled them in Dart).
+    /// channel the inspector shows (the panel polled them in Dart). Nothing
+    /// is compressed while the transport is stopped, and the page is not
+    /// drawn again once it is: read as it stopped, the engine's meter still
+    /// had the last phrase's reduction, and kept showing it.
     fn read_fx_panel(&mut self, step: &mut Step) {
         self.shown.eq_input = None;
         self.shown.gain_reduction_db = 0.0;
         if !self.vm.inspector_open() || !self.vm.mixer().supports_effects() {
             return;
         }
+        let playing = self.vm.playback().is_playing();
         if let Some(bus) = self.vm.selected_bus().cloned() {
-            self.shown.gain_reduction_db = self.vm.mixer().bus_gain_reduction_db(&bus.id);
+            if playing {
+                self.shown.gain_reduction_db = self.vm.mixer().bus_gain_reduction_db(&bus.id);
+            }
             return;
         }
         let Some(track) = self.vm.selected_track() else {
@@ -2526,7 +2532,9 @@ impl SongPracticeDetailScreen {
             return;
         }
         let id = track.id.clone();
-        self.shown.gain_reduction_db = self.vm.with_mixer(|m, h| m.gain_reduction_db(h, &id));
+        if playing {
+            self.shown.gain_reduction_db = self.vm.with_mixer(|m, h| m.gain_reduction_db(h, &id));
+        }
         // Only the EQ's analyzer reads the input, and only while the EQ is
         // on (its editor is shown).
         if !track.fx.as_ref().is_some_and(|fx| fx.eq_on) {

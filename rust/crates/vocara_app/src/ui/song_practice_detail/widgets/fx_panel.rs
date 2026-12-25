@@ -1466,55 +1466,35 @@ impl canvas::Program<Message> for OwnedEq<'_> {
 /// The meter's full scale (dB of reduction).
 pub const GR_MAX_DB: f64 = 18.0;
 
-/// `_GrMeterState`'s polling: a 50 ms poll that stops once the reading has
-/// held still for [`GrMeter::IDLE_POLLS`] polls (it rebuilt at 20 Hz for as
-/// long as the compressor was shown, even with nothing playing), and starts
-/// again when woken.
+/// `_GrMeterState`'s reading and falling peak, stepped by a 50 ms poll for as
+/// long as they have somewhere to go ([`GrMeter::at_rest`]). It polled ten
+/// times more once still, and began again at any frame the window drew: a
+/// page repainting once a second repainted another ten times with it, for as
+/// long as the compressor was shown, with nothing playing. A new reading
+/// needs no poll to be seen: it comes with a view built anew.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GrMeter {
     /// The last reading (dB).
     pub gr: f64,
     /// The falling peak (dB).
     pub peak: f64,
-    unchanged: u32,
-    polling: bool,
 }
 
 impl GrMeter {
-    /// Unchanged polls (at [`GrMeter::POLL`]) before polling stops.
-    pub const IDLE_POLLS: u32 = 10;
     pub const POLL: Duration = Duration::from_millis(50);
     /// How far the peak falls per poll.
     pub const PEAK_FALL_DB: f64 = 0.8;
 
-    pub fn polling(&self) -> bool {
-        self.polling
+    /// Whether the meter shows reading `v`, its peak down on it: nothing
+    /// more moves until the reading does.
+    pub fn at_rest(&self, v: f64) -> bool {
+        self.gr == v && self.peak == v
     }
 
-    /// `_start`: (re)start polling, counting stillness afresh.
-    pub fn start(&mut self) {
-        self.unchanged = 0;
-        self.polling = true;
-    }
-
-    /// `_poll` with reading `v`: whether the meter changed.
-    pub fn poll(&mut self, v: f64) -> bool {
-        let peak = if v > self.peak {
-            v
-        } else {
-            v.max(self.peak - Self::PEAK_FALL_DB)
-        };
-        if v == self.gr && peak == self.peak {
-            self.unchanged += 1;
-            if self.unchanged >= Self::IDLE_POLLS {
-                self.polling = false;
-            }
-            return false;
-        }
-        self.unchanged = 0;
+    /// `_poll` with reading `v`.
+    pub fn poll(&mut self, v: f64) {
         self.gr = v;
-        self.peak = peak;
-        true
+        self.peak = v.max(self.peak - Self::PEAK_FALL_DB);
     }
 }
 
@@ -1530,7 +1510,7 @@ pub fn gr_readout(gr: f64) -> String {
     }
 }
 
-/// `_GrMeter`'s bar, polling the reading the host passed in: a short 2 px
+/// `_GrMeter`'s bar, following the reading the host passed in: a short 2 px
 /// bar before the compressor's badge, the reduction filling it (the accent
 /// deepening to red as it deepens) under a falling peak tick.
 struct GrBar {
@@ -1540,7 +1520,7 @@ struct GrBar {
 #[derive(Default)]
 struct GrState {
     meter: GrMeter,
-    /// When the next poll is due.
+    /// When the next poll is due, while the meter is not at rest.
     next: Option<Instant>,
     cache: KeyedCache<(u64, u64, u32, u32)>,
 }
@@ -1559,26 +1539,20 @@ impl canvas::Program<Message> for GrBar {
             return None;
         };
         let now = *now;
-        if !state.meter.polling() {
-            // Woken (a rebuild, the playhead): poll again.
-            state.meter.start();
-            let next = now + GrMeter::POLL;
-            state.next = Some(next);
-            return Some(canvas::Action::request_redraw_at(next));
+        // No reading (NaN, a dash in the badge) shows as no reduction.
+        let reading = if self.gr_db.is_nan() { 0.0 } else { self.gr_db };
+        if state.meter.at_rest(reading) {
+            state.next = None;
+            return None;
         }
-        let due = state.next.unwrap_or(now);
+        // Come to move: the first poll is due a poll's time on.
+        let due = *state.next.get_or_insert(now + GrMeter::POLL);
         if now < due {
             return Some(canvas::Action::request_redraw_at(due));
         }
-        state.meter.poll(self.gr_db);
-        if state.meter.polling() {
-            let next = now + GrMeter::POLL;
-            state.next = Some(next);
-            Some(canvas::Action::request_redraw_at(next))
-        } else {
-            state.next = None;
-            None
-        }
+        state.meter.poll(reading);
+        state.next = (!state.meter.at_rest(reading)).then(|| now + GrMeter::POLL);
+        state.next.map(canvas::Action::request_redraw_at)
     }
 
     fn draw(

@@ -33,6 +33,8 @@
 //! page under another still does — Dart's `_disposed` / generation guards
 //! keep their meaning.
 
+#[cfg(test)]
+mod at_rest;
 pub mod core;
 pub mod home;
 pub mod settings;

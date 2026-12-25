@@ -1,6 +1,7 @@
 //! The page's wake-ups from other threads, as subscriptions: a quit's
-//! requests (the recording controller's waker, called on the quit's thread)
-//! and the playback engine's events while the transport is paused.
+//! requests (the recording controller's waker, called on the quit's thread),
+//! the playback engine's events while the transport is paused, and what the
+//! device watch finds at rest.
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,6 +10,11 @@ use iced::futures::channel::mpsc::{unbounded, UnboundedSender};
 use iced::futures::stream::{self, BoxStream, StreamExt};
 use iced::Subscription;
 use vocara_services::playback_engine::PlaybackEngine;
+
+use crate::ui::song_practice_detail::view_model::recording_controller::{
+    DeviceWatch, RecordingController,
+};
+use crate::util::blocking;
 
 /// A wake-up any thread can ring; each subscription listening to it hears
 /// every ring after it subscribed (and one at its start, so a ring before
@@ -74,5 +80,21 @@ pub fn engine_events(feed: EngineFeed) -> Subscription<()> {
             rx.recv().await.map(|_| ((), rx))
         });
         stream::select(positions, playing).boxed()
+    })
+}
+
+/// A ring for each look of `watch`, one a period, that found something for
+/// the page to answer.
+pub fn device_looks(watch: DeviceWatch) -> Subscription<()> {
+    Subscription::run_with(watch, |watch| {
+        stream::unfold(watch.clone(), |watch| async move {
+            loop {
+                tokio::time::sleep(RecordingController::DEVICE_WATCH_PERIOD).await;
+                let look = watch.clone();
+                if blocking(move || look.look()).await == Ok(true) {
+                    return Some(((), watch));
+                }
+            }
+        })
     })
 }
