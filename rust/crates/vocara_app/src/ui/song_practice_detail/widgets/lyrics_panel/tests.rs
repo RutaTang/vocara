@@ -962,19 +962,15 @@ fn a_drop_of_a_song_and_its_lyrics_imports_the_lyrics() {
         let at = Point::new(150.0, 400.0);
         drop_on(&mut ui, right_panel(&state, data), at, &paths)
     });
-    let import = |path: &str| {
-        vec![Message::ImportLyricsFromFile(
-            path.into(),
-            LyricsFileVia::Dropped,
-        )]
-    };
-    assert_eq!(dropped, import("/tmp/song.lrc"));
+    let import = |path: &str, via| vec![Message::ImportLyricsFromFile(path.into(), via)];
+    let first = import("/tmp/song.lrc", LyricsFileVia::DroppedWithOthers);
+    assert_eq!(dropped, first);
     // With none in it, its first file, to be told what to drop instead.
     let dropped = with_data!(vm, data, {
         let at = Point::new(150.0, 400.0);
         drop_on(&mut ui, right_panel(&state, data), at, &paths[..1])
     });
-    assert_eq!(dropped, import("/tmp/song.wav"));
+    assert_eq!(dropped, import("/tmp/song.wav", LyricsFileVia::Dropped));
 }
 
 // Focus opened from the editor showed the saved lyrics, not the edits: a

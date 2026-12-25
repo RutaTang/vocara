@@ -476,6 +476,9 @@ pub struct ScrollStart {
 pub enum LyricsFileVia {
     Chosen,
     Dropped,
+    /// Dropped with other files, which are left: which one was read is said.
+    /// Of two lyrics files, the second went without a word.
+    DroppedWithOthers,
 }
 
 /// The platform's open panel for a lyrics file, filtered to the extensions
@@ -1332,7 +1335,8 @@ fn lyrics_tab<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Elem
 }
 
 /// `body`, which shows the lyrics, taking a dropped lyrics file, the first
-/// of a drop of several files (another kind is told what to drop instead),
+/// of a drop of several files, which is said (another kind is told what to
+/// drop instead),
 /// or refusing any with `refusal`. It lights up as the lanes do while such a
 /// file is dragged over it: it showed nothing, alone of the drop places.
 fn lyrics_drop_target<'a>(
@@ -1352,7 +1356,12 @@ fn lyrics_drop_target<'a>(
         // A drop has at least one file.
         None => {
             let first = paths.iter().position(|path| is_lyrics(path)).unwrap_or(0);
-            Message::ImportLyricsFromFile(paths.swap_remove(first), LyricsFileVia::Dropped)
+            let via = if paths.len() > 1 {
+                LyricsFileVia::DroppedWithOthers
+            } else {
+                LyricsFileVia::Dropped
+            };
+            Message::ImportLyricsFromFile(paths.swap_remove(first), via)
         }
     })
     .takes(move |path| refusal.is_none() && is_lyrics(path))

@@ -1930,12 +1930,19 @@ impl SongPracticeDetailScreen {
         via: lyrics_panel::LyricsFileVia,
         step: &mut Step,
     ) {
+        use lyrics_panel::LyricsFileVia as Via;
         if lyrics_file_extension(&path).is_none() {
             let refusal = match via {
-                lyrics_panel::LyricsFileVia::Chosen => CHOOSE_A_LYRICS_FILE,
-                lyrics_panel::LyricsFileVia::Dropped => DROP_A_LYRICS_FILE,
+                Via::Chosen => CHOOSE_A_LYRICS_FILE,
+                Via::Dropped | Via::DroppedWithOthers => DROP_A_LYRICS_FILE,
             };
             return self.toast(refusal.to_string());
+        }
+        if via == Via::DroppedWithOthers {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.toast(format!(
+                "Only \u{201C}{name}\u{201D} was read. Lyrics come from one file at a time."
+            ));
         }
         // One file at a time, the last one given: the question names none.
         self.awaiting
