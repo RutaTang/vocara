@@ -194,6 +194,14 @@ pub struct Controls {
     pub taking: bool,
 }
 
+/// Whether there is anything to play: Play is dead without.
+pub fn has_tracks(p: &SongPractice) -> bool {
+    // The reference (Original) is playable too — when the backing toggle is
+    // on "Original" it's the active backing — so it must count toward
+    // playability.
+    p.has_accompaniment() || p.has_reference() || !p.active_vocal_tracks().is_empty()
+}
+
 /// The transport's gating. Every gate protects a state the engine cannot
 /// recover from on its own: play, stop and go to start are dead with
 /// nothing loaded, play and go to start are dead while a take is in flight
@@ -202,12 +210,7 @@ pub struct Controls {
 /// wrong part of the song), and the loop toggle is dead until a loop region
 /// exists.
 pub fn controls(bar: &TransportBar<'_>) -> Controls {
-    let p = bar.practice;
-    // The reference (Original) is playable too — when the backing toggle is
-    // on "Original" it's the active backing — so it must count toward
-    // playability.
-    let has_tracks =
-        p.has_accompaniment() || p.has_reference() || !p.active_vocal_tracks().is_empty();
+    let has_tracks = has_tracks(bar.practice);
     // A take in Record's arm window is a take too: Stop and Record cancel
     // it.
     let taking = bar.is_recording || bar.is_starting_take;

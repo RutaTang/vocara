@@ -67,7 +67,7 @@ use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model
 use crate::ui::song_practice_detail::widgets::analysis_lanes::{analysis_lanes, LaneImage};
 use crate::ui::song_practice_detail::widgets::bottom_dock::{self, bottom_dock, BottomDock};
 use crate::ui::song_practice_detail::widgets::detail_transport_bar::{
-    controls, detail_transport_bar, TransportBar, ZOOM_IN_FACTOR,
+    controls, detail_transport_bar, has_tracks, TransportBar, ZOOM_IN_FACTOR,
 };
 use crate::ui::song_practice_detail::widgets::fx_panel::{EqInput, FxPanel, FxTarget};
 use crate::ui::song_practice_detail::widgets::left_panel::{left_panel, Inspector};
@@ -153,6 +153,7 @@ pub(super) fn panel_data<'a>(
         current_lyric_index: vm.current_lyric_index(position_ms).map_or(-1, |i| i as i64),
         position_ms,
         running: vm.playback().is_playing() || vm.is_recording(),
+        playable: vm.practice().is_some_and(has_tracks),
         selected_track: vm
             .practice()
             .and_then(|p| selected_track_ref(vm, p))
