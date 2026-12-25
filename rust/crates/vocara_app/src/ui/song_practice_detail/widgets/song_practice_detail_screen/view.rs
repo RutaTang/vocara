@@ -315,10 +315,9 @@ impl SongPracticeDetailScreen {
             // second click of its double click either.
             just_placed(vm.lyrics_focus(), slot(focus)),
             slot(separation),
-            // A toast spans the page's bottom, over the inspector's last
-            // row, the lyrics' Save or Tap and the dock's tabs, for seconds:
-            // presses on it go to those controls rather than to it (it is
-            // not swiped away here).
+            // A toast lies over the lanes, or the open dock, at the page's
+            // bottom for seconds: presses on it go to what it covers rather
+            // than to it (it is not swiped away here).
             slot(
                 self.snacks
                     .view()
