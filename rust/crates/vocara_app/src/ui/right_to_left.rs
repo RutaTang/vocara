@@ -764,7 +764,7 @@ fn each_way_to_write_a_sentence_shows_its_names_as_they_read_alone() {
         };
         let right = drawn(&|| plain(isolated.clone()));
         let wrong = drawn(&|| plain(sentence.to_string()));
-        assert!(right != wrong, "{renderer}: the name's words change places");
+        assert!(right != wrong, "{renderer}: the name’s words change places");
         for (way, view) in &ways {
             assert!(drawn(*view) == right, "{renderer}, {way}");
         }
