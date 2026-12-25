@@ -131,13 +131,22 @@ impl Frame {
     }
 }
 
-/// vocara: the centers of the dots a path is made of, each a line of no
-/// length, which round ends make a dot; `None` for any other path.
-pub fn dots(path: &Path) -> Option<Vec<Point>> {
+/// vocara: a dot, or an upright bar with round ends: the center of its top
+/// end, and how far below it the center of its bottom end is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dot {
+    pub top: Point,
+    pub length: f32,
+}
+
+/// vocara: the dots a path is made of, each a line of no length, or one
+/// straight down, which round ends make a dot or a bar; `None` for any other
+/// path.
+pub fn dots(path: &Path) -> Option<Vec<Dot>> {
     use lyon::path::Event;
 
     let mut events = path.raw().iter();
-    let mut centers = Vec::new();
+    let mut dots = Vec::new();
 
     while let Some(event) = events.next() {
         match (event, events.next(), events.next()) {
@@ -145,63 +154,94 @@ pub fn dots(path: &Path) -> Option<Vec<Point>> {
                 Event::Begin { at },
                 Some(Event::Line { from, to }),
                 Some(Event::End { close: false, .. }),
-            ) if from == to => centers.push(Point::new(at.x, at.y)),
+            ) if from.x == to.x && from.y <= to.y => dots.push(Dot {
+                top: Point::new(at.x, at.y),
+                length: to.y - from.y,
+            }),
             _ => return None,
         }
     }
 
-    Some(centers)
+    Some(dots)
+}
+
+/// vocara: which way lyon sweeps over `path` as it fills it: along its longer
+/// side. It keeps every edge that crosses the line it sweeps in order, and
+/// upstream always sweeps down: over a curve and all that lies under it, or a
+/// waveform, that is every rise and fall of it at each of its points, where a
+/// sweep across meets two edges at a time. An hour's loudness took a minute.
+pub fn sweep(path: &lyon::path::Path) -> tessellation::Orientation {
+    let bounds = lyon::algorithms::aabb::fast_bounding_box(path);
+
+    if bounds.width() > bounds.height() {
+        tessellation::Orientation::Horizontal
+    } else {
+        tessellation::Orientation::Vertical
+    }
 }
 
 impl Frame {
-    /// vocara: draws a dot at each of `centers`: the triangles lyon cuts for
-    /// one, moved to each of them, which are the ones it would cut for each.
-    /// Upstream had it cut every dot anew, sines and cosines included, and a
-    /// long take's pitch and formants are hundreds of thousands of them, cut
-    /// again at every size its chart is dragged to.
-    fn stroke_dots(&mut self, centers: &[Point], width: f32, color: core::Color) {
-        let mut dot = tessellation::VertexBuffers::<_, u32>::new();
-        let mut origin = lyon::path::Path::builder();
-        let _ = origin.begin(lyon::math::Point::zero());
-        let _ = origin.line_to(lyon::math::Point::zero());
-        origin.end(false);
+    /// vocara: draws `dots`: the triangles lyon cuts for one, moved to each of
+    /// them, which are the ones it would cut for each (a bar's lower end moved
+    /// down as far as it is long). Upstream had it cut every dot anew, sines
+    /// and cosines included, and a long take's pitch and formants are tens of
+    /// thousands of them, cut again at every size its chart is dragged to.
+    fn stroke_dots(&mut self, dots: &[Dot], width: f32, color: core::Color) {
+        let mut cut = |length: f32| {
+            let mut cut = tessellation::VertexBuffers::<_, u32>::new();
+            let mut path = lyon::path::Path::builder();
+            let _ = path.begin(lyon::math::Point::zero());
+            let _ = path.line_to(lyon::math::Point::new(0.0, length));
+            path.end(false);
 
-        self.stroke_tessellator
-            .tessellate_path(
-                &origin.build(),
-                &tessellation::StrokeOptions::default()
-                    .with_line_width(width)
-                    .with_line_cap(tessellation::LineCap::Round),
-                &mut tessellation::BuffersBuilder::new(
-                    &mut dot,
-                    TriangleVertex2DBuilder(color::pack(color)),
-                ),
-            )
-            .expect("Stroke a dot");
+            self.stroke_tessellator
+                .tessellate_path(
+                    &path.build(),
+                    &tessellation::StrokeOptions::default()
+                        .with_line_width(width)
+                        .with_line_cap(tessellation::LineCap::Round),
+                    &mut tessellation::BuffersBuilder::new(
+                        &mut cut,
+                        TriangleVertex2DBuilder(color::pack(color)),
+                    ),
+                )
+                .expect("Stroke a dot");
+
+            cut
+        };
+
+        // Long enough that no point of one end is as far down as the other.
+        let long = 2.0 * width;
+        let (dot, bar) = (cut(0.0), cut(long));
 
         let Buffer::Solid(buffer) = self.buffers.get_mut(&Style::Solid(color))
         else {
             unreachable!()
         };
 
-        buffer.vertices.reserve(centers.len() * dot.vertices.len());
-        buffer.indices.reserve(centers.len() * dot.indices.len());
+        buffer.vertices.reserve(dots.len() * bar.vertices.len());
+        buffer.indices.reserve(dots.len() * bar.indices.len());
 
-        for center in centers {
+        for Dot { top, length } in dots {
             let first = buffer.vertices.len() as u32;
+            let (cut, down) = if *length > 0.0 {
+                (&bar, length - long)
+            } else {
+                (&dot, 0.0)
+            };
 
-            buffer.vertices.extend(dot.vertices.iter().map(|vertex| {
+            buffer.vertices.extend(cut.vertices.iter().map(|vertex| {
+                let [x, y] = vertex.position;
+                let y = if y > long / 2.0 { y + down } else { y };
+
                 mesh::SolidVertex2D {
-                    position: [
-                        center.x + vertex.position[0],
-                        center.y + vertex.position[1],
-                    ],
+                    position: [top.x + x, top.y + y],
                     color: vertex.color,
                 }
             }));
             buffer
                 .indices
-                .extend(dot.indices.iter().map(|index| first + index));
+                .extend(cut.indices.iter().map(|index| first + index));
         }
     }
 }
@@ -242,7 +282,7 @@ impl geometry::frame::Backend for Frame {
         if self.transforms.current.is_identity() {
             self.fill_tessellator.tessellate_path(
                 path.raw(),
-                &options,
+                &options.with_sweep_orientation(sweep(path.raw())), // vocara
                 buffer.as_mut(),
             )
         } else {
@@ -250,7 +290,7 @@ impl geometry::frame::Backend for Frame {
 
             self.fill_tessellator.tessellate_path(
                 path.raw(),
-                &options,
+                &options.with_sweep_orientation(sweep(path.raw())), // vocara
                 buffer.as_mut(),
             )
         }
@@ -300,9 +340,9 @@ impl geometry::frame::Backend for Frame {
             && stroke.line_dash.segments.is_empty()
             && self.transforms.current.is_identity()
             && let Style::Solid(color) = stroke.style
-            && let Some(centers) = dots(path)
+            && let Some(dots) = dots(path)
         {
-            self.stroke_dots(&centers, stroke.width, color);
+            self.stroke_dots(&dots, stroke.width, color);
             return;
         }
 

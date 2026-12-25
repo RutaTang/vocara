@@ -19,6 +19,7 @@ use vocara_model::util::dart_num::pow_f64;
 
 use super::*;
 use crate::ui::core::theme::app_theme;
+use crate::ui::core::widgets::painter::testing::assert_alike;
 use crate::ui::song_practice_detail::widgets::track_row::TRACK_HEADER_W;
 
 const SR: i64 = 48000;
@@ -544,11 +545,15 @@ fn the_windowed_pitch_lane_keeps_exactly_the_whole_take_ops_that_reach_the_box()
         let got = p.plan(LANE);
         let want = whole_take_plan(&p, LANE);
         // Every op drawn is one the whole-take walk drew, in the same order.
+        // (The whole minute has eleven frames to a step across, and draws the
+        // line between the lowest and the highest of them.)
+        let whole = dur == WINDOWS[0].0;
+        assert!(!whole || got.contour.len() * 2 < want.contour.len());
         for (got, want) in [(&got.notes, &want.notes), (&got.contour, &want.contour)] {
             let mut rest = want.iter();
             for op in got {
                 assert!(
-                    rest.any(|w| w == op),
+                    (whole && matches!(op, PitchOp::Contour { .. })) || rest.any(|w| w == op),
                     "{op:?} not in the whole-take walk ({dur}, {view}, {start})"
                 );
             }
@@ -557,20 +562,60 @@ fn the_windowed_pitch_lane_keeps_exactly_the_whole_take_ops_that_reach_the_box()
     }
 }
 
+// An hour of quick notes on one screen drew each of its bars, by the ten
+// thousand, one over the other.
+#[test]
+fn bars_with_no_gap_to_be_seen_between_them_are_one() {
+    // A note every 100 ms, on one semitone and the next.
+    let notes: Vec<PitchNote> = (0..600)
+        .map(|i| PitchNote {
+            start_frame: i * 9,
+            end_frame: i * 9 + 7,
+            semitone: 60 + (i % 2) as i64,
+            median_cents: 0.0,
+        })
+        .collect();
+    let painter = PitchLanePainter {
+        notes: notes.clone().into(),
+        worst: Arc::default(),
+        lo_semi: 55,
+        hi_semi: 65,
+        ..window_painter(60_000, 0, 0)
+    };
+    let bars = |painter: &PitchLanePainter| -> Vec<(f64, f64, f64)> {
+        let ops = painter.note_ops(LANE).into_iter();
+        ops.map(|op| match op {
+            PitchOp::Block {
+                left, right, top, ..
+            } => (left, right, top),
+            op => panic!("a bar, not {op:?}"),
+        })
+        .collect()
+    };
+    let axes = painter.axes(LANE).expect("a timeline");
+    let whole = bars(&painter);
+    assert_eq!(whole.len(), 2, "{whole:?}");
+    for (bar, (first, last)) in whole.iter().zip([(0, 598), (1, 599)]) {
+        assert_eq!(bar.0, axes.x_of_frame(notes[first].start_frame));
+        assert!((bar.1 - axes.x_of_frame(notes[last].end_frame)).abs() <= 2.0);
+    }
+    // Two seconds of them have gaps between.
+    let zoomed = bars(&PitchLanePainter {
+        timeline_duration_ms: 2_000,
+        ..painter
+    });
+    assert!((20..=23).contains(&zoomed.len()), "{}", zoomed.len());
+}
+
 #[test]
 fn the_windowed_pitch_lane_draws_exactly_the_whole_take_pixels() {
     for (dur, view, start) in WINDOWS {
         let p = window_painter(dur, view, start);
         let want = raster(plan_view(whole_take_plan(&p, LANE)), LANE);
         let got = raster(p.view(), LANE);
-        let differing = got
-            .rgba
-            .iter()
-            .zip(&want.rgba)
-            .filter(|(a, b)| a != b)
-            .count();
-        assert_eq!(got.rgba.len(), want.rgba.len());
-        assert_eq!(differing, 0, "({dur}, {view}, {start})");
+        // The whole minute has eleven frames to a step across.
+        let thinned = dur == WINDOWS[0].0;
+        assert_alike(&got.rgba, &want.rgba, thinned, (dur, view, start));
     }
 }
 

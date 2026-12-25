@@ -53,7 +53,7 @@ use vocara_services::spectrogram_service::NoAnalysis;
 
 use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::theme::{alpha, fill, font, type_scale, Studio};
-use crate::ui::core::widgets::painter::{KeyedCache, Same};
+use crate::ui::core::widgets::painter::{curve_step, thinned_line, KeyedCache, Same, CURVE_STEP};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
 
@@ -526,7 +526,8 @@ pub enum PitchOp {
         y: f64,
         color: Color,
     },
-    /// Note `index`'s target bar: a radius-1 rectangle in `fill`.
+    /// Note `index`'s target bar, with those after it on its semitone that no
+    /// gap is to be seen before: a radius-1 rectangle in `fill`.
     Block {
         index: usize,
         left: f64,
@@ -609,7 +610,17 @@ impl Axes<'_> {
     /// A frame sits at its window's centre — where the waveform shows the
     /// audio it measured — not at the window's start, half a window early.
     fn x_of_frame(&self, fr: usize) -> f64 {
-        self.x_of(self.p.start_ms as f64 + self.p.metrics.time_of_frame(fr as i64) * 1000.0)
+        self.x_of(self.ms_of_frame(fr))
+    }
+
+    fn ms_of_frame(&self, fr: usize) -> f64 {
+        self.p.start_ms as f64 + self.p.metrics.time_of_frame(fr as i64) * 1000.0
+    }
+
+    /// Which step a frame lies in ([`curve_step`]): of the timeline, not of
+    /// the box, so the line keeps its shape as it is scrolled.
+    fn step_of_frame(&self, fr: usize) -> i64 {
+        curve_step(self.ms_of_frame(fr) / self.p.timeline_duration_ms as f64 * self.width)
     }
 }
 
@@ -680,6 +691,8 @@ impl PitchLanePainter {
             !self.worst.contains(&i) || x0 + 2.0 + LABEL_REACH_PX < 0.0
         };
         let mut ops = Vec::new();
+        // Where in `ops` each semitone's last block is.
+        let mut last: HashMap<i64, usize> = HashMap::new();
         for (i, n) in self.notes.iter().enumerate() {
             let x0 = a.x_of_frame(n.start_frame);
             let x1 = a.x_of_frame(n.end_frame).max(x0 + 2.0);
@@ -687,14 +700,24 @@ impl PitchLanePainter {
                 continue;
             }
             let yc = a.y_of(n.semitone as f64);
-            ops.push(PitchOp::Block {
-                index: i,
-                left: x0,
-                top: yc - block_h / 2.0,
-                right: x1,
-                bottom: yc + block_h / 2.0,
-                fill: TARGET_NOTE,
-            });
+            match last.get(&n.semitone).map(|&at| &mut ops[at]) {
+                // An hour on one screen has notes by the thousand, one over
+                // the other.
+                Some(PitchOp::Block { right, .. }) if x0 <= *right + CURVE_STEP => {
+                    *right = right.max(x1);
+                }
+                _ => {
+                    last.insert(n.semitone, ops.len());
+                    ops.push(PitchOp::Block {
+                        index: i,
+                        left: x0,
+                        top: yc - block_h / 2.0,
+                        right: x1,
+                        bottom: yc + block_h / 2.0,
+                        fill: TARGET_NOTE,
+                    });
+                }
+            }
             if self.worst.contains(&i) {
                 let mut ly = yc - block_h / 2.0 - 11.0;
                 if ly < 1.0 {
@@ -713,7 +736,8 @@ impl PitchLanePainter {
 
     /// The fine F0 contour, drawn only inside notes (so octave glitches and
     /// unvoiced gaps between notes don't clutter the view), over the frames
-    /// that can reach the box.
+    /// that can reach the box, with as many segments as its pixels can show
+    /// ([`thinned_line`]).
     pub fn contour_ops(&self, size: Size) -> Vec<PitchOp> {
         let Some(a) = self.axes(size) else {
             return Vec::new();
@@ -732,25 +756,28 @@ impl PitchLanePainter {
             if (n.end_frame as i64) < window.first || n.start_frame as i64 > window.last {
                 continue;
             }
-            let mut prev: Option<(f64, f64)> = None;
             let from = n.start_frame.max(window.first as usize);
             let to = n.end_frame.min(window.last as usize);
             let in_tune = n.in_tune();
+            let mut sung = Vec::new();
+            let mut draw = |sung: &mut Vec<_>| {
+                let line = thinned_line(sung.drain(..));
+                ops.extend(line.windows(2).map(|pair| PitchOp::Contour {
+                    from: pair[0],
+                    to: pair[1],
+                    in_tune,
+                }));
+            };
             for fr in from..=to {
-                let Some(hz) = voiced_hz(f0_at(m, fr)) else {
-                    prev = None;
-                    continue;
-                };
-                let p = (a.x_of_frame(fr), a.y_of(hz_to_midi(hz)));
-                if let Some(q) = prev {
-                    ops.push(PitchOp::Contour {
-                        from: q,
-                        to: p,
-                        in_tune,
-                    });
+                match voiced_hz(f0_at(m, fr)) {
+                    Some(hz) => sung.push((
+                        a.step_of_frame(fr),
+                        (a.x_of_frame(fr), a.y_of(hz_to_midi(hz))),
+                    )),
+                    None => draw(&mut sung),
                 }
-                prev = Some(p);
             }
+            draw(&mut sung);
         }
         ops
     }
