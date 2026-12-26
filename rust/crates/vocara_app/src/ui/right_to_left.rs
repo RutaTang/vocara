@@ -485,7 +485,7 @@ fn the_caret_after_spaces_a_line_has_no_room_for_is_at_its_end() {
         let (_, with_spaces, _) = caret(900.0);
         let room = with_spaces - 5.0;
         let (shown, words, x) = caret(room);
-        assert_eq!(shown, line.len(), "{text:?} in {room}: the spaces' room");
+        assert_eq!(shown, line.len(), "{text:?} in {room}: room for spaces");
         let end = if from_the_right { room - words } else { words };
         assert!((x - end).abs() < 0.1, "{text:?} in {room}: {x} for {end}");
     }
