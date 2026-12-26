@@ -22,6 +22,9 @@ use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::lru_bytes_cache::{LruBytesBudget, LruBytesCache};
 
+use vocara_services::spectrogram_service::TakeAnalysisBundle;
+
+use super::left_behind::Running;
 use super::{agg_bytes, lock, metrics_bytes, spec_bytes, AnalysisCache, Derived, TakeAnalysis};
 
 /// What tells that a file is another than before: its length and when it was
@@ -55,6 +58,8 @@ pub struct FinishedAnalyses {
     pub(super) derived: Arc<Mutex<Derived>>,
     /// The files the analyses are of, by path.
     files: Mutex<HashMap<String, Analyzed>>,
+    /// The clips' analyses that run, for a page or left behind by one.
+    pub(super) running: Running,
 }
 
 impl FinishedAnalyses {
@@ -96,6 +101,35 @@ impl FinishedAnalyses {
             eq_spectrograms,
             derived,
             files: Mutex::default(),
+            running: Running::default(),
+        }
+    }
+
+    /// Keeps a clip's analysis, or the half of it that `of` has. The pair's
+    /// LTAS and voice profile were derived on the analysis worker (see
+    /// [`TakeAnalysisBundle`]), so the getters find them memoized instead of
+    /// building them on the UI thread. Seeded only while every source is
+    /// still resident — an insert here can evict — so a derived memo never
+    /// outlives what it was derived from.
+    pub(super) fn keep(&self, path: &str, of: TakeAnalysisBundle) {
+        if let Some(spectrogram) = of.spectrogram {
+            self.spectrograms.insert(path, spectrogram);
+        }
+        if let Some(metrics) = of.metrics {
+            self.metrics.insert(path, metrics);
+            // An LTAS read while these were computing was built ungated (see
+            // `AnalysisCache::selected_ltas`); drop it so the next read
+            // applies the voiced gate.
+            lock(&self.derived).ltas.remove(path);
+        }
+        let spec_held = self.spectrograms.contains_key(path);
+        let metrics_held = self.metrics.contains_key(path);
+        let mut d = lock(&self.derived);
+        if let Some(ltas) = of.ltas.filter(|_| spec_held && metrics_held) {
+            d.ltas.insert(path.to_string(), ltas);
+        }
+        if let Some(profile) = of.profile.filter(|_| metrics_held) {
+            d.profile.insert(path.to_string(), profile);
         }
     }
 
@@ -151,9 +185,11 @@ impl FinishedAnalyses {
         keys.filter(move |key| AnalysisCache::aggregate_folds(key, path))
     }
 
-    /// Drops everything of the file at `path`, and the lanes that play it.
-    /// `remove` fires the eviction hook, which drops the derived memos.
+    /// Drops everything of the file at `path`, and the lanes that play it,
+    /// and ends what still reads it. `remove` fires the eviction hook, which
+    /// drops the derived memos.
     pub fn forget(&self, path: &str) {
+        self.stop_of_file(path);
         self.spectrograms.remove(path);
         self.metrics.remove(path);
         self.eq_spectrograms.remove(path);
@@ -171,6 +207,7 @@ impl FinishedAnalyses {
     /// that another song's page analyzed too stays, but for its lanes, which
     /// do not say whose they are and are merged again in a moment.
     pub fn forget_practice(&self, practice: &str) {
+        self.stop_of_practice(practice);
         let mut its = Vec::new();
         for (path, of) in lock(&self.files).iter_mut() {
             let before = of.practices.len();

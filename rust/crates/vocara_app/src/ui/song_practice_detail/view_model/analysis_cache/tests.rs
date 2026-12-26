@@ -39,6 +39,8 @@ use vocara_tract::anatomy::BodyMix;
 
 use super::*;
 
+mod left_behind;
+
 // --- Fakes ----------------------------------------------------------------------
 
 /// Serves canned per-path analysis, so the cache's compute paths run for real

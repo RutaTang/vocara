@@ -34,7 +34,8 @@ use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, Take
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_tract::anatomy::BodyMix;
 
-use super::finished::{file_at, FileStamp};
+use super::finished::{file_at, FileStamp, FinishedAnalyses};
+use super::left_behind::Asked;
 use crate::util::panic_message;
 
 /// What an [`AnalysisJob`] computes.
@@ -152,17 +153,27 @@ impl WantedProbe {
 
     /// The predicate itself.
     pub fn is_wanted(&self) -> bool {
-        let shown = |on: &Mutex<OnScreen>| {
-            let on = on.lock().unwrap_or_else(PoisonError::into_inner);
+        !self.disposed.load(Ordering::SeqCst) && self.is_shown()
+    }
+
+    /// Whether the job is wanted no more only as its page was left.
+    pub(super) fn is_left(&self) -> bool {
+        self.disposed.load(Ordering::SeqCst) && self.is_shown()
+    }
+
+    /// Whether the job is for what the screen shows, or showed as it was
+    /// left, as that still is.
+    fn is_shown(&self) -> bool {
+        let shown = {
+            let on = self.on_screen.lock();
+            let on = on.unwrap_or_else(PoisonError::into_inner);
             on.shows(&self.shown_in)
         };
-        if self.disposed.load(Ordering::SeqCst) || !shown(&self.on_screen) {
-            return false;
-        }
-        match &self.test {
-            WantedTest::Generation { cell, at } => cell.load(Ordering::SeqCst) == *at,
-            WantedTest::NotDisowned(disowned) => !disowned.load(Ordering::SeqCst),
-        }
+        shown
+            && match &self.test {
+                WantedTest::Generation { cell, at } => cell.load(Ordering::SeqCst) == *at,
+                WantedTest::NotDisowned(disowned) => !disowned.load(Ordering::SeqCst),
+            }
     }
 }
 
@@ -187,11 +198,11 @@ pub struct MergedLane {
 
 pub(super) enum Work {
     Compute {
-        kind: JobKind,
         service: Arc<dyn SpectrogramAnalyses>,
-        path: String,
         params: AnalysisParams,
-        wanted: WantedProbe,
+        asked: Asked,
+        /// Where it goes on if its page is left.
+        finished: Arc<FinishedAnalyses>,
     },
     Merge {
         gate: &'static AnalysisGate,
@@ -218,7 +229,7 @@ pub struct AnalysisJob {
 impl AnalysisJob {
     pub fn kind(&self) -> JobKind {
         match &self.work {
-            Work::Compute { kind, .. } => *kind,
+            Work::Compute { asked, .. } => asked.kind,
             Work::Merge { .. } => JobKind::MergeLane,
             Work::VocalTract { .. } => JobKind::VocalTract,
         }
@@ -227,7 +238,7 @@ impl AnalysisJob {
     /// The clip file a compute reads (`None` for a lane merge).
     pub fn path(&self) -> Option<&str> {
         match &self.work {
-            Work::Compute { path, .. } => Some(path),
+            Work::Compute { asked, .. } => Some(&asked.path),
             Work::Merge { .. } | Work::VocalTract { .. } => None,
         }
     }
@@ -242,9 +253,8 @@ impl AnalysisJob {
     /// its worker.
     pub fn wanted_probe(&self) -> WantedProbe {
         match &self.work {
-            Work::Compute { wanted, .. }
-            | Work::Merge { wanted, .. }
-            | Work::VocalTract { wanted, .. } => wanted.clone(),
+            Work::Compute { asked, .. } => asked.wanted.clone(),
+            Work::Merge { wanted, .. } | Work::VocalTract { wanted, .. } => wanted.clone(),
         }
     }
 
@@ -252,10 +262,13 @@ impl AnalysisJob {
     /// analysis gate inside the service, the lane merge at the cache's gate
     /// here. Never panics: a failure (an I/O error, a panic in the compute)
     /// comes back as the [`JobDone`]'s error, Dart's thrown compute.
+    ///
+    /// A clip's analysis goes on when its page is left (see
+    /// [`super::left_behind`]), but for the EQ's display: that is of the
+    /// moment the take was at.
     pub fn run(self) -> JobDone {
         let id = self.id;
         let mut why_none = None;
-        let mut file = None;
         let panicked = Cell::new(false);
         // What the work was told, not what it would be told now: the user may
         // be back at the take it was stopped for.
@@ -267,34 +280,19 @@ impl AnalysisJob {
         };
         let outcome = match self.work {
             Work::Compute {
-                kind,
                 service,
-                path,
                 params,
-                wanted,
+                asked,
+                finished,
             } => {
-                let predicate = || ask(&wanted);
-                let wanted: Option<&dyn Fn() -> bool> = Some(&predicate);
-                let outcome = match kind {
-                    JobKind::Metrics => Outcome::Metrics(caught(&panicked, || {
-                        service.compute_metrics_from_file(&path, params, wanted)
-                    })),
-                    JobKind::Both => Outcome::Both(caught(&panicked, || {
-                        service.compute_both_from_file(&path, params, wanted)
-                    })),
-                    _ => Outcome::Spectrogram(caught(&panicked, || {
-                        service.compute_from_file(&path, params, wanted)
-                    })),
+                let (kind, path) = (asked.kind, asked.path.clone());
+                let read = |wanted: &dyn Fn() -> bool| {
+                    compute(id, kind, service.as_ref(), &path, params, wanted)
                 };
-                if outcome.is_none() && !stopped.get() {
-                    // A panic is no word on the file.
-                    why_none = Some(match panicked.get() {
-                        true => NoAnalysis::Failed,
-                        false => service.why_none(&path),
-                    });
-                }
-                file = file_at(&path);
-                outcome
+                return match kind {
+                    JobKind::EqSpectrogram => read(&|| asked.wanted.is_wanted()),
+                    _ => finished.compute(id, asked, read),
+                };
             }
             Work::VocalTract {
                 gate,
@@ -345,8 +343,54 @@ impl AnalysisJob {
             outcome,
             why_none,
             stopped: stopped.get(),
-            file,
+            file: None,
         }
+    }
+}
+
+/// Job `id`: analyzes the file at `path`, for as long as it is `wanted`.
+fn compute(
+    id: u64,
+    kind: JobKind,
+    service: &dyn SpectrogramAnalyses,
+    path: &str,
+    params: AnalysisParams,
+    wanted: &dyn Fn() -> bool,
+) -> JobDone {
+    let mut why_none = None;
+    let panicked = Cell::new(false);
+    // See `AnalysisJob::run`.
+    let stopped = Cell::new(false);
+    let predicate = || {
+        let wanted = wanted();
+        stopped.set(stopped.get() || !wanted);
+        wanted
+    };
+    let wanted: Option<&dyn Fn() -> bool> = Some(&predicate);
+    let outcome = match kind {
+        JobKind::Metrics => Outcome::Metrics(caught(&panicked, || {
+            service.compute_metrics_from_file(path, params, wanted)
+        })),
+        JobKind::Both => Outcome::Both(caught(&panicked, || {
+            service.compute_both_from_file(path, params, wanted)
+        })),
+        _ => Outcome::Spectrogram(caught(&panicked, || {
+            service.compute_from_file(path, params, wanted)
+        })),
+    };
+    if outcome.is_none() && !stopped.get() {
+        // A panic is no word on the file.
+        why_none = Some(match panicked.get() {
+            true => NoAnalysis::Failed,
+            false => service.why_none(path),
+        });
+    }
+    JobDone {
+        id,
+        outcome,
+        why_none,
+        stopped: stopped.get(),
+        file: file_at(path),
     }
 }
 

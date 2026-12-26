@@ -61,7 +61,7 @@ use vocara_services::audio_dsp::AnalysisParams;
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::mic_permission;
 use vocara_services::monitor_service::{downmix_interleaved_stereo, LiveMonitor, MonitorService};
-use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses};
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_services::vocal_tract::{suggested_body, VocalTractState, VocalTractTrack};
 use vocara_store::db::AssetStore;
 use vocara_tract::anatomy::BodyMix;
@@ -72,11 +72,13 @@ use super::song_practice_detail_view_model::clip_heard_at;
 
 mod finished;
 mod job;
+mod left_behind;
 
 pub use finished::FinishedAnalyses;
 pub(super) use finished::{file_at, FileStamp};
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
+use left_behind::Asked;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -555,8 +557,9 @@ pub struct AnalysisCache {
     /// writes — heavy computes queue through the app-wide analysis gate's two
     /// slots, so a multi-clip aggregate that kept feeding clips into it after
     /// its screen closed made the NEXT screen's analysis wait behind results
-    /// no one would read. An already-admitted compute cannot be recalled; the
-    /// guarantee is that no FURTHER one is admitted.
+    /// no one would read. The computes in flight go on without the cache,
+    /// behind that screen's (see [`left_behind`]); the guarantee is that no
+    /// FURTHER one is admitted.
     disposed: bool,
     /// [`AnalysisCache::disposed`] for the jobs' `wanted` probes.
     disposed_flag: Arc<AtomicBool>,
@@ -2881,7 +2884,8 @@ impl AnalysisCache {
     /// Tears the cache down: no further compute is admitted, the capture
     /// pump and the heal retry stop, and the live capture closes. What was
     /// finished stays, for the page's picture as it leaves and for the next
-    /// page of the practice.
+    /// page of the practice, and what computes of the clips shown is
+    /// finished for that one.
     pub fn dispose(&mut self) {
         self.disposed = true;
         self.disposed_flag.store(true, Ordering::SeqCst);
@@ -3001,11 +3005,11 @@ impl AnalysisCache {
                 self.finished.spectrograms.insert(path.clone(), spec);
             }
             Ok(Some(Landed::Metrics(m))) => {
-                self.finished.metrics.insert(path.clone(), m);
-                // An LTAS read while these were computing was built ungated
-                // (see `selected_ltas`); drop it so the next read applies the
-                // voiced gate.
-                lock(&self.finished.derived).ltas.remove(&path);
+                let half = TakeAnalysisBundle {
+                    metrics: Some(m),
+                    ..TakeAnalysisBundle::default()
+                };
+                self.finished.keep(&path, half);
             }
             Ok(None) if stopped => {}
             Ok(None) => match half {
@@ -3061,7 +3065,7 @@ impl AnalysisCache {
     fn both_landed(
         &mut self,
         c: Compute,
-        result: Result<Option<vocara_services::spectrogram_service::TakeAnalysisBundle>, String>,
+        result: Result<Option<TakeAnalysisBundle>, String>,
         stopped: bool,
     ) {
         let path = c.path;
@@ -3079,41 +3083,13 @@ impl AnalysisCache {
             Ok(None) if stopped => {}
             Ok(both) => {
                 let both = both.unwrap_or_default();
-                match both.spectrogram {
-                    Some(spec) => self.finished.spectrograms.insert(path.clone(), spec),
-                    None => {
-                        self.spectrogram_unavailable.insert(path.clone());
-                    }
+                if both.spectrogram.is_none() {
+                    self.spectrogram_unavailable.insert(path.clone());
                 }
-                match both.metrics {
-                    Some(m) => {
-                        self.finished.metrics.insert(path.clone(), m);
-                        // See half_landed's identical drop.
-                        lock(&self.finished.derived).ltas.remove(&path);
-                    }
-                    None => {
-                        self.metrics_unavailable.insert(path.clone());
-                    }
+                if both.metrics.is_none() {
+                    self.metrics_unavailable.insert(path.clone());
                 }
-                // The pair's LTAS and voice profile were derived on the
-                // analysis worker (see TakeAnalysisBundle), so the getters
-                // find them memoized instead of building them on the UI
-                // thread. Seeded only while every source is still resident —
-                // an insert above can evict — so a derived memo never
-                // outlives what it was derived from.
-                let spec_held = self.finished.spectrograms.contains_key(&path);
-                let metrics_held = self.finished.metrics.contains_key(&path);
-                let mut d = lock(&self.finished.derived);
-                if let Some(ltas) = both.ltas {
-                    if spec_held && metrics_held {
-                        d.ltas.insert(path.clone(), ltas);
-                    }
-                }
-                if let Some(profile) = both.profile {
-                    if metrics_held {
-                        d.profile.insert(path.clone(), profile);
-                    }
-                }
+                self.finished.keep(&path, both);
             }
             Err(_) => {
                 // Compute failed; latch both so neither is retried (matching
@@ -3335,11 +3311,15 @@ impl AnalysisCache {
         self.effects.push(AnalysisEffect::Run(AnalysisJob {
             id,
             work: Work::Compute {
-                kind,
                 service: Arc::clone(&self.spectrograms),
-                path: path.to_string(),
                 params,
-                wanted,
+                asked: Asked {
+                    path: path.to_string(),
+                    kind,
+                    practice: self.practice_id.clone(),
+                    wanted,
+                },
+                finished: Arc::clone(&self.finished),
             },
         }));
     }

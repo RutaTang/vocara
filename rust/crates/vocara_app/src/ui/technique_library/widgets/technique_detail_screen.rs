@@ -1593,6 +1593,11 @@ impl Screen for TechniqueDetailScreen {
         step.into_update()
     }
 
+    /// An example, or a take being recorded.
+    fn sounds(&self) -> bool {
+        self.vm.mic_live() || self.players.any_playing()
+    }
+
     /// The page left the stack: the view model's edit session closes (as
     /// [`Self::dispose_form`] closes it, but the form stays, as the page's
     /// picture does), then the view model; the clean-up they hand over runs
