@@ -9,7 +9,7 @@ use iced::keyboard::{self, key::Named};
 use super::super::shortcuts::{shortcut, Shortcut};
 use super::*;
 use crate::ui::core::widgets::animated::testing::redraw;
-use crate::ui::core::widgets::focus_ring::testing as keys;
+use crate::ui::core::widgets::focus_ring::{self, testing as keys};
 use crate::ui::core::widgets::focus_traversal::{page_scope, testing::ring};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::song_practice_detail::view_model::playback_controller::{
@@ -829,4 +829,54 @@ fn escape_leaves_sync() {
     tap(&mut h, &mut ui, Named::Escape);
     assert_eq!(h.vm().selected_clip_id(), None);
     assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync, "kept");
+}
+
+// Sync's hint says to press Space to play, then Space on each line; opened with
+// a key, Sync's button had the ring still, and that Space left Sync.
+#[test]
+fn sync_opened_with_a_key_has_space_to_play_and_to_mark_the_lines() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![
+        LyricLine::new("First line", None),
+        LyricLine::new("Second line", None),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let mut ui = LiveUi::new(h.size);
+    for _ in 0..200 {
+        if rings(&h, &mut ui, lyrics_panel::SYNC_TIP) {
+            break;
+        }
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+    }
+    assert!(rings(&h, &mut ui, lyrics_panel::SYNC_TIP));
+    let _ = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
+
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync, "{sent:?}");
+    assert!(plays(&sent), "{sent:?}");
+    let stamps = |sent: &[Message]| {
+        let stamp =
+            |m: &&Message| matches!(m, Message::Lyrics(lyrics_panel::Message::StampNextLyric));
+        sent.iter().filter(stamp).count()
+    };
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(stamps(&sent), 1, "{sent:?}");
+    // On Tap it marks the last line, and is the song's from then on, though
+    // Tap has greyed under it.
+    for _ in 0..200 {
+        if rings(&h, &mut ui, "Tap") {
+            break;
+        }
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+    }
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!((stamps(&sent), plays(&sent)), (1, false), "{sent:?}");
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!((stamps(&sent), plays(&sent)), (0, true), "{sent:?}");
 }

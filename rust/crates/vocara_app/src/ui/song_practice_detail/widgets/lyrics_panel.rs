@@ -100,7 +100,7 @@ use crate::ui::core::widgets::controls::{
     icon_button, labelled, primary_button, secondary_button, tab, tab_strip, TabSize,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{control, stop};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
@@ -1472,15 +1472,20 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                     .tooltip(EDIT_TIP)
                     .view_toggle(mode == LyricsMode::Edit),
                 // Nothing saved yet has no lines to sync.
-                icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
-                    .panel()
-                    .tooltip(if data.has_lyrics {
-                        SYNC_TIP
-                    } else {
-                        SYNC_SAVE_FIRST_TIP
-                    })
-                    .view_toggle(mode == LyricsMode::Sync)
-                    .enabled(data.has_lyrics),
+                // Opened with a key, it leaves Space to the list, whose hint
+                // asks for it.
+                control(
+                    icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
+                        .panel()
+                        .tooltip(if data.has_lyrics {
+                            SYNC_TIP
+                        } else {
+                            SYNC_SAVE_FIRST_TIP
+                        })
+                        .view_toggle(mode == LyricsMode::Sync)
+                        .enabled(data.has_lyrics)
+                )
+                .leaves_as_pressed(mode != LyricsMode::Sync),
                 panel_button(
                     panel_glyphs::FOCUS,
                     FOCUS_TIP,
@@ -1913,10 +1918,13 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                     Space::new().width(8),
                     // Dead with every line stamped, as Clear with none, and
                     // while the song stands at its start or end.
-                    primary_button(
+                    // Past the last line Space is the song's again, with the
+                    // ring on it too.
+                    control(primary_button(
                         "Tap",
                         (line_left && data.times_lyrics).then_some(Message::StampNextLyric),
-                    ),
+                    ))
+                    .leaves_as_greyed(),
                 ])
                 .padding([10, 12]),
             ]
