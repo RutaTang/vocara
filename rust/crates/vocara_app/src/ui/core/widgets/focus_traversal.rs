@@ -1006,6 +1006,17 @@ pub(crate) mod testing {
             self.all(&[])
         }
 
+        /// Whether `events`, handed in after a frame, ask for another at once,
+        /// before anything they publish has been taken in.
+        pub fn redraws<'a, M: 'a>(&mut self, events: &[Event]) -> bool
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            set_event_time(Some(self.at));
+            self.frames.pass((self.view)(), events, self.at);
+            self.frames.next(self.at) == Some(self.at + Duration::from_millis(16))
+        }
+
         /// What the ring goes round.
         pub fn ring<'a, M: 'a>(&mut self) -> Option<Rectangle>
         where

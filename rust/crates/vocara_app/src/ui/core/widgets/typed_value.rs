@@ -372,6 +372,9 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
                 Edit::Input(text) => {
                     tree.state.downcast_mut::<State>().text = Some(text);
                     shell.invalidate_layout();
+                    // The page has no message of it, for which it would be
+                    // drawn anew.
+                    shell.request_redraw();
                 }
                 Edit::Set => set = true,
             }

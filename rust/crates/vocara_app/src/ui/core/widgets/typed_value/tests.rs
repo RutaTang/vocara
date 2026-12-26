@@ -119,6 +119,23 @@ fn a_double_click_on_the_number_types_over_it_and_return_sets_it_once() {
     assert_eq!(app.does(key(Named::Enter)), [Msg::Level(0.0), Msg::Save]);
 }
 
+/// The first key takes the place of the marked value, which has no blinking
+/// caret to draw a frame for: the old value stayed there, whatever was typed,
+/// until an arrow key was pressed.
+#[test]
+fn each_key_typed_is_drawn_at_once() {
+    let mut app = app();
+    app.click(NUMBER);
+    app.click(NUMBER);
+    let mut keys = typed("-12");
+    keys.push(key(Named::Backspace));
+    for key in keys {
+        app.window.wait::<Msg>(Duration::from_secs(1));
+        assert!(!app.window.redraws(&[]), "nothing moves");
+        assert!(app.window.redraws(std::slice::from_ref(&key)), "{key:?}");
+    }
+}
+
 #[test]
 fn escape_and_what_is_no_number_leave_the_value() {
     let mut app = app();
