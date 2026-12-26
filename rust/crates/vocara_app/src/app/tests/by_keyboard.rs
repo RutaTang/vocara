@@ -1070,3 +1070,34 @@ fn the_technique_picker_gives_the_ring_back_from_its_list_too() {
         assert!(ring.contains(opener.center()), "{close:?}: {ring:?}");
     }
 }
+
+/// Review 26, 5: Delete asked about the selected clip, whatever had the ring: on
+/// one take's header, about another's.
+#[test]
+fn delete_is_about_what_has_the_ring() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    let menus = user.screen.all("Track menu");
+    user.tabs_into(menus[0]);
+    // The first take's clip, which Space selects.
+    user.tap(Named::Tab);
+    user.tap(Named::Space);
+    let asks = |user: &mut User| {
+        user.tap(Named::Backspace);
+        let asks = user.dialogs() == 1;
+        if asks {
+            assert!(!user.screen.all("Delete this clip?").is_empty());
+            user.tap(Named::Escape);
+            user.settles();
+        }
+        asks
+    };
+    assert!(asks(&mut user), "on the clip");
+    user.tap(Named::Tab);
+    assert!(user.on().contains("Take 2"), "its header: {}", user.on());
+    assert!(!asks(&mut user), "on a take's header");
+    user.tap(Named::ArrowRight);
+    assert!(!asks(&mut user), "and on what is in it: {}", user.on());
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), None);
+    assert!(asks(&mut user), "the selected clip's");
+}

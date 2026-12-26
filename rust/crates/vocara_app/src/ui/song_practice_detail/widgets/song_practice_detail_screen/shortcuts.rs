@@ -1,7 +1,8 @@
 //! The page's keyboard shortcuts: Space plays or pauses (what the transport's
 //! play button does, refusals and toasts included, and nothing while that
 //! button is dead), Delete or Backspace deletes the selected clip (asked
-//! first, as the clip menu's Delete is), Escape lets go of the selected clip
+//! first, as the clip menu's Delete is) unless the keyboard's ring is on
+//! something, whose key it is then, Escape lets go of the selected clip
 //! or leaves the lyrics' Sync or editor (both at once in Sync).
 //!
 //! The page hands a key to its shortcuts only once everything on it has had

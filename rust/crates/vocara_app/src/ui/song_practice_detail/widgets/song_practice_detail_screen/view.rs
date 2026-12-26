@@ -44,7 +44,7 @@ use crate::ui::core::widgets::controls::{
     ghost_button, msr_button, popup_button, secondary_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::focus_ring::{stop, Step, Steps};
+use crate::ui::core::widgets::focus_ring::{self, stop, Step, Steps};
 use crate::ui::core::widgets::focus_traversal::panel;
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
@@ -386,6 +386,10 @@ impl SongPracticeDetailScreen {
                 .then(|| vm.lyrics_mode());
         let layers = page_shortcuts(layers, move |key| match key {
             Shortcut::PlayPause => play.clone(),
+            // What has the keyboard's ring takes it for itself (a clip, a
+            // note): on a take's header it asked about the selected clip,
+            // which may be another take's.
+            Shortcut::DeleteClip if focus_ring::shows() => None,
             Shortcut::DeleteClip => clip_selected.then_some(Message::DeleteSelectedClip),
             Shortcut::Deselect => match lyrics_mode {
                 Some(LyricsMode::Sync) => Some(Message::LeaveSync),
