@@ -78,6 +78,12 @@ const HUM_STANDS_OUT: f64 = 15.0;
 const HUM_WINDOWS: usize = 3;
 const HUM_LINES: usize = 3;
 
+/// In more than one of how many frames of a window a harmonic is on a line that
+/// is the voice's then. Sung on the line it is there in all of them, but a
+/// trill's leaps over the lines between its two notes, and a wide vibrato's
+/// sweeps over them.
+const SUNG_ONE_IN: usize = 8;
+
 /// How much louder than the hum a frame is that has singing in it, in dB: the
 /// hum has a pitch, and alone in a pause it passes for a voice.
 const OVER_HUM_DB: f64 = 3.0;
@@ -540,7 +546,7 @@ impl HumMeter {
                     let on = |f: &&f64| {
                         f.is_nan() || ((hz / *f).round().max(1.0) * *f - hz).abs() < near
                     };
-                    pitches.iter().filter(on).count() * 4 > *frames
+                    pitches.iter().filter(on).count() * SUNG_ONE_IN > *frames
                 };
                 let heard: Vec<f64> = self
                     .lines

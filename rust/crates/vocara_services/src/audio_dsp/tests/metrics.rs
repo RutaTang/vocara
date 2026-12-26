@@ -823,6 +823,51 @@ fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
     }
 }
 
+/// A trill's harmonics leap over the mains' lines between its two notes, and a
+/// wide vibrato's sweep over them. They were taken for the mains, and the clean
+/// take read "Low SNR". A loud hum is one all the same, if the trill leaves
+/// enough of its lines alone.
+#[test]
+fn a_trill_or_a_wide_vibrato_is_no_hum() {
+    let hz_of = |midi: f64| 440.0 * pow2((midi - 69.0) / 12.0);
+    for (middle, clear) in [(56.0, true), (58.0, false), (61.0, false), (62.0, true)] {
+        // Loudest around 700 Hz, as an open vowel is.
+        let vowel = |k: i32| {
+            let off = (f64::from(k) * hz_of(middle) - 700.0) / 200.0;
+            1.0 / (1.0 + off * off) + 0.03
+        };
+        let vowel: Vec<f64> = (1..=16).map(vowel).collect();
+        // Eight notes a second, a whole tone apart.
+        let trill = |t: f64| hz_of(middle + (4.0 * (2.0 * PI * 4.0 * t).sin()).tanh());
+        let trill = even_voice(4.0, &vowel, trill);
+        let m = in_noise(&trill, |_| 1e-3);
+        assert!(!m.is_low_snr(), "a trill on {middle}: {} dB", m.snr_db);
+        for mains in [50.0, 60.0].into_iter().filter(|_| clear) {
+            let hum = even_voice(4.0, &[0.3, 1.0, 0.2, 0.5, 0.1, 0.3, 0.1, 0.2], |_| mains);
+            let humming: Vec<f64> = trill.iter().zip(&hum).map(|(v, h)| v + 0.5 * h).collect();
+            let m = in_noise(&humming, |_| 1e-3);
+            assert!(m.is_low_snr(), "{mains} Hz, {middle}: {} dB", m.snr_db);
+        }
+    }
+    for (middle, rate, wide, by) in [
+        (60.4, 3.6, 0.8, 1.0),
+        (60.4, 3.6, 0.8, 1.5),
+        (55.4, 5.0, 1.5, 1.5),
+    ] {
+        let vibrato = |t: f64| hz_of(middle + wide * (2.0 * PI * rate * t).sin());
+        let m = in_noise(&even_voice(3.0, &harmonics(16, by), vibrato), |_| 1e-4);
+        assert!(
+            !m.is_low_snr(),
+            "a vibrato of {rate} Hz, {wide}: {} dB",
+            m.snr_db
+        );
+    }
+    // Too low to have a pitch that is looked for, and gliding.
+    let low = |t: f64| 58.0 * pow2((PI * t).sin() / 12.0);
+    let m = in_noise(&even_voice(3.0, &harmonics(16, 1.0), low), |_| 1e-4);
+    assert!(!m.is_low_snr(), "a very low voice: {} dB", m.snr_db);
+}
+
 /// A note can end in a creak: pulses too slow and too uneven to have a pitch.
 /// It passed for a pause in a loud room, though the moment before the note was
 /// far quieter. Where a room is as loud as that, it is so at every moment.
