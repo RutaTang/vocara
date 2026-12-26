@@ -2119,6 +2119,59 @@ fn a_drag_marks_from_the_edge_it_was_pressed_at_to_the_one_it_ends_at() {
     }
 }
 
+// A row that wraps before a word too long for one ends with its space, which
+// is after the row's last word as the row reads: it stood on the other side of
+// a word that reads the other way, and so did the caret after it.
+#[test]
+fn the_space_a_row_ends_with_is_after_its_last_word_as_the_row_reads() {
+    let end = BOX - caret::MARGIN;
+    let y = LINE / 2.0;
+    for (row, long, start, way) in [
+        ("שיר baby ", "communications".repeat(4), end, -1.0),
+        ("Home שיר ", "אהבה".repeat(16), 0.0, 1.0),
+    ] {
+        let text = format!("{row}{long}");
+        let x = |letters: &str| start + way * width(letters);
+        let last_word = row.trim_end();
+        let clicked = |at: f32| {
+            let mut held = Held::new(&text, false);
+            held.send((at, y), &click());
+            held
+        };
+        let mut held = clicked(x(row) + way * 9.0);
+        assert_caret_at(caret_of(&held.window, &row), (0, x(row)), "past the row");
+        held.send((0.0, y), &[typed("1")]);
+        assert_eq!(held.text(), format!("{row}1{long}"));
+
+        let mut held = clicked(x(last_word) + way);
+        assert_caret_at(
+            caret_of(&held.window, &row),
+            (0, x(last_word)),
+            "by the word",
+        );
+        held.send((0.0, y), &[typed("x")]);
+        assert_eq!(held.text(), format!("{last_word}x {long}"));
+
+        let mut held = clicked(start + way * 2.0);
+        held.press_key(Named::End);
+        assert_caret_at(caret_of(&held.window, &row), (0, x(row)), "End");
+        held.drag(&[(start - way * 2.0, y), (x(row) + way * 9.0, y)]);
+        assert_eq!(held.marked(), row);
+        // Under the letters.
+        let below = (LINE_TOP + LINE) as u32 - 1;
+        let empty = held.window.pixel(TEXT_X as u32 + 120, below);
+        let drawn = drawn_along(&held.window, below, |pixel| pixel != empty);
+        let (left, right) = (start.min(x(row)), start.max(x(row)));
+        let [(from, to)] = drawn[..] else {
+            panic!("{row}: {drawn:?}");
+        };
+        assert!(
+            (from - left).abs() <= 1.0 && (to - right).abs() <= 1.0,
+            "{row}: {drawn:?}"
+        );
+    }
+}
+
 // The history goes by what the owner will have made of a drag it has yet to
 // perform: from where that one was pressed, not from its place of the text,
 // which "baby" alone in a row of a Hebrew paragraph has at both its ends.

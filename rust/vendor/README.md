@@ -128,8 +128,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   laid out, at the right end of the room it was measured in, and was drawn
   there, past the edge of what it was in. A centered lyric line was not
   shown, a take's name stood on the next one's strip, and on a canvas, whose
-  room has no end, a debug build panicked. The app's tests of it are in
-  `ui/right_to_left.rs`.
+  room has no end, a debug build panicked. Nor is it laid out in more than
+  its room for a space that ends one of its lines and has none there
+  (`words_width`): that moved all of its lines past its right end. The app's
+  tests of it are in `ui/right_to_left.rs`.
   The caret and the selection of `src/text/editor.rs`, and of the app's
   one-line fields, stand where the letters of a line are drawn that is read
   from the right or has words that are (`cosmic_text::letters`, below).
@@ -272,6 +274,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   where its run reads the other way than its paragraph and has a word before
   it (a link in a Hebrew note, after its first word): upstream leaves out
   its first line's worth of letters (`src/shape.rs`, marked).
+  The spaces a line ends with stand after all of its words
+  (`ShapeLine::set_spaces_at_the_end`, `src/shape.rs`), as Unicode has them
+  (UAX #9, L1): upstream leaves them in the run of the last word, so in one
+  that reads the other way than the paragraph the space was at the line's
+  margin and its words beside that.
   A line with a character that ends a paragraph but no line here (U+2029,
   U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
   row of a number nested as deep as Unicode lets it is laid out: upstream
