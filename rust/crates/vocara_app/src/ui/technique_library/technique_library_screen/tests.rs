@@ -22,6 +22,7 @@ use vocara_model::util::id::new_id;
 use super::*;
 use crate::app::library::Library;
 use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::fatal_open_screen::LIBRARY_UNREADABLE;
 use crate::ui::technique_library::view_model::technique_library_view_model::tests::{
     remote, technique, FakeMedia, FakeRepo,
 };

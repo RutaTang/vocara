@@ -51,6 +51,10 @@ pub(in super::super) enum Pending {
         call: Call,
         lrc: bool,
     },
+    /// A look at the song's files.
+    Files,
+    /// The waveforms of files that changed.
+    FileWaveforms,
 }
 
 /// What a remote-applied reload's end resumes.
@@ -58,6 +62,8 @@ pub(in super::super) enum ReloadThen {
     Nothing,
     /// The catch-up that fell back to it (the gate was taken) is done.
     CatchUpDone,
+    /// Of the song's files, these are gone, or some that were are back.
+    Files(Vec<String>),
 }
 
 /// What a resync's end resumes (Dart's `await mixer.resyncPlayback()`).
@@ -399,6 +405,8 @@ impl SongPracticeDetailViewModel {
                 self.c.reply(super::Reply::TechniqueNames { call, names });
             }
             Pending::LyricsFile { call, lrc } => self.lyrics_file_read(call, lrc, output),
+            Pending::Files => self.looked(output),
+            Pending::FileWaveforms => self.file_waveforms_made(output),
         }
         self.finish()
     }
@@ -666,15 +674,28 @@ impl SongPracticeDetailViewModel {
             // Deleted remotely (or unreadable): keep showing the current
             // state. A later save aborts safely on the tombstoned parent;
             // navigation-on-remote-delete is deliberately out of scope here.
-            return self.reload_done(then);
+            return match then {
+                // Nor is it read again for those files.
+                ReloadThen::Files(gone) => self.files.give_up(gone),
+                then => self.reload_done(then),
+            };
         };
         self.adopt_loaded(loaded);
+        let then = match then {
+            ReloadThen::Files(gone) => {
+                self.files_read_again(gone);
+                ReloadThen::Nothing
+            }
+            then => then,
+        };
         self.resync(ResyncThen::Reload(then));
     }
 
     fn reload_done(&mut self, then: ReloadThen) {
         match then {
             ReloadThen::Nothing => {}
+            // It was not read again, for something else came first.
+            ReloadThen::Files(_) => self.files.look_again(),
             ReloadThen::CatchUpDone => {
                 self.c.catch_up = None;
                 self.c.catching_up = false;
@@ -697,7 +718,8 @@ impl SongPracticeDetailViewModel {
     /// kept painting the previous subject's spectrogram, or nothing at all
     /// when the selection moved because the selected take was deleted
     /// remotely).
-    pub(super) fn adopt_loaded(&mut self, loaded: Loaded<SongPractice>) {
+    pub(super) fn adopt_loaded(&mut self, mut loaded: Loaded<SongPractice>) {
+        loaded.aggregate = self.c.as_drawn(loaded.aggregate);
         let before = self.c.practice.clone();
         let moved = clip_paths_moved(before.as_deref(), &loaded.aggregate);
         let lost = before
@@ -739,6 +761,7 @@ impl SongPracticeDetailViewModel {
             }
         }
         self.c.persisted = self.c.practice.clone();
+        self.files_named();
         self.ensure_loop_range();
         if self.shows_selected_analysis() {
             self.ensure_selected_spectrogram();
@@ -750,6 +773,7 @@ impl SongPracticeDetailViewModel {
         if moved {
             self.analysis_call(|a, h| a.refresh_expanded_lanes(h));
         }
+        self.look_at_new_files();
     }
 
     /// What a save landing after the screen closed still owes the saves
@@ -796,8 +820,9 @@ impl SongPracticeDetailViewModel {
     /// from concurrent writers that the newer model has never seen, and
     /// merging against it would make the queued save tombstone a remote
     /// insert, revert a remote edit and resurrect a remote delete.
-    fn adopt_saved(&mut self, sent: &Arc<SongPractice>, saved: Loaded<SongPractice>) {
+    fn adopt_saved(&mut self, sent: &Arc<SongPractice>, mut saved: Loaded<SongPractice>) {
         if self.c.is_current(sent) {
+            saved.aggregate = self.c.as_drawn(saved.aggregate);
             let moved = clip_paths_moved(Some(sent), &saved.aggregate);
             // What the re-read reproduces keeps the objects it was sent as
             // (see SongPractice::sharing).
@@ -813,6 +838,7 @@ impl SongPracticeDetailViewModel {
                 self.fit_timeline_after_delete();
             }
             self.c.persisted = self.c.practice.clone();
+            self.files_named();
             // The re-read may move clips to other paths (see adopt_loaded),
             // re-keying their analysis: the dock and inspector look it up by
             // path, and sat blank on a take whose clip moved after its own
@@ -823,6 +849,7 @@ impl SongPracticeDetailViewModel {
                 }
                 self.analysis_call(|a, h| a.refresh_expanded_lanes(h));
             }
+            self.look_at_new_files();
         } else {
             self.adopt_sent_base(saved);
         }
@@ -832,7 +859,8 @@ impl SongPracticeDetailViewModel {
     /// the lyrics, the sync cursor re-seeds on the disk's: on the first line
     /// still untimed there from `unsaved_from` on (a lost tap, or the first
     /// line a lost clear or import had made untimed).
-    pub(super) fn revert_to(&mut self, reloaded: Loaded<SongPractice>) {
+    pub(super) fn revert_to(&mut self, mut reloaded: Loaded<SongPractice>) {
+        reloaded.aggregate = self.c.as_drawn(reloaded.aggregate);
         let before = self.c.lyrics().to_vec();
         self.c.reverts += 1;
         let timeline = self.c.practice.as_deref().map(|p| p.timeline_duration_ms);
@@ -852,6 +880,7 @@ impl SongPracticeDetailViewModel {
             None => self.c.open_timeline(),
         }
         self.c.persisted = self.c.practice.clone();
+        self.files_named();
         // Nothing unsaved after it, the lines unchanged or not: kept set, an
         // unchanged Save wrote again, and a failing write toasted a failure
         // over text already on disk.

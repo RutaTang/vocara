@@ -194,6 +194,51 @@ fn resolve_re_materializes_a_deduped_asset_whose_file_went_missing() {
     assert!(f.resolve(&id).is_some());
 }
 
+// The file's length and time tell which one may be another, and its hash
+// whether it is.
+#[test]
+fn a_pool_file_that_was_altered_is_told_from_one_that_was_not() {
+    let _g = shared();
+    let f = Fixture::new();
+    let pooled = |name: &str, bytes: &[u8]| {
+        let id = f.import(&f.make_src(name, bytes));
+        f.resolve(&id).expect("its file")
+    };
+    let untouched = pooled("untouched.wav", &[1; 8]);
+    let cut = pooled("cut.wav", &[2; 8]);
+    let same_length = pooled("same.wav", &[3; 8]);
+    let touched = pooled("touched.wav", &[4; 8]);
+    let gone = pooled("gone.wav", &[5; 8]);
+    fs::write(&cut, [2; 5]).unwrap();
+    fs::write(&same_length, [9; 8]).unwrap();
+    super::set_mtime_from_now(Path::new(&same_length), 60_000);
+    super::set_mtime_from_now(Path::new(&touched), 60_000);
+    fs::remove_file(&gone).unwrap();
+    let outside = f.make_src("outside.wav", &[6; 8]);
+
+    let all = [&untouched, &cut, &same_length, &touched, &gone, &outside].map(String::clone);
+    assert_eq!(
+        f.store.perhaps_altered(&all).unwrap(),
+        [&cut, &same_length, &touched, &gone].map(String::clone)
+    );
+    let altered = |path: &String| f.store.is_altered(path).unwrap();
+    assert!(altered(&cut) && altered(&same_length));
+    assert!(!altered(&untouched) && !altered(&touched) && !altered(&outside));
+    assert!(f.store.is_altered(&gone).is_err());
+
+    // The one that was only touched is not read again for it, until it is
+    // written to again.
+    let perhaps = || f.store.perhaps_altered(&all).unwrap();
+    assert_eq!(perhaps(), [&cut, &same_length, &gone].map(String::clone));
+    fs::write(&touched, [8; 8]).unwrap();
+    super::set_mtime_from_now(Path::new(&touched), 90_000);
+    assert_eq!(
+        perhaps(),
+        [&cut, &same_length, &touched, &gone].map(String::clone)
+    );
+    assert!(altered(&touched));
+}
+
 #[test]
 fn import_tolerates_two_live_assets_sharing_a_content_hash() {
     let _g = shared();

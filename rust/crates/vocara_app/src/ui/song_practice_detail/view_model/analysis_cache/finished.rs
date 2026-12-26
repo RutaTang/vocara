@@ -11,8 +11,11 @@
 //! song: a file is named by its contents or by an id of its own, never one
 //! written over another. But one can still change under its name while no page
 //! is open to say so (a repair, or a sync that brings back what was damaged).
-//! So each is known by its length and time too, which are asked again as a
-//! page opens ([`FinishedAnalyses::drop_changed`]).
+//! So each is known by its length and time too. They are asked again by the
+//! workers that read it ([`FinishedAnalyses::analyzing`]) and as a page first
+//! looks at its files ([`AnalysisCache::file_is_now`]), never on the UI
+//! thread: a disk that sleeps answers after seconds, one that hangs not at
+//! all.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,11 +25,14 @@ use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::VoiceMetrics;
 use vocara_model::util::lru_bytes_cache::{LruBytesBudget, LruBytesCache};
 
+use vocara_services::spectrogram_service::TakeAnalysisBundle;
+
+use super::left_behind::Running;
 use super::{agg_bytes, lock, metrics_bytes, spec_bytes, AnalysisCache, Derived, TakeAnalysis};
 
 /// What tells that a file is another than before: its length and when it was
 /// written. `None` with no file there.
-pub(super) type FileStamp = Option<(u64, SystemTime)>;
+pub(in super::super) type FileStamp = Option<(u64, SystemTime)>;
 
 /// A file that was analyzed.
 struct Analyzed {
@@ -38,9 +44,10 @@ struct Analyzed {
     failed: bool,
 }
 
-/// The [`FileStamp`] of the file at `path`.
-pub(super) fn file_at(path: &str) -> FileStamp {
-    let of = std::fs::metadata(path).ok()?;
+/// The [`FileStamp`] of the file at `path`. For a worker to ask: it waits for
+/// the disk.
+pub(in super::super) fn file_at(path: &str) -> FileStamp {
+    let of = std::fs::metadata(path).ok().filter(|of| of.is_file())?;
     Some((of.len(), of.modified().ok()?))
 }
 
@@ -55,6 +62,8 @@ pub struct FinishedAnalyses {
     pub(super) derived: Arc<Mutex<Derived>>,
     /// The files the analyses are of, by path.
     files: Mutex<HashMap<String, Analyzed>>,
+    /// The clips' analyses that run, for a page or left behind by one.
+    pub(super) running: Running,
 }
 
 impl FinishedAnalyses {
@@ -96,6 +105,35 @@ impl FinishedAnalyses {
             eq_spectrograms,
             derived,
             files: Mutex::default(),
+            running: Running::default(),
+        }
+    }
+
+    /// Keeps a clip's analysis, or the half of it that `of` has. The pair's
+    /// LTAS and voice profile were derived on the analysis worker (see
+    /// [`TakeAnalysisBundle`]), so the getters find them memoized instead of
+    /// building them on the UI thread. Seeded only while every source is
+    /// still resident — an insert here can evict — so a derived memo never
+    /// outlives what it was derived from.
+    pub(super) fn keep(&self, path: &str, of: TakeAnalysisBundle) {
+        if let Some(spectrogram) = of.spectrogram {
+            self.spectrograms.insert(path, spectrogram);
+        }
+        if let Some(metrics) = of.metrics {
+            self.metrics.insert(path, metrics);
+            // An LTAS read while these were computing was built ungated (see
+            // `AnalysisCache::selected_ltas`); drop it so the next read
+            // applies the voiced gate.
+            lock(&self.derived).ltas.remove(path);
+        }
+        let spec_held = self.spectrograms.contains_key(path);
+        let metrics_held = self.metrics.contains_key(path);
+        let mut d = lock(&self.derived);
+        if let Some(ltas) = of.ltas.filter(|_| spec_held && metrics_held) {
+            d.ltas.insert(path.to_string(), ltas);
+        }
+        if let Some(profile) = of.profile.filter(|_| metrics_held) {
+            d.profile.insert(path.to_string(), profile);
         }
     }
 
@@ -117,17 +155,22 @@ impl FinishedAnalyses {
 
     /// Notes that `practice`'s page is about to analyze the `file` at `path`,
     /// or to merge it into a lane: before it is read, so that a change of the
-    /// file meanwhile shows.
-    pub(super) fn analyzing(&self, path: &str, file: FileStamp, practice: &str) {
+    /// file meanwhile shows. Gives false, and notes nothing, if what is kept
+    /// or being made is of another: nothing is to be put beside that.
+    pub(super) fn analyzing(&self, path: &str, file: FileStamp, practice: &str) -> bool {
         let mut files = lock(&self.files);
         let of = files.entry(path.to_string()).or_insert_with(|| Analyzed {
             practices: Vec::new(),
             file,
             failed: false,
         });
+        if of.file != file {
+            return false;
+        }
         if !of.practices.iter().any(|p| p == practice) {
             of.practices.push(practice.to_string());
         }
+        true
     }
 
     /// Notes that the file at `path` could not be analyzed, or not all of it:
@@ -151,9 +194,11 @@ impl FinishedAnalyses {
         keys.filter(move |key| AnalysisCache::aggregate_folds(key, path))
     }
 
-    /// Drops everything of the file at `path`, and the lanes that play it.
-    /// `remove` fires the eviction hook, which drops the derived memos.
+    /// Drops everything of the file at `path`, and the lanes that play it,
+    /// and ends what still reads it. `remove` fires the eviction hook, which
+    /// drops the derived memos.
     pub fn forget(&self, path: &str) {
+        self.stop_of_file(path);
         self.spectrograms.remove(path);
         self.metrics.remove(path);
         self.eq_spectrograms.remove(path);
@@ -171,6 +216,7 @@ impl FinishedAnalyses {
     /// that another song's page analyzed too stays, but for its lanes, which
     /// do not say whose they are and are merged again in a moment.
     pub fn forget_practice(&self, practice: &str) {
+        self.stop_of_practice(practice);
         let mut its = Vec::new();
         for (path, of) in lock(&self.files).iter_mut() {
             let before = of.practices.len();
@@ -188,18 +234,17 @@ impl FinishedAnalyses {
         }
     }
 
-    /// Drops what is of a file that has changed since, or is gone, or that
-    /// could not be analyzed.
-    pub fn drop_changed(&self) {
-        let mut changed = Vec::new();
+    /// Drops what is of a file that could not be analyzed.
+    pub(super) fn drop_failed(&self) {
+        let mut failed = Vec::new();
         // Of the others, the budget let everything go.
         lock(&self.files).retain(|path, _| self.holds(path));
         for (path, of) in lock(&self.files).iter() {
-            if of.failed || file_at(path) != of.file {
-                changed.push(path.clone());
+            if of.failed {
+                failed.push(path.clone());
             }
         }
-        for path in changed {
+        for path in failed {
             self.forget(&path);
         }
     }

@@ -681,6 +681,8 @@ impl App {
         // on top, or one toasting over the app's, are the app's now.
         if let State::Running(running) = &mut self.state {
             running.messenger.gather(&mut running.router);
+            let sounding = running.router.pages().any(|(_, page)| page.sounds());
+            running.services.finished_analyses.set_sounding(sounding);
         }
         match self.hold_the_relaunch() {
             Some(asked) => Task::batch([task, asked]),
@@ -1273,6 +1275,9 @@ impl App {
     fn exit(&self) -> Task<Message> {
         if let Some(after) = self.boot.exit_watchdog {
             exit_watchdog(after);
+        }
+        if let State::Running(running) = &self.state {
+            running.services.finished_analyses.quit();
         }
         iced::exit()
     }

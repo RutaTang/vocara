@@ -2034,6 +2034,17 @@ fn of_video(sent: &[Message]) -> Vec<video::Message> {
         .collect()
 }
 
+// What waits for the page to be quiet: `FinishedAnalyses::set_sounding`.
+#[test]
+fn the_page_sounds_while_an_example_plays() {
+    let mut h = Harness::loaded(Setup::new(audio_and_video()));
+    assert!(!h.screen.sounds());
+    h.send(to_video(video::Message::Play));
+    assert!(h.screen.sounds());
+    h.screen.dispose(&h.services);
+    assert!(!h.built().iter().any(|p| p.state().playing));
+}
+
 // The players closed as Back was pressed: the video's card shrank to its
 // note, and the page under it jumped up as it slid out.
 #[test]

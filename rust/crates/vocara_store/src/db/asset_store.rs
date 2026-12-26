@@ -85,6 +85,12 @@ pub struct AssetStore {
     /// The import holding each pool file's turn (see [`AssetStore::in_turn`]).
     turns: Turns,
 
+    /// The pool files found to hold what was imported though they were
+    /// written to since, by path, each with its length and time then: one is
+    /// read once for it, and not each time its song is opened. A library
+    /// copied to another disk can have new times throughout.
+    found_whole: Mutex<HashMap<String, (i64, i64)>>,
+
     /// Runs between an import's commit and its move of a duplicate copy to
     /// the trash (see [`AssetStore::import_file`]): where another import
     /// could claim that copy. Test-only.
@@ -145,9 +151,15 @@ pub struct PoolCheck {
     /// link to a disk that isn't there. No file is told as missing then, as
     /// they all are.
     pub folder_missing: bool,
-    /// Why a file could not be looked at, the first of them, if any could
-    /// not.
+    /// The assets in use whose file can't be read, or can't be looked for:
+    /// there is no leave to, or it is on a disk that isn't there.
+    pub unreadable: HashSet<String>,
+    /// Why a file, in use or not, could not be looked at, the first of them,
+    /// if any could not.
     pub unread: Option<String>,
+    /// Whether that is so of something `unreadable` does not tell of: a file
+    /// that nothing in use has, or a folder that none of those is in.
+    pub unnamed: bool,
 }
 
 impl PoolCheck {
@@ -354,6 +366,7 @@ impl AssetStore {
             fs: Arc::new(SystemDurableFs),
             gate: Arc::new(WriteGate::new()),
             turns: Turns::default(),
+            found_whole: Mutex::default(),
             debug_before_trashing_duplicate: Mutex::new(None),
             debug_after_promote: Mutex::new(None),
         }
@@ -970,6 +983,65 @@ impl AssetStore {
     /// with.
     pub fn sha256_of_file(path: &Path) -> Result<String> {
         Ok(copy_and_hash(path, None)?.0)
+    }
+
+    /// Which of the pool files at [paths] are not there, or may hold something
+    /// else than was imported: they are not as long, or were written to since.
+    /// The files are not read ([`AssetStore::is_altered`] does): this is asked of a
+    /// song's files each time it is opened.
+    ///
+    /// An import writes its file before it makes the row, so one that nobody
+    /// touched is not younger than that. One put in its place that is as long
+    /// and older is not told.
+    pub fn perhaps_altered(&self, paths: &[String]) -> Result<Vec<String>> {
+        let rels: Vec<Option<String>> = paths.iter().map(|path| self.pool_rel_of(path)).collect();
+        let mut imported: HashMap<String, (i64, i64)> = HashMap::new();
+        for chunk in Self::in_chunks(&rels.iter().flatten().cloned().collect::<Vec<_>>()) {
+            let rows: Vec<AssetRow> = self.db.select(
+                &format!(
+                    "local_rel_path IN ({}) AND deleted_at IS NULL ORDER BY hlc_packed",
+                    placeholders(chunk.len())
+                ),
+                rusqlite::params_from_iter(chunk),
+            )?;
+            for row in rows {
+                if let Some(rel) = row.local_rel_path {
+                    let as_it_was = (row.byte_size, row.created_at);
+                    imported.entry(rel).or_insert(as_it_was);
+                }
+            }
+        }
+        let altered = |(path, rel): (&String, &Option<String>)| {
+            let (size, at) = imported.get(rel.as_ref()?)?;
+            let Some((now_size, written)) = size_and_mtime(Path::new(path)) else {
+                return Some(path.clone());
+            };
+            let since = written / 1000 > at.saturating_add(Self::FILE_TIME_GRAIN_MS)
+                && lock(&self.found_whole).get(path) != Some(&(now_size, written));
+            (now_size != *size || since).then(|| path.clone())
+        };
+        Ok(paths.iter().zip(&rels).filter_map(altered).collect())
+    }
+
+    /// How far apart the times are that a file can have on some disks: two
+    /// seconds, on FAT.
+    const FILE_TIME_GRAIN_MS: i64 = 2000;
+
+    /// Whether the pool file at [path] holds something else than was
+    /// imported, whose hash it is named after: read as a whole. A file that
+    /// has no such name was not imported yet, and holds what it holds.
+    pub fn is_altered(&self, path: &str) -> Result<bool> {
+        let file = Path::new(path);
+        let name = basename(file);
+        let Some(hash) = pool_hash(&name) else {
+            return Ok(false);
+        };
+        let before = size_and_mtime(file);
+        let altered = Self::sha256_of_file(file)? != hash;
+        if let Some(as_read) = before.filter(|b| !altered && size_and_mtime(file) == Some(*b)) {
+            lock(&self.found_whole).insert(path.to_string(), as_read);
+        }
+        Ok(altered)
     }
 
     /// Moves a staged file to its content address. An already-present pool
@@ -1613,25 +1685,41 @@ impl AssetStore {
     pub fn verify_pool_integrity(&self) -> Result<PoolCheck> {
         let pool = self.root.join("assets");
         let mut check = PoolCheck::default();
-        // The files there are, and the corrupt ones, as a row has their path.
+        // The files there are, and of those the corrupt ones and the ones that
+        // can't be read, as a row has their path.
         let (mut there, mut corrupt) = (HashSet::new(), HashSet::new());
+        let mut unreadable = HashSet::new();
+        // The folders that can't be opened, as those of the files' paths.
+        let mut shut: Vec<PathBuf> = Vec::new();
         let not_there = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
         let (listing, no_folder) = match list_recursive(&pool) {
             Ok(listing) => (Some(listing), false),
             Err(e) if not_there.contains(&e.kind()) => (None, true),
             Err(e) => {
                 check.not_read(&pool, &e);
+                shut.push("assets".into());
                 (None, false)
             }
         };
+        // The folder listed last, which an error right after it is of.
+        let mut entering: Option<PathBuf> = None;
         for e in listing.into_iter().flatten() {
+            let folder = entering.take();
             let e = match e {
                 Ok(e) => e,
                 Err(e) => {
-                    check.not_read(&pool, &e);
+                    check.not_read(folder.as_deref().unwrap_or(&pool), &e);
+                    match folder.as_deref().map(|f| f.strip_prefix(&self.root)) {
+                        Some(Ok(folder)) => shut.push(folder.to_path_buf()),
+                        _ => check.unnamed = true,
+                    }
                     continue;
                 }
             };
+            if e.kind == EntityKind::Directory {
+                entering = Some(e.path);
+                continue;
+            }
             if e.kind != EntityKind::File {
                 continue;
             }
@@ -1660,22 +1748,39 @@ impl AssetStore {
                 // Unreadable right now: that is a different failure (and one
                 // the caller will meet again on playback). Not evidence of
                 // wrong content.
-                Err(why) => check.not_read(&e.path, &why),
+                Err(why) => {
+                    check.not_read(&e.path, &why);
+                    unreadable.insert(rel.clone());
+                }
             }
             there.insert(rel);
         }
         // After the files: a take saved meanwhile has a file that was not
         // listed, which is looked for below, and one deleted meanwhile has no
         // row in use any more.
-        for (id, rel) in self.paths_in_use()? {
+        let mut named = HashSet::new();
+        for (id, rel, in_use) in self.paths()? {
             let Some(rel) = rel else {
-                check.missing.insert(id);
+                if in_use {
+                    check.missing.insert(id);
+                }
                 continue;
             };
-            if no_folder {
+            if !in_use {
+                if !no_folder && !there.contains(&rel) {
+                    let path = PathBuf::from(self.join_root(&rel));
+                    if let Err(e) = self.is_there(&path) {
+                        check.not_read(&path, &e);
+                        check.unnamed = true;
+                    }
+                }
+            } else if no_folder {
                 check.folder_missing = true;
             } else if corrupt.contains(&rel) {
                 check.damaged.insert(id);
+            } else if unreadable.contains(&rel) {
+                check.unreadable.insert(id);
+                named.insert(rel);
             } else if !there.contains(&rel) {
                 let path = PathBuf::from(self.join_root(&rel));
                 match self.is_there(&path) {
@@ -1683,29 +1788,36 @@ impl AssetStore {
                         check.missing.insert(id);
                     }
                     Ok(true) => {}
-                    Err(e) => check.not_read(&path, &e),
+                    Err(e) => {
+                        check.not_read(&path, &e);
+                        check.unreadable.insert(id);
+                        named.insert(rel);
+                    }
                 }
             }
         }
         if check.folder_missing {
             check.missing.clear();
         }
+        let holds_none = |folder: &PathBuf| !named.iter().any(|f| Path::new(f).starts_with(folder));
+        check.unnamed |= !unreadable.is_subset(&named) || shut.iter().any(holds_none);
         Ok(check)
     }
 
-    /// The assets in use, each with the path its file has under the root on
-    /// this device: none for one that was never here.
-    fn paths_in_use(&self) -> Result<Vec<(String, Option<String>)>> {
+    /// The assets in use and the others that are not deleted, each with the
+    /// path its file has under the root on this device, none for one that was
+    /// never here, and whether it is in use.
+    fn paths(&self) -> Result<Vec<(String, Option<String>, bool)>> {
         let named = self.named_by(Rows::InUse)?;
-        let sql = "SELECT id, local_rel_path FROM assets";
-        let mut all = self.db.query(sql, [], |r| {
-            Ok((
-                r.get::<_, String>("id")?,
-                r.get::<_, Option<String>>("local_rel_path")?,
-            ))
+        let sql = "SELECT id, local_rel_path, deleted_at IS NULL AS live FROM assets";
+        let all = self.db.query(sql, [], |r| {
+            let id = r.get::<_, String>("id")?;
+            let in_use = named.contains(&id);
+            let kept = in_use || r.get::<_, bool>("live")?;
+            let rel = r.get::<_, Option<String>>("local_rel_path")?;
+            Ok(kept.then_some((id, rel, in_use)))
         })?;
-        all.retain(|(id, _)| named.contains(id));
-        Ok(all)
+        Ok(all.into_iter().flatten().collect())
     }
 
     /// Whether the file at [path], under the root, is there. Fails when that

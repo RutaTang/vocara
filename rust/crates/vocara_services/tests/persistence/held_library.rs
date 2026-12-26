@@ -1534,7 +1534,9 @@ fn what_fails_once_the_rows_are_removed_is_no_failure_of_the_repair() {
     let Ok(RepairOutcome::Finished(report)) = repaired else {
         panic!("{repaired:?}");
     };
-    assert!(report.unverified && report.still_held, "{report:?}");
+    // It is of something in use, which is named instead.
+    assert!(report.unreadable.files == 1 && !report.unverified);
+    assert!(report.still_held, "{report:?}");
     assert!(library.is_held() && moved(&library).is_empty());
 }
 

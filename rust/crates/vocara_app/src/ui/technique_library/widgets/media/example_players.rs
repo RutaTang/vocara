@@ -193,6 +193,14 @@ impl ExamplePlayers {
         self.keyboard.as_ref()
     }
 
+    /// Whether one of them plays.
+    pub fn any_playing(&self) -> bool {
+        self.entries.iter().any(|(_, player)| match player {
+            ExamplePlayer::Audio(p) => p.is_playing(),
+            ExamplePlayer::Video(p) => p.is_playing(),
+        })
+    }
+
     /// Whether a take blocks the examples (`playBlocked`): when it does,
     /// the controls lose the keyboard for good (`ExcludeFocus`).
     pub fn set_play_blocked(&mut self, blocked: bool) {

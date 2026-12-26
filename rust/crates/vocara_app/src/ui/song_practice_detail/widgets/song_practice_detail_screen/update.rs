@@ -258,6 +258,10 @@ impl SongPracticeDetailScreen {
                     self.read_technique_names(&mut step);
                 }
             }
+            Message::WindowFocused => {
+                let fx = self.vm.look_at_files();
+                self.absorb(fx, &mut step);
+            }
             Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             Message::Done => {}
@@ -288,6 +292,7 @@ impl SongPracticeDetailScreen {
             Message::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Message::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
             Message::SaveRetry => self.vm.save_retry_due(),
+            Message::LookAtFiles => self.vm.look_at_files(),
             Message::MonitorPermission(granted) => self.vm.monitor_permission_answered(granted),
             Message::CleanedUp(op, outcome) => self.vm.interpretations_cleaned_up(op, outcome),
             _ => return,

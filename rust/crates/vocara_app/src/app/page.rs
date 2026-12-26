@@ -168,6 +168,12 @@ impl Page {
         }
     }
 
+    /// Whether anything plays or is recorded on the page (see
+    /// [`Screen::sounds`]).
+    pub fn sounds(&self) -> bool {
+        with_screen!(self, screen, _wrap => screen.sounds(), false)
+    }
+
     /// The page's subscription, its messages tagged with its id.
     pub fn subscription(&self, id: PageId, on_top: bool) -> Subscription<Message> {
         with_screen!(

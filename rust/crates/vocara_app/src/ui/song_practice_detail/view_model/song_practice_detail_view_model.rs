@@ -36,6 +36,7 @@
 //! | [`Effect::FinalizeTake`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::finalize_ran`] |
 //! | [`Effect::FinalizeRetry`] | a timer | [`SongPracticeDetailViewModel::finalize_retry_due`] |
 //! | [`Effect::SaveRetry`] | a timer | [`SongPracticeDetailViewModel::save_retry_due`] |
+//! | [`Effect::LookAtFiles`] | a timer | [`SongPracticeDetailViewModel::look_at_files`] |
 //! | [`Effect::MonitorMicPermission`] | `mic_permission::request` on a worker | [`SongPracticeDetailViewModel::monitor_permission_answered`] |
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
 //! | [`Effect::TakeAdded`] | scroll to it | — |
@@ -145,6 +146,7 @@
 
 mod edits;
 pub use edits::MergeQuestion;
+mod files;
 mod hosts;
 mod jobs;
 mod lyrics;
@@ -834,6 +836,10 @@ pub enum Effect {
     SaveRetry {
         after: Duration,
     },
+    /// Something may be writing to the song's audio files.
+    LookAtFiles {
+        after: Duration,
+    },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
     /// A take, by its id, that was not there before: the user's own, a copy
@@ -874,6 +880,9 @@ impl fmt::Debug for Effect {
                 .finish(),
             Effect::SaveRetry { after } => {
                 f.debug_struct("SaveRetry").field("after", after).finish()
+            }
+            Effect::LookAtFiles { after } => {
+                f.debug_struct("LookAtFiles").field("after", after).finish()
             }
             Effect::MonitorMicPermission => f.write_str("MonitorMicPermission"),
             Effect::InterpretationsCleanUp(op, _) => {
@@ -1034,6 +1043,10 @@ pub(super) struct Core {
     /// save's timeline goes out as is judged against it
     /// ([`Core::to_send`]).
     row_base: Option<Arc<SongPractice>>,
+    /// The waveforms of the files that hold something else than was imported,
+    /// by path: `practice` has them, for what is drawn, and no save sends
+    /// them ([`Core::to_send`]). The store's own are the original's.
+    drawn: HashMap<String, WaveformResult>,
     /// Per-row content hashes of the persisted practice as THIS view model
     /// last loaded or saved it — the BASE side of the repository's three-way
     /// save. Captured by the load, handed to every save, and replaced by the
@@ -1485,14 +1498,22 @@ impl Core {
         }
     }
 
-    /// What a save sends of `live`: its timeline goes with a change to the
+    /// What a save sends of `live`: no waveform of a file that holds
+    /// something else than was imported ([`Core::drawn`]), and its timeline
+    /// as [`Core::as_the_row_has_it`].
+    fn to_send(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
+        let sent = self.as_the_row_has_it(live);
+        self.without_drawn(&sent).map_or(sent, Arc::new)
+    }
+
+    /// `live`, with the timeline a save sends: it goes with a change to the
     /// rest of the practice's own row, but alone it is no reason to write
     /// that row, so it goes out with the row's own length while the rest of
     /// the row is as the base has it. Written alone, a delete's shorter
     /// timeline (or a take's longer one) rewrote the whole row under a
     /// fresh HLC, and the sync's last-write-wins on the row then dropped a
     /// lyric, title or mix edit made meanwhile on another device.
-    fn to_send(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
+    fn as_the_row_has_it(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
         match self.row_base.as_deref() {
             Some(base)
                 if live.timeline_duration_ms != base.timeline_duration_ms
@@ -1726,6 +1747,8 @@ pub struct SongPracticeDetailViewModel {
     /// The lanes whose audio file was said to be missing
     /// ([`SongPracticeDetailViewModel::tell_missing_audio`]).
     missing_told: HashSet<String>,
+    /// What is known of the song's audio files.
+    files: files::SongFiles,
 }
 
 impl fmt::Debug for SongPracticeDetailViewModel {
@@ -1850,6 +1873,7 @@ impl SongPracticeDetailViewModel {
             practice: None,
             persisted: None,
             row_base: None,
+            drawn: HashMap::new(),
             base_hashes: IndexMap::new(),
             load_running: false,
             load_error: None,
@@ -1901,6 +1925,7 @@ impl SongPracticeDetailViewModel {
             versions,
             view_kept: None,
             missing_told: HashSet::new(),
+            files: files::SongFiles::default(),
         };
         vm.start_load();
         // Probe the separation engine once so the UI can hide "Separate"
@@ -2096,6 +2121,7 @@ impl SongPracticeDetailViewModel {
     /// ran as a microtask — after the call that queued it, reading the model
     /// as that call left it.
     fn finish(&mut self) -> Vec<Effect> {
+        self.catch_up_on_files();
         while std::mem::take(&mut self.c.save_kick) {
             if self.c.running_save.is_none() {
                 self.start_next_save();
@@ -2300,8 +2326,24 @@ impl SongPracticeDetailViewModel {
         self.playback.toggle_play(&mut host);
         if !played && self.c.engine.transport().is_playing() {
             self.tell_missing_audio(0);
+            self.look();
         }
         self.finish()
+    }
+
+    /// [`SongPracticeDetailViewModel::tell_missing_audio`] of what is heard
+    /// now, if the song is playing: the mix was changed, or its files were
+    /// looked at.
+    fn tell_missing_as_it_plays(&mut self) {
+        if !self.c.engine.transport().is_playing() {
+            return;
+        }
+        // A take plays along from where it began, and once.
+        let from_ms = match self.recording.is_recording() {
+            true => self.recording.recording_start_ms(),
+            false => 0,
+        };
+        self.tell_missing_audio(from_ms);
     }
 
     /// Says which of the lanes heard past [from_ms] are silent as their audio
@@ -2309,7 +2351,8 @@ impl SongPracticeDetailViewModel {
     /// and nothing told why there was no sound. It hides nothing else that is
     /// said as playback or a take starts.
     fn tell_missing_audio(&mut self, from_ms: i64) {
-        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h, from_ms));
+        let is_missing = |path: &str| self.files.is_missing(path);
+        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h, from_ms, is_missing));
         lanes.retain(|(t, _)| self.missing_told.insert(t.id.clone()));
         if lanes.is_empty() {
             return;
@@ -2387,6 +2430,8 @@ impl SongPracticeDetailViewModel {
         if save.is_some() {
             self.save(SaveThen::Nothing);
         }
+        // Unmuted, or soloed, a lane can be one that has no file to be heard.
+        self.tell_missing_as_it_plays();
         self.finish()
     }
 
@@ -2434,6 +2479,9 @@ impl SongPracticeDetailViewModel {
         };
         let effects = f(&mut self.analysis, &host);
         self.c.push_analysis(effects);
+        if self.analysis.take_file_change() {
+            self.look();
+        }
     }
 
     /// Runs a recording action (REC, the input monitor toggle, ...).
@@ -2442,7 +2490,11 @@ impl SongPracticeDetailViewModel {
         &mut self,
         f: impl FnOnce(&mut RecordingController, &mut dyn RecordingHost) -> Vec<RecordingEffect>,
     ) -> Vec<Effect> {
+        let took = take_in_flight(&self.recording);
         self.recording_call(f);
+        if !took && take_in_flight(&self.recording) {
+            self.look();
+        }
         self.finish()
     }
 
@@ -2955,6 +3007,7 @@ impl SongPracticeDetailViewModel {
         // The song ends where the backing in use does, and a default loop
         // with it.
         self.ensure_loop_range();
+        self.tell_missing_as_it_plays();
         let shown = self.active_backing().map(|b| b.id.clone());
         // Still where the detour left it (any pick of the user's own ends
         // it).

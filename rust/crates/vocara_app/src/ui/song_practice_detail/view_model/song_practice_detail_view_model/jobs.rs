@@ -3,7 +3,7 @@
 //! worker thread, whose [`JobDone`] comes back to
 //! [`SongPracticeDetailViewModel::job_done`](super::SongPracticeDetailViewModel::job_done).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -24,6 +24,7 @@ use vocara_store::error::Unwritable;
 use vocara_store::repositories::TechniqueName;
 use vocara_store::sync::sync_hashes::Loaded;
 
+use super::files::{FileWaveform, FilesLook, Measured};
 use crate::util::panic_message;
 
 /// What a failed step threw, sorted as Dart's `_friendlyError` sorted it:
@@ -125,6 +126,8 @@ pub enum JobKind {
     Export,
     /// Audio file deletes.
     Delete,
+    /// A look at the song's audio files.
+    Files,
     /// A dropped lyrics file's read.
     ReadLyrics,
     /// The technique library's list, or the names its markers read.
@@ -151,7 +154,7 @@ pub(super) enum Output {
     Settled(bool),
     Available(bool),
     Imported(Result<Imported, Failure>),
-    Analyzed(Result<WaveformResult, Failure>),
+    Analyzed(Result<Measured, Failure>),
     /// The waveforms of the two parts of each clip a split cut.
     Halves(Result<Vec<(WaveformResult, WaveformResult)>, Failure>),
     /// The files of the two parts of each clip a split cut, up to the one
@@ -164,6 +167,9 @@ pub(super) enum Output {
     Separated(Result<SeparationResult, SeparationError>),
     Exported(Exported),
     Deleted(Result<(), Failure>),
+    Files(FilesLook),
+    /// The waveforms of files that changed.
+    FileWaveforms(Vec<FileWaveform>),
     Lyrics(LyricsRead),
     Techniques(Option<Vec<Technique>>),
     TechniqueNames(Option<HashMap<String, TechniqueName>>),
@@ -191,6 +197,10 @@ pub(super) struct JoinedFile {
 /// that stopped them (if any).
 pub(super) struct Duplicated {
     pub copies: Vec<(String, String)>,
+    /// The waveforms of the copies of files that may hold something else than
+    /// was imported, by source clip; `None` of one that can't be read. What
+    /// the source has for one is not the copy's then.
+    pub measured: HashMap<String, Option<WaveformResult>>,
     pub failure: Option<Failure>,
 }
 
@@ -404,31 +414,33 @@ pub(super) fn read_lyrics_file(path: &str, cap: u64) -> LyricsRead {
 /// first failure.
 pub(super) fn duplicate_clips(
     edits: &dyn AudioEdits,
+    analyze: &(dyn Fn(&str) -> Result<WaveformResult, String> + Send + Sync),
     practice_id: &str,
     clips: &[(String, String)],
+    perhaps_altered: &HashSet<String>,
 ) -> Duplicated {
-    let mut copies = Vec::new();
+    let mut done = Duplicated {
+        copies: Vec::new(),
+        measured: HashMap::new(),
+        failure: None,
+    };
     for (clip_id, path) in clips {
         match catch_unwind(AssertUnwindSafe(|| edits.duplicate(practice_id, path))) {
-            Ok(Ok(dest)) => copies.push((clip_id.clone(), dest)),
-            Ok(Err(e)) => {
-                return Duplicated {
-                    copies,
-                    failure: Some(Failure::from_edit(&e)),
+            Ok(Ok(dest)) => {
+                if perhaps_altered.contains(path) {
+                    let waveform = analyze_said(analyze, &dest).ok();
+                    done.measured.insert(clip_id.clone(), waveform);
                 }
+                done.copies.push((clip_id.clone(), dest));
             }
-            Err(panic) => {
-                return Duplicated {
-                    copies,
-                    failure: Some(Failure::Other(panic_message(panic.as_ref()))),
-                }
-            }
+            Ok(Err(e)) => done.failure = Some(Failure::from_edit(&e)),
+            Err(panic) => done.failure = Some(Failure::Other(panic_message(panic.as_ref()))),
+        }
+        if done.failure.is_some() {
+            break;
         }
     }
-    Duplicated {
-        copies,
-        failure: None,
-    }
+    done
 }
 
 /// `_audioFiles.deleteAudio(path)`.
