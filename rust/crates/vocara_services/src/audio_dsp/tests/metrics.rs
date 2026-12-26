@@ -937,6 +937,54 @@ fn a_rooms_rumble_is_told_with_pauses_and_without() {
     }
 }
 
+/// A faint hum of one or two lines, or a rumble, has a pitch: in a take that is
+/// mostly rests it passed for the singing, and the take read "Low SNR (0 dB)". A
+/// loud one is told, and by how loud the rests are that it fills.
+#[test]
+fn a_faint_hum_in_the_rests_is_no_singing() {
+    let hums = [
+        &[60.0][..],
+        &[60.0, 120.0],
+        &[60.0, 72.0, 85.0],
+        &[62.0, 71.0, 89.0],
+    ];
+    let hum = |hz: &[f64], pause: f64, level: f64| {
+        let level = level / (hz.len() as f64).sqrt();
+        let singing = swelling(4.0, pause).0;
+        with(&singing, 1e-4, |t| low_tones(hz, level, t))
+    };
+    for hz in hums {
+        let m = hum(hz, 0.6, 0.014);
+        assert!(!m.is_low_snr(), "a faint {hz:?}: {} dB", m.snr_db);
+    }
+    for (hz, pause) in [
+        (hums[0], 0.6),
+        (hums[1], 0.6),
+        (hums[1], 0.25),
+        (hums[3], 0.25),
+    ] {
+        let m = hum(hz, pause, 0.035);
+        assert!(m.is_low_snr(), "a loud {hz:?}, {pause}: {} dB", m.snr_db);
+        assert!(m.snr_db > 3.0, "a loud {hz:?}, {pause}: {} dB", m.snr_db);
+    }
+    // A bass whose voice flips up now and then, for so short a time that the low
+    // note is still heard, under the high one: he sings softly, and it's no hum
+    // in a take whose pause is far quieter.
+    let sr = SR as f64;
+    let bass = |t: f64| if t % 0.5 < 0.03 { 280.0 } else { 70.0 };
+    let bass: Vec<f64> = even_voice(6.0, &harmonics(20, 0.7), bass)
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let t = i as f64 / sr;
+            let sung = (100.0 * (4.0 - t)).clamp(0.0, 1.0);
+            v * sung * pow2(-2.0 * (PI * t).cos())
+        })
+        .collect();
+    let m = in_noise(&bass, |_| 1e-4);
+    assert!(m.snr_db > 40.0, "a bass whose voice flips: {} dB", m.snr_db);
+}
+
 /// What is too low to hear is no noise: a draft, a step, an offset from zero
 /// that stays or wanders. A clean take with one half as loud as the voice read
 /// "Low SNR".

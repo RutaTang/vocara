@@ -84,8 +84,8 @@ const HUM_LINES: usize = 3;
 /// sweeps over them.
 const SUNG_ONE_IN: usize = 8;
 
-/// How much louder than the hum a frame is that has singing in it, in dB: the
-/// hum has a pitch, and alone in a pause it passes for a voice.
+/// How much louder than a hum or a rumble a frame is that has singing in it, in
+/// dB: they have a pitch, and alone in a pause they pass for a voice.
 const OVER_HUM_DB: f64 = 3.0;
 
 fn db(power: f64) -> f64 {
@@ -245,19 +245,38 @@ impl NoiseMeter {
     ) -> f64 {
         let hum = self.hum.level(voiced, f0, frames_per_second, half_window);
         let loudness = &self.loudness;
-        let sung = |over: f64| -> Vec<usize> {
-            (0..loudness.len())
-                .filter(|&at| voiced[at] == 1 && f64::from(loudness[at]) > over)
-                .collect()
+        let loud = |&at: &usize| f64::from(loudness[at]);
+        // The frames louder than a hum, and the rest. If too few are, all of
+        // them count as sung.
+        let split = |frames: Vec<usize>, hum: f64| {
+            let sung = |at: &usize| loud(at) > hum + OVER_HUM_DB;
+            let (sung, rest): (Vec<_>, Vec<_>) = frames.iter().partition(|at| sung(at));
+            if sung.len() < LEAST_FRAMES {
+                (frames, Vec::new())
+            } else {
+                (sung, rest)
+            }
         };
-        let mut frames = sung(hum.map_or(f64::NEG_INFINITY, |hum| hum + OVER_HUM_DB));
-        if frames.len() < LEAST_FRAMES {
-            frames = sung(f64::NEG_INFINITY);
+        let mut frames: Vec<usize> = (0..loudness.len()).filter(|&at| voiced[at] == 1).collect();
+        if let Some(hum) = hum {
+            frames = split(frames, hum).0;
         }
         if frames.len() < LEAST_FRAMES {
             return f64::NAN;
         }
-        let loud = |&at: &usize| f64::from(loudness[at]);
+        // A hum too faint to be told by its lines, and a rumble, are what is
+        // lower than the voice. Where they are alone for as long as a pause is,
+        // they are the room's noise as much as one.
+        let mut hummed = None;
+        let below = frames.iter().map(|&at| f64::from(self.below[at]));
+        let below = sorted(below.filter(|below| !below.is_nan()).collect());
+        if below.len() >= LEAST_FRAMES {
+            let (sung, rest) = split(frames, db(at_share(&below, 0.5)));
+            if rest.len() as f64 >= PAUSE_SECONDS * frames_per_second {
+                hummed = Some(at_share(&sorted(rest.iter().map(loud).collect()), 0.5));
+            }
+            frames = sung;
+        }
         let signal = sorted(frames.iter().map(loud).collect())[frames.len() / 2];
 
         let (mut lowest, mut below) = (Vec::new(), Vec::new());
@@ -295,7 +314,8 @@ impl NoiseMeter {
             over_sung(pause, 0.5)
                 && pause - quietest(loudness, periodicity, half_window) > PAUSE_OVER_QUIETEST_DB
         };
-        let room = match pause_level(loudness, periodicity, frames_per_second, half_window) {
+        let pause = pause_level(loudness, periodicity, frames_per_second, half_window);
+        let room = match pause {
             Some(pause) if !over_sung(pause, 0.9) && !creaks(pause) => pause,
             _ if at_share(&under, 0.5) - at_share(&under, 0.1) < ROOM_WAVERS_DB
                 && swell_along(&parts) < SWELLS_ALONG =>
@@ -306,7 +326,10 @@ impl NoiseMeter {
             _ if below > 0.0 => db(below),
             _ => f64::NEG_INFINITY,
         };
-        let noise = hum.map_or(room, |hum| hum.max(room));
+        // Louder than the pauses it is soft singing.
+        let hummed =
+            hummed.filter(|hummed| pause.is_none_or(|pause| *hummed < pause + OVER_HUM_DB));
+        let noise = hum.into_iter().chain(hummed).fold(room, f64::max);
         if noise.is_finite() {
             signal - noise
         } else {
