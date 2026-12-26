@@ -1204,6 +1204,12 @@ impl RecordingController {
         self.mic.is_recording()
     }
 
+    /// True while a take records and what it is sung to plays: from the
+    /// moment that started.
+    pub fn plays_along(&self) -> bool {
+        self.is_recording() && self.backing_rolling
+    }
+
     /// True during REC's arm window — after the user tapped Record but
     /// before the permission/file waits resolve and
     /// [`RecordingController::is_recording`] flips true. The live view

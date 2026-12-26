@@ -780,6 +780,7 @@ fn work_task(effect: Effect) -> Task<Message> {
         // Handled where they come up.
         Effect::TakeAdded { .. }
         | Effect::Toast(_)
+        | Effect::ToastAfter(_)
         | Effect::Failed(_)
         | Effect::Leave
         | Effect::Reply(_) => Task::none(),

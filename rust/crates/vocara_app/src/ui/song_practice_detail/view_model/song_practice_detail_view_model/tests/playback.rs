@@ -81,6 +81,29 @@ fn play_names_the_takes_whose_audio_files_are_missing() {
     assert_eq!(play(&mut s), [more]);
 }
 
+// A switch of interpretation pauses the song and plays on with its takes.
+#[test]
+fn an_interpretation_switched_to_while_playing_says_what_is_missing_of_it() {
+    let mut there = take("one", "Take 1", "/pool/one.wav");
+    there.version_id = Some("v1".into());
+    let mut gone = take("two", "Take 2", &missing("a"));
+    gone.version_id = Some("v2".into());
+    let mut p = seed_practice(Some(vec![there, gone]));
+    p.versions = vec![
+        version("v1", "Interpretation 1"),
+        version("v2", "Interpretation 2"),
+    ];
+    p.active_version_id = Some("v1".into());
+    let (f, mut s) = open(p);
+    s.act(|vm| vm.toggle_play());
+    assert!(s.toasts.is_empty(), "it is not of this one");
+    s.act(|vm| vm.versions_do(|v, h| v.set_active("v2", h)));
+    s.settle();
+    assert!(*guard(&f.engine.playing), "it plays on");
+    let two = "The audio file of the take \u{201c}Take 2\u{201d} is missing.";
+    assert_eq!(s.toasts, [two]);
+}
+
 #[test]
 fn play_says_nothing_of_a_song_whose_audio_files_are_there() {
     let mut p = seed_practice(None);

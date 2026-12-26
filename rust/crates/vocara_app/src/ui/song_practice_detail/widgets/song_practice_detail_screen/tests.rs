@@ -81,7 +81,8 @@ use vocara_services::engine::{EngineBindings, EngineError};
 use vocara_services::graph_audio_playback_service::{GraphAudioPlaybackService, StagingDecode};
 use vocara_services::mic_recording_controller::{
     DestinationError, MicEvent, MicRecorder, MicRecordingStart, MicRecordingStop, PendingStart,
-    QuitFinalize, RecordingPathStrategy, StopFinalizeGate, StopFinalizeHold,
+    QuitFinalize, RecordingPathStrategy, StopFinalizeGate, StopFinalizeHold, AEC_BYPASSED_NOTICE,
+    INPUT_FELL_BACK_NOTICE,
 };
 use vocara_services::playback_engine::{
     Broadcast, BusPlayback, Subscription as EngineSubscription, TrackPlayback,
@@ -5892,6 +5893,103 @@ fn a_second_back_while_the_take_lands_leaves_the_page_once() {
     h.settle();
     assert_eq!(h.leaves(), 1);
     assert_eq!(h.repo.stored().vocal_tracks.len(), 2, "the take landed");
+}
+
+/// [t], its first clip without its audio file.
+fn without_audio(mut t: AudioTrack) -> Arc<AudioTrack> {
+    t.clips[0].audio_file_path = format!("asset://{}", t.id);
+    Arc::new(t)
+}
+
+/// Has REC start a take, up to what it is sung to playing.
+fn sing(h: &mut Harness) {
+    h.send(Message::Transport(
+        detail_transport_bar::Message::StartRecording,
+    ));
+    h.pump_until(|h| h.vm().recording().plays_along());
+    h.settle();
+}
+
+/// The snack bar up has had its time.
+fn next_snack(h: &mut Harness) {
+    let seq = h.screen.snack_seq().expect("a snack bar");
+    h.send(Message::SnackExpired(seq));
+}
+
+// REC said nothing of a backing whose audio file was missing: the singer
+// stood there singing to silence.
+#[test]
+fn a_take_says_once_that_the_backing_it_is_sung_to_has_no_audio_file() {
+    let (mut setup, mic) = take_flow_setup(None, ok_analyze());
+    setup.practice.accompaniment = Some(without_audio(backing()));
+    let mut h = Harness::open(setup);
+    mic.wire_quit(h.vm().recording().quit_hook());
+    sing(&mut h);
+    // What the microphone's opening has to be told of comes first, and in
+    // the place of what is up, but not of what waits.
+    for (event, notice) in [
+        (
+            GraphAudioPlaybackService::EVENT_AEC_BYPASSED,
+            AEC_BYPASSED_NOTICE,
+        ),
+        (
+            GraphAudioPlaybackService::EVENT_INPUT_FELL_BACK,
+            INPUT_FELL_BACK_NOTICE,
+        ),
+    ] {
+        guard(&h.graph.s).events = event;
+        h.send(Message::DeviceWatchTick);
+        assert_eq!(h.screen.snack(), Some(notice));
+    }
+    next_snack(&mut h);
+    let said = "The audio file of the backing track is missing.";
+    assert_eq!(h.screen.snack(), Some(said));
+    assert!(h.vm().is_recording(), "the take goes on");
+
+    // Once: not at the next tick, nor by the next take, nor by Play.
+    next_snack(&mut h);
+    h.send(Message::DeviceWatchTick);
+    assert_eq!(h.screen.snack(), None);
+    let stop = detail_transport_bar::Message::StopRecording;
+    h.send(Message::Transport(stop));
+    h.settle();
+    assert_eq!(h.screen.snack(), None);
+    sing(&mut h);
+    h.send(Message::DeviceWatchTick);
+    assert_eq!(h.screen.snack(), None);
+}
+
+#[test]
+fn a_take_names_only_what_plays_along_with_it() {
+    let mut under = take("under", "Under");
+    under.clips[0].duration_ms = 5000;
+    let mut muted = take("muted", "Muted");
+    muted.muted = true;
+    let (mut setup, mic) = take_flow_setup(None, ok_analyze());
+    setup.practice.vocal_tracks = [take("over", "Over"), under, muted, take("into", "Into")]
+        .map(without_audio)
+        .into();
+    // The backing in use has its file.
+    setup.practice.reference = Some(without_audio(AudioTrack {
+        id: "ref".into(),
+        kind: AudioTrackKind::Reference,
+        ..backing()
+    }));
+    let mut h = Harness::open(setup);
+    mic.wire_quit(h.vm().recording().quit_hook());
+    h.send(Message::Row {
+        track_id: "into".into(),
+        message: track_row::Message::Select,
+    });
+    // Where the others end.
+    plays_to(&mut h, 1000);
+    sing(&mut h);
+    assert_eq!(h.vm().record_target_id().as_deref(), Some("into"));
+    h.send(Message::DeviceWatchTick);
+    let said = "The audio file of the take \u{201c}Under\u{201d} is missing.";
+    assert_eq!(h.screen.snack(), Some(said));
+    next_snack(&mut h);
+    assert_eq!(h.screen.snack(), None);
 }
 
 // REC once an update installs, or relaunches: the relaunch's quit would stop

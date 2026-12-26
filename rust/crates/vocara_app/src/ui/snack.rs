@@ -170,8 +170,8 @@ impl SnackBar {
         }
     }
 
-    /// Shown whatever comes before its turn: it says that work was lost,
-    /// which nothing else will.
+    /// Shown whatever comes before its turn: it says what nothing else will,
+    /// that work was lost, say.
     pub fn kept(mut self) -> Self {
         self.kept = true;
         self

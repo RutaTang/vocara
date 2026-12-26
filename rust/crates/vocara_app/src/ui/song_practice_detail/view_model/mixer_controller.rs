@@ -2138,17 +2138,25 @@ impl MixerController {
             .collect()
     }
 
-    /// The lanes the mix lets be heard that lack an audio file, each with the
-    /// clips heard of it that do: the engine leaves those out, and plays the
-    /// rest.
-    pub fn lanes_without_audio(&self, host: &dyn MixerHost) -> Vec<(Arc<AudioTrack>, usize)> {
+    /// The lanes the mix lets be heard past [from_ms] that lack an audio
+    /// file, each with the clips heard of it that do: the engine leaves those
+    /// out, and plays the rest.
+    pub fn lanes_without_audio(
+        &self,
+        host: &dyn MixerHost,
+        from_ms: i64,
+    ) -> Vec<(Arc<AudioTrack>, usize)> {
         let solo = self.resolve_solo(host);
         let mut lanes = Vec::new();
         for t in host.all_tracks() {
             if !self.audible_track(host, &t, &solo) {
                 continue;
             }
-            let heard = Self::heard_pieces(&t).into_iter().map(|(_, clip)| clip);
+            // How long one of unknown length plays, nobody knows.
+            let heard = Self::heard_pieces(&t)
+                .into_iter()
+                .filter(|(p, _)| p.duration_ms <= 0 || p.start_ms + p.duration_ms > from_ms)
+                .map(|(_, clip)| clip);
             // What a clip whose file isn't there has for its path.
             let missing = heard.filter(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some());
             let files: HashSet<&str> = missing.map(|c| c.audio_file_path.as_str()).collect();
