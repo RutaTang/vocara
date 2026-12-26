@@ -1334,7 +1334,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             if state.scope.leaves() {
                 focus_ring::let_go_in(content);
             }
-            let came_from_keys = state.scope.enter(|name| {
+            let came_from_keys = state.scope.enter(event, |name| {
                 let mut find = Find { name, found: false };
                 let widget = self.content.as_widget_mut();
                 widget.operate(content, layout, renderer, &mut find);
@@ -1349,7 +1349,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
                     go(content.0, content.1, layout, renderer, &survey, row, true);
                 }
             }
-            if came_from_keys | focus_ring::give_back() {
+            if came_from_keys | focus_ring::give_back(event) {
                 shell.request_redraw();
             }
             for name in focus_ring::sought(event) {

@@ -1046,3 +1046,27 @@ fn the_technique_pickers_ring_and_its_highlight_are_on_one_row() {
     assert_eq!(user.screen.all("Hum").len(), 0, "closed");
     assert!(!user.screen.all("Cry").is_empty(), "added");
 }
+
+/// Review 26, 1: closed from its search field, the picker gave the ring back to
+/// what opened it; from a row of its list, by Return or by Escape, it left it
+/// nowhere, and the next Space played the song.
+#[test]
+fn the_technique_picker_gives_the_ring_back_from_its_list_too() {
+    const ADD: &str = "Add technique at playhead";
+    for close in [Named::Enter, Named::Escape] {
+        let mut user = on_a_song(&["Take 2"]).user();
+        // In the first take's header.
+        let opener = user.screen.all(ADD)[0];
+        user.tabs_into(opener);
+        user.tap(Named::Space);
+        user.settles();
+        assert_eq!(user.ring(), None, "in its search field");
+        user.tap(Named::Tab);
+        assert!(user.is_on_the_last("Twang"), "its row: on {}", user.on());
+        user.tap(close);
+        user.settles();
+        let ring = user.ring();
+        let ring = ring.unwrap_or_else(|| panic!("{close:?}: no ring"));
+        assert!(ring.contains(opener.center()), "{close:?}: {ring:?}");
+    }
+}
