@@ -155,6 +155,8 @@ pub struct RepairReport {
 }
 
 /// How a [`Persistence::repair_library`] pass ended.
+// Large either way, and there is one per repair.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepairOutcome {
     /// It is done.
