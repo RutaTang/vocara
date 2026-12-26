@@ -248,7 +248,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
   (`Cursor::drawn`, `src/cursor.rs`), which a click names: at the edge of a
   word that reads the other way than its row, one place of the text is in
   two of the row, and a click past "baby" alone in a row of a Hebrew
-  paragraph drew the caret at the other side of the word. And a drag
+  paragraph drew the caret at the other side of the word. So did `Home`,
+  `End`, the moves to the text's start and end, and `Motion::Up` and `Down`
+  past a row's side (`letters::row_end_drawn`). And a drag
   (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
   the two places of the text it stands for, as Chrome does
   (`letters::dragged`): while its other end is in the word, for that side of

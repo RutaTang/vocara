@@ -33,8 +33,8 @@ impl Cursor {
 /// reads the other way than its row, one place of the text is in several
 /// of what is seen: in "Hello" with a Hebrew word after it, the place
 /// between the two is after the space and at the far end of the Hebrew
-/// word. A click names the one it was made at; whatever else moves the
-/// caret leaves the first.
+/// word. A click names the one it was made at, and a key that goes to an
+/// end of a row that end; whatever else moves the caret leaves the first.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Drawn {
     /// Where the letter before it ends, or its row's first starts.

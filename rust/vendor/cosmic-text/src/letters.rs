@@ -124,26 +124,28 @@ pub fn row(rows: &[LayoutLine], cursor: Cursor) -> usize {
 /// The place in `glyphs`, a row of the line `text`, whose caret stands
 /// nearest to `x` ([`edge`]), as a byte of the line and the side of the row
 /// it is on ([`row`]); past the row, its start or its end, whichever a line
-/// that reads from the right (`rtl`) or from the left has on that side.
-pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize, Affinity) {
+/// that reads from the right (`rtl`) or from the left has on that side,
+/// drawn there ([`row_end_drawn`]).
+pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize, Affinity, Drawn) {
     let Range { start, end } = bytes(glyphs);
     let (left, right) = ends(glyphs);
 
     if x <= left || x >= right {
+        let drawn = row_end_drawn(rtl, glyphs);
         return if (x <= left) == rtl && !glyphs.is_empty() {
-            (end, Affinity::Before)
+            (end, Affinity::Before, drawn)
         } else {
-            (start, Affinity::After)
+            (start, Affinity::After, drawn)
         };
     }
 
-    let mut place = (start, Affinity::After);
+    let mut place = (start, Affinity::After, Drawn::LetterBefore);
     let mut nearest = (edge(text, glyphs, start) - x).abs();
     for letter in letters(text, glyphs) {
         let away = (letter.to - x).abs();
         if away < nearest {
             nearest = away;
-            place = (letter.end, Affinity::Before);
+            place = (letter.end, Affinity::Before, Drawn::LetterBefore);
         }
     }
     place

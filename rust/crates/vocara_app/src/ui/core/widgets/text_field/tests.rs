@@ -1006,7 +1006,14 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
             at(start),
             "{name}"
         );
-        for (key, to, letters) in [(Named::End, end, count), (Named::Home, start, 0)] {
+        // Drawn at that end of the line, not by its last letter, which in
+        // "Home שיר" is at its middle.
+        let (starts, ends) = if from_the_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        for (key, to, edge) in [(Named::End, end, ends), (Named::Home, start, starts)] {
             clicked(&mut window, &mut content, middle);
             let from = content.cursor().position;
             let nowhere = Point::ORIGIN;
@@ -1019,7 +1026,7 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
             clicked(&mut window, &mut content, middle);
             edit_prose(&mut window, &mut content, nowhere, &with_shift(key, false));
             assert_eq!(content.cursor(), at(to), "{name}: {key:?}");
-            assert_caret_after(&window, line, letters, "at the end of the line");
+            assert_caret_at(caret_of(&window, &name), (line, edge), name);
         }
         // Below the last line, at its end.
         let mut last = Content::with_text(name);
@@ -1031,7 +1038,7 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
 }
 
 // The same in a field of one line, clicked past the ends of its text, and
-// ↖ and ↘, which were right there.
+// ↑ and ↓, which were right there. (↖ and ↘ only scroll it on a Mac.)
 #[test]
 fn the_ends_of_a_name_with_words_of_both_directions_are_its_first_and_its_last_letter() {
     for (name, from_the_right) in [
@@ -1060,11 +1067,15 @@ fn the_ends_of_a_name_with_words_of_both_directions_are_its_first_and_its_last_l
         assert_eq!(typed_after(&[], after), last, "clicked after {name}");
         let middle = TEXT_X + line / 2.0;
         assert_eq!(
-            typed_after(&[key(Named::Home)], middle),
+            typed_after(&[key(Named::ArrowUp)], middle),
             first,
-            "↖ in {name}"
+            "↑ in {name}"
         );
-        assert_eq!(typed_after(&[key(Named::End)], middle), last, "↘ in {name}");
+        assert_eq!(
+            typed_after(&[key(Named::ArrowDown)], middle),
+            last,
+            "↓ in {name}"
+        );
     }
 }
 
@@ -1156,10 +1167,12 @@ fn a_row_of_latin_letters_in_a_hebrew_paragraph_has_its_caret_at_them() {
                 let edge = x(letters) - caret::WIDTH / 2.0;
                 assert!((at - edge).abs() <= 1.6, "{why:?}: {at} for {edge}");
             }
-            press_each(&mut window, &mut content, &[Named::Home], false);
-            let (on, at) = caret_of(&window, &row);
-            assert_eq!(on, drawn_on, "{row}");
-            assert!((at - left).abs() <= 1.6, "{row}: {at} for {left}");
+            // At the ends of the row as its paragraph reads, as in Chrome.
+            for (named, x) in [(Named::Home, right), (Named::End, left)] {
+                press_each(&mut window, &mut content, &[named], false);
+                let why = format!("{row}, {named:?}");
+                assert_caret_at(caret_of(&window, &why), (drawn_on, x), &why);
+            }
             for (from, to) in [(0, row.len()), (3, 9), (0, 5), (20, row.len())] {
                 content.move_to(Cursor {
                     position: Position {
@@ -1912,6 +1925,51 @@ fn a_click_past_a_word_that_reads_the_other_way_puts_the_caret_there() {
         assert_eq!(on, 1 - row, "{why}");
         // No letter there is wider than 10.
         assert!((there + caret::WIDTH / 2.0 - x).abs() <= 6.0, "{why}");
+    }
+}
+
+// A key that goes to an end of a row, or of the text, draws the caret at that
+// end, as a click past it does: ↘ in the row of "baby" alone left it at the
+// right of the word.
+#[test]
+fn the_keys_that_go_to_an_end_of_a_row_draw_the_caret_there() {
+    let command = keyboard::Modifiers::COMMAND;
+    for (text, one_line, row, left) in rows_with_a_turned_end() {
+        let shown = if text.ends_with("baby") {
+            "baby"
+        } else {
+            &text
+        };
+        let right = left + width(shown);
+        let (start, end) = if text.starts_with("Hello") {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let mut keys = vec![(vec![key(Named::ArrowDown)], end)];
+        if cfg!(target_os = "macos") {
+            keys.push((held(command, Named::ArrowLeft).to_vec(), left));
+            keys.push((held(command, Named::ArrowRight).to_vec(), right));
+        }
+        if row == 0 {
+            keys.push((vec![key(Named::ArrowUp)], start));
+        }
+        // In a Mac's field of one line these only scroll.
+        if !one_line || cfg!(not(target_os = "macos")) {
+            keys.push((vec![key(Named::Home)], start));
+            keys.push((vec![key(Named::End)], end));
+        }
+        if !one_line {
+            keys.push((document_key(false, false).to_vec(), end));
+        }
+        for (events, edge) in keys {
+            let why = format!("{text}, one line {one_line}, {events:?}");
+            let mut field = Held::new(&text, one_line);
+            let y = LINE * (row as f32 + 0.5);
+            field.send((left + width(shown) / 2.0, y), &click());
+            field.send((-40.0, 0.0), &events);
+            assert_caret_at(caret_of(&field.window, &why), (row, edge), &why);
+        }
     }
 }
 
