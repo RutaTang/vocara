@@ -112,13 +112,22 @@ pub fn create_playback_engine() -> Arc<GraphAudioPlaybackService> {
     ahead.unwrap_or_else(|| Arc::new(GraphAudioPlaybackService::new()))
 }
 
-/// At a quit, once the pages are gone: lets go of an engine built ahead, and
-/// waits, `at_most` that long, until every engine has stopped. True once none
-/// is left.
+/// At a quit, once the pages are gone: lets go of an engine built ahead (one
+/// still being built once it is) and waits until every engine has stopped,
+/// `at_most` that long in all. True once none is left.
 pub fn let_engines_stop(at_most: Duration) -> bool {
-    let ahead = std::mem::replace(&mut *prewarm_slot(), Prewarm::Empty);
+    let deadline = Instant::now() + at_most;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (mut slot, _) = PREWARMED
+        .wait_timeout_while(prewarm_slot(), left(), |slot| {
+            matches!(slot, Prewarm::Building)
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    let ahead = std::mem::replace(&mut *slot, Prewarm::Empty);
+    drop(slot);
+    let built = !matches!(ahead, Prewarm::Building);
     drop(ahead);
-    wait_for_teardowns(at_most)
+    wait_for_teardowns(left()) && built
 }
 
 #[cfg(test)]
@@ -167,6 +176,23 @@ mod tests {
         assert!(take_prewarmed().is_none());
         taken.dispose();
         built.dispose();
+        // One still being built is waited for at a quit, no longer than it may.
+        *prewarm_slot() = Prewarm::Building;
+        assert!(!let_engines_stop(Duration::from_millis(20)));
+        assert!(matches!(*prewarm_slot(), Prewarm::Empty));
+        *prewarm_slot() = Prewarm::Building;
+        let builder = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            *prewarm_slot() =
+                Prewarm::Ready(Arc::new(GraphAudioPlaybackService::new()), Instant::now());
+            PREWARMED.notify_all();
+        });
+        assert!(let_engines_stop(Duration::from_secs(60)));
+        assert!(
+            matches!(*prewarm_slot(), Prewarm::Empty),
+            "built, and let go"
+        );
+        builder.join().expect("the builder");
         // One that waits for a page is let go at a quit.
         let ahead = Arc::new(GraphAudioPlaybackService::new());
         let held = Arc::downgrade(&ahead);
