@@ -580,10 +580,17 @@ fn snr_db(
             } else {
                 to.saturating_sub(half_window)
             };
-            let room = loudness[first.min(last)..last]
-                .iter()
-                .map(|&db| f64::from(db));
-            pauses.extend(room.filter(|&db| db > NO_ROOM_DBFS));
+            let pause = &loudness[first.min(last)..last];
+            // Nor those whose windows reach into digital silence: of what a
+            // gate lets through before it closes, the last frame is all but
+            // silent, and passed for a quiet room.
+            let reach = 2 * half_window;
+            let whole = |&at: &usize| {
+                let near = at.saturating_sub(reach)..(at + reach + 1).min(pause.len());
+                pause[near].iter().all(|&db| f64::from(db) > NO_ROOM_DBFS)
+            };
+            let room = (0..pause.len()).filter(whole);
+            pauses.extend(room.map(|at| f64::from(pause[at])));
         }
         from = to;
     }

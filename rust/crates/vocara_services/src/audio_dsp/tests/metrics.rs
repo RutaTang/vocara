@@ -700,9 +700,14 @@ fn a_noisy_room_is_told_with_pauses_and_without() {
         assert!(m.is_low_snr(), "{pause}: {} dB", m.snr_db);
         assert!(m.snr_db > 4.0, "{pause}: {} dB", m.snr_db);
     }
+    // The last frame let through before a gate closed passed for the room.
     let (singing, level) = swelling(4.0, 0.25);
-    let m = in_noise(&singing, |i| if level[i] > 0.0 { room } else { 0.0 });
-    assert!(m.is_low_snr(), "pauses cut: {} dB", m.snr_db);
+    for ms in [0, 2, 8, 20, 100] {
+        let open = ms * SR as usize / 1000;
+        let sung = |i: usize| level[i.saturating_sub(open)..=i].iter().any(|v| *v > 0.0);
+        let m = in_noise(&singing, |i| if sung(i) { room } else { 0.0 });
+        assert!(m.is_low_snr(), "cut after {ms} ms: {} dB", m.snr_db);
+    }
 }
 
 /// A breathy voice's breath swells with it, and a long hiss is far louder
