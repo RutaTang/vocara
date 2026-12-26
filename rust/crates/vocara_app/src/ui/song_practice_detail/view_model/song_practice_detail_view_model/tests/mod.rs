@@ -431,9 +431,9 @@ impl TechniqueRepository for FakeTechRepo {
 pub(super) struct FakeFiles {
     pub events: Arc<Mutex<Vec<String>>>,
     pub imports: AtomicUsize,
-    /// When set, the next import fails reading its source (moved, a
-    /// disconnected drive).
-    pub fail_next_read: Mutex<bool>,
+    /// When set, the next import fails with it, reading its source (moved, a
+    /// disconnected drive) or writing its copy.
+    pub fail_next_import: Mutex<Option<std::io::ErrorKind>>,
     /// Paths `is_app_storage` claims.
     pub app_storage: Mutex<Vec<String>>,
 }
@@ -443,7 +443,7 @@ impl FakeFiles {
         Arc::new(FakeFiles {
             events,
             imports: AtomicUsize::new(0),
-            fail_next_read: Mutex::new(false),
+            fail_next_import: Mutex::new(None),
             app_storage: Mutex::new(Vec::new()),
         })
     }
@@ -455,10 +455,8 @@ impl AudioFiles for FakeFiles {
         _practice_id: &str,
         _source_path: &str,
     ) -> Result<String, AudioFileError> {
-        if std::mem::take(&mut *guard(&self.fail_next_read)) {
-            return Err(AudioFileError::Io(std::io::Error::other(
-                "Cannot open file",
-            )));
+        if let Some(kind) = guard(&self.fail_next_import).take() {
+            return Err(AudioFileError::Io(kind.into()));
         }
         Ok(format!(
             "/import/{}.wav",

@@ -350,7 +350,7 @@ pub(super) fn import_prepared(
             if !Path::new(source_path).exists() {
                 return Err(Failure::Said("The file couldn\u{2019}t be read.".into()));
             }
-            return Err(Failure::Other(e.to_string()));
+            return Err(Failure::from_io(&e));
         }
         Err(e) => return Err(Failure::from_files(&e)),
     };

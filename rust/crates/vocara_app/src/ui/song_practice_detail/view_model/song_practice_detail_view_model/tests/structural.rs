@@ -247,7 +247,7 @@ fn the_length_check_runs_off_the_ui_thread() {
 #[test]
 fn a_file_that_cannot_be_read_says_so() {
     let (f, mut s) = Fixture::open(Setup::default());
-    *guard(&f.files.fail_next_read) = true;
+    *guard(&f.files.fail_next_import) = Some(std::io::ErrorKind::NotFound);
     let call = s.call(|vm| vm.add_vocal_take("/src/gone.wav"));
     s.await_reply(call);
     assert_eq!(s.toasts, ["The file couldn\u{2019}t be read."]);
@@ -260,11 +260,13 @@ fn a_failed_write_does_not_blame_the_file() {
     let source = dir.path().join("take.wav");
     std::fs::write(&source, [1u8, 2]).expect("a source");
     let (f, mut s) = Fixture::open(Setup::default());
-    *guard(&f.files.fail_next_read) = true;
+    *guard(&f.files.fail_next_import) = Some(std::io::ErrorKind::StorageFull);
     let call = s.call(|vm| vm.add_vocal_take(&source.to_string_lossy()));
     s.await_reply(call);
-    assert_eq!(s.toasts.len(), 1);
-    assert_ne!(s.toasts[0], "The file couldn\u{2019}t be read.");
+    assert_eq!(
+        s.toasts,
+        ["The disk is full. Make some room on the disk, then try again."]
+    );
 }
 
 // --- Parallel paths kept consistent --------------------------------------------------
