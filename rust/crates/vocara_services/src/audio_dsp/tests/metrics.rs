@@ -13,7 +13,6 @@ use vocara_model::models::voice_metrics::{
 use super::super::lpc::ordered_formants;
 use super::super::{
     compute_spectrogram, compute_voice_metrics, AnalysisParams, StreamingTakeAnalyzer,
-    MAX_ANALYSIS_SAMPLE_RATE,
 };
 use super::support::{
     assert_bits_eq, assert_close, assert_scalar_eq, finite_sorted, median, noise, sung_vowel,
@@ -217,29 +216,19 @@ fn loudness_tracks_signal_amplitude() {
 }
 
 #[test]
-fn max_analysis_sample_rate_pins_the_yin_envelope() {
-    // Voiced at the ceiling, structurally unvoiced past the dead bound. The
-    // YIN slice spans fftSize / sampleRate seconds while the fmin search lag
-    // is a fixed 1/63 s, so past ~129 kHz yin_pitch bails out unvoiced for
-    // EVERY frame regardless of content — the reason the admission gate
-    // refuses rates above MAX_ANALYSIS_SAMPLE_RATE.
+fn a_window_too_short_for_the_lowest_pitch_voices_nothing() {
+    // The YIN slice spans fftSize / sampleRate seconds while the fmin search
+    // lag is a fixed 1/63 s, so past ~129 kHz yin_pitch bails out unvoiced for
+    // EVERY frame regardless of content — the reason a take of a high rate is
+    // brought down before its analysis (spectrogram_service).
     let tone = |sr: i64| -> Vec<f32> {
         (0..sr as usize)
             .map(|i| (0.6 * (2.0 * PI * 220.0 * i as f64 / sr as f64).sin()) as f32)
             .collect()
     };
     let voiced = |m: &VoiceMetrics| m.f0.iter().filter(|f| !f.is_nan()).count();
-    let at_ceiling = metrics(&tone(MAX_ANALYSIS_SAMPLE_RATE), MAX_ANALYSIS_SAMPLE_RATE);
-    assert!(
-        voiced(&at_ceiling) > 0,
-        "the admitted envelope must actually be analyzable"
-    );
-    let dead = metrics(&tone(192000), 192000);
-    assert_eq!(
-        voiced(&dead),
-        0,
-        "192 kHz is past the structural dead bound — what the gate refuses"
-    );
+    assert!(voiced(&metrics(&tone(96000), 96000)) > 0);
+    assert_eq!(voiced(&metrics(&tone(192000), 192000)), 0);
 }
 
 #[test]
