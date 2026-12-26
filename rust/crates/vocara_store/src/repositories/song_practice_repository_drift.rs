@@ -2005,6 +2005,14 @@ impl SongPracticeRepository for SongPracticeRepositoryDrift {
         Ok(assets.iter().any(|a| self.assets.resolve_row(a).is_some()))
     }
 
+    fn perhaps_altered(&self, paths: &[String]) -> Result<Vec<String>> {
+        self.assets.perhaps_altered(paths)
+    }
+
+    fn is_altered(&self, path: &str) -> Result<bool> {
+        self.assets.is_altered(path)
+    }
+
     fn create_practice(&self, title: &str) -> Result<SongPractice> {
         let now = DateTime::now();
         let trimmed = name::one_line(title);

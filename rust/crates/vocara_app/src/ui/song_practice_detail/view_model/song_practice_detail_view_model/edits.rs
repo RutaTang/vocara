@@ -8,7 +8,7 @@
 //! gate's `onError` said it. Its state moves along with it from step to step
 //! ([`EditStep`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use vocara_model::models::audio_fx::TrackFx;
@@ -32,6 +32,7 @@ use vocara_services::waveform_service::WaveformResult;
 
 use super::super::playback_controller::PlaybackController;
 use super::super::recording_controller::RecordingOp;
+use super::files::Measured;
 use super::jobs::{self, Failure, JoinedFile, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
@@ -320,7 +321,7 @@ pub(super) enum EditStep {
         clip_id: String,
         path: String,
         queue: VecDeque<(String, String)>,
-        analyzed: HashMap<String, WaveformResult>,
+        analyzed: HashMap<String, Measured>,
     },
     ReanalyzeSaved {
         track_id: String,
@@ -605,8 +606,8 @@ impl SongPracticeDetailViewModel {
                 queue,
                 mut analyzed,
             } => match output {
-                Output::Analyzed(Ok(w)) => {
-                    analyzed.insert(clip_id, w);
+                Output::Analyzed(Ok(measured)) => {
+                    analyzed.insert(clip_id, measured);
                     // Same path, possibly new bytes: redo a compute still in
                     // flight.
                     self.analysis.evict_analysis(&path, true);
@@ -2098,7 +2099,12 @@ impl SongPracticeDetailViewModel {
             .map(|c| (c.id.clone(), c.audio_file_path.clone()))
             .collect();
         let edits = Arc::clone(&self.c.edits);
+        let analyze = Arc::clone(&self.c.analyze);
+        let repo = Arc::clone(&self.c.repository);
         let practice_id = self.c.practice_id.clone();
+        let paths: Vec<String> = clips.iter().map(|c| c.audio_file_path.clone()).collect();
+        let is_drawn = |path: &&String| self.c.drawn.contains_key(*path);
+        let mut altered: HashSet<String> = paths.iter().filter(is_drawn).cloned().collect();
         self.c.job(
             JobKind::Duplicate,
             Pending::Edit(Box::new(EditStep::DuplicateCopied {
@@ -2106,7 +2112,12 @@ impl SongPracticeDetailViewModel {
                 clips,
                 picks: self.c.user_selections,
             })),
-            move || Output::Duplicated(jobs::duplicate_clips(&*edits, &practice_id, &pairs)),
+            move || {
+                altered.extend(repo.perhaps_altered(&paths).unwrap_or_default());
+                let copied =
+                    jobs::duplicate_clips(&*edits, &*analyze, &practice_id, &pairs, &altered);
+                Output::Duplicated(copied)
+            },
         );
         self.finish()
     }
@@ -2151,14 +2162,19 @@ impl SongPracticeDetailViewModel {
         let mut copies = Vec::new();
         for (clip_id, dest) in &duplicated.copies {
             if let Some(c) = clips.iter().find(|c| &c.id == clip_id) {
+                let (duration_ms, waveform_peaks) = match duplicated.measured.get(clip_id) {
+                    Some(Some(w)) => (w.duration_ms, w.peaks.clone()),
+                    Some(None) => (c.duration_ms, Vec::new()),
+                    None => (c.duration_ms, c.waveform_peaks.clone()),
+                };
                 copy_of.insert(
                     clip_id.clone(),
                     AudioClip {
                         id: new_id(),
                         audio_file_path: dest.clone(),
-                        duration_ms: c.duration_ms,
+                        duration_ms,
                         start_ms: c.start_ms,
-                        waveform_peaks: c.waveform_peaks.clone(),
+                        waveform_peaks,
                     },
                 );
             }
@@ -3076,10 +3092,11 @@ impl SongPracticeDetailViewModel {
         &mut self,
         track_id: String,
         mut queue: VecDeque<(String, String)>,
-        analyzed: HashMap<String, WaveformResult>,
+        mut analyzed: HashMap<String, Measured>,
     ) {
         if let Some((clip_id, path)) = queue.pop_front() {
             let analyze = Arc::clone(&self.c.analyze);
+            let repo = Arc::clone(&self.c.repository);
             let target = path.clone();
             self.c.job(
                 JobKind::Analyze,
@@ -3090,7 +3107,13 @@ impl SongPracticeDetailViewModel {
                     queue,
                     analyzed,
                 })),
-                move || Output::Analyzed(jobs::analyze_said(&*analyze, &target)),
+                move || {
+                    let waveform = jobs::analyze_said(&*analyze, &target);
+                    Output::Analyzed(waveform.map(|waveform| Measured {
+                        waveform,
+                        own: !repo.is_altered(&target).unwrap_or(false),
+                    }))
+                },
             );
             return;
         }
@@ -3099,9 +3122,8 @@ impl SongPracticeDetailViewModel {
                 .clips
                 .iter()
                 .map(|c| match analyzed.get(&c.id) {
-                    Some(w) => AudioClip {
-                        duration_ms: w.duration_ms,
-                        waveform_peaks: w.peaks.clone(),
+                    Some(of) => AudioClip {
+                        duration_ms: of.waveform.duration_ms,
                         ..c.clone()
                     },
                     None => c.clone(),
@@ -3109,6 +3131,14 @@ impl SongPracticeDetailViewModel {
                 .collect(),
             ..t.clone()
         });
+        if let Some(live) = self.c.track_by_id(&track_id) {
+            let of_file = |c: &AudioClip| {
+                let of = analyzed.remove(&c.id)?;
+                Some((c.audio_file_path.clone(), of))
+            };
+            let measured = live.clips.iter().filter_map(of_file).collect();
+            self.redraw_waveforms(measured);
+        }
         self.save(SaveThen::Edit(Box::new(EditStep::ReanalyzeSaved {
             track_id,
         })));

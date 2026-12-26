@@ -11,6 +11,12 @@
 //! about to matter: as the window gets its focus back, a page on top of this
 //! one is left, playback or a take starts, and where an analysis found its
 //! file changed under it.
+//!
+//! The store keeps a waveform by what was imported, for every song that has
+//! the same audio and for Home: that of a file with something else in it is
+//! drawn on this page ([`Core::drawn`]) and never kept, or it stood there
+//! still once the right file was back. So such a file is told as the song is
+//! opened, by its length and time, and measured again.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -22,8 +28,8 @@ use vocara_store::db::AssetStore;
 
 use super::super::analysis_cache::{file_at, FileStamp};
 use super::jobs::{self, Output};
-use super::persist::{Pending, ReloadThen, ResyncThen, SaveThen};
-use super::{take_in_flight, Effect, JobKind, SongPracticeDetailViewModel};
+use super::persist::{Pending, ReloadThen, ResyncThen};
+use super::{take_in_flight, Core, Effect, JobKind, SongPracticeDetailViewModel};
 
 /// What is known of the song's files, by path.
 #[derive(Default)]
@@ -55,11 +61,19 @@ impl SongFiles {
     }
 }
 
-/// What a look found: each file by its path, and whether one that was
-/// missing is back.
+/// What a look found: each file by its path, those first looked at that may
+/// hold something else than was imported, and whether one that was missing is
+/// back.
 pub(super) struct FilesLook {
     files: Vec<(String, FileStamp)>,
+    perhaps_altered: Vec<String>,
     back: bool,
+}
+
+/// A file's waveform, and whether the file holds what was imported.
+pub(super) struct Measured {
+    pub waveform: WaveformResult,
+    pub own: bool,
 }
 
 /// The paths `p`'s clips play, each once.
@@ -94,6 +108,63 @@ fn peaks_over(w: &WaveformResult, clip_ms: i64) -> Vec<f64> {
         .collect()
 }
 
+/// `p` with the waveforms `peaks_of` its clips where it gives any; `None` if
+/// that changes nothing.
+fn with_waveforms(
+    p: &SongPractice,
+    peaks_of: impl Fn(&AudioClip) -> Option<Vec<f64>>,
+) -> Option<SongPractice> {
+    let mut changed = false;
+    let mut draw = |t: &Arc<AudioTrack>| {
+        let mut clips = Vec::new();
+        for (i, c) in t.clips.iter().enumerate() {
+            let Some(peaks) = peaks_of(c).filter(|peaks| *peaks != c.waveform_peaks) else {
+                continue;
+            };
+            if clips.is_empty() {
+                clips.clone_from(&t.clips);
+            }
+            clips[i].waveform_peaks = peaks;
+        }
+        if clips.is_empty() {
+            return Arc::clone(t);
+        }
+        changed = true;
+        Arc::new(AudioTrack {
+            clips,
+            ..(**t).clone()
+        })
+    };
+    let next = SongPractice {
+        accompaniment: p.accompaniment.as_ref().map(&mut draw),
+        reference: p.reference.as_ref().map(&mut draw),
+        vocal_tracks: p.vocal_tracks.iter().map(&mut draw).collect(),
+        ..p.clone()
+    };
+    changed.then_some(next)
+}
+
+impl Core {
+    /// `p`, as the store has it, with the waveforms of the files that hold
+    /// something else than was imported ([`Core::drawn`]).
+    pub(super) fn as_drawn(&self, p: SongPractice) -> SongPractice {
+        let drawn = with_waveforms(&p, |c| {
+            let of = self.drawn.get(&c.audio_file_path)?;
+            Some(peaks_over(of, c.duration_ms))
+        });
+        drawn.unwrap_or(p)
+    }
+
+    /// `p` without them, as a save sends it, which keeps no waveform for a
+    /// clip that has none; `None` if it has none of them.
+    pub(super) fn without_drawn(&self, p: &SongPractice) -> Option<SongPractice> {
+        with_waveforms(p, |c| {
+            let drawn = self.drawn.contains_key(&c.audio_file_path);
+            drawn.then(Vec::new)
+        })
+    }
+}
+
 impl SongPracticeDetailViewModel {
     /// Looks at the song's audio files again: what is shown is to be of the
     /// files that are there. To be called when they may have changed (see the
@@ -115,11 +186,17 @@ impl SongPracticeDetailViewModel {
         self.files.looking = true;
         self.files.due = false;
         let mut files = Vec::new();
+        let mut new = Vec::new();
         let mut missing = Vec::new();
         for path in paths_of(p) {
             match AssetStore::asset_id_of(path) {
                 Some(id) => missing.push(id.to_string()),
-                None => files.push(path.to_string()),
+                None => {
+                    files.push(path.to_string());
+                    if !self.files.seen.contains_key(path) {
+                        new.push(path.to_string());
+                    }
+                }
             }
         }
         let repo = Arc::clone(&self.c.repository);
@@ -130,6 +207,7 @@ impl SongPracticeDetailViewModel {
             });
             Output::Files(FilesLook {
                 files: files.collect(),
+                perhaps_altered: repo.perhaps_altered(&new).unwrap_or_default(),
                 back: !missing.is_empty() && repo.any_audio_here(&missing).unwrap_or(false),
             })
         });
@@ -144,7 +222,12 @@ impl SongPracticeDetailViewModel {
     /// A look landed.
     pub(super) fn looked(&mut self, output: Output) {
         self.files.looking = false;
-        let Output::Files(FilesLook { files, back }) = output else {
+        let Output::Files(FilesLook {
+            files,
+            perhaps_altered,
+            back,
+        }) = output
+        else {
             return;
         };
         let known = &mut self.files;
@@ -163,6 +246,9 @@ impl SongPracticeDetailViewModel {
                     }
                 }
             }
+        }
+        if !perhaps_altered.is_empty() {
+            self.measure(perhaps_altered, true);
         }
         if gone.is_empty() && changed.is_empty() && !back {
             return;
@@ -194,10 +280,21 @@ impl SongPracticeDetailViewModel {
         // Played from the file as it was opened.
         self.c.engine.restage();
         self.resync(ResyncThen::Reload(ReloadThen::Nothing));
+        self.measure(changed.into_iter().map(|(path, _)| path).collect(), false);
+    }
+
+    /// Has the waveforms of the files at `paths` made, to be drawn: with
+    /// `if_altered`, only of those that turn out to hold something else than
+    /// was imported.
+    fn measure(&mut self, paths: Vec<String>, if_altered: bool) {
         let analyze = Arc::clone(&self.c.analyze);
+        let repo = Arc::clone(&self.c.repository);
         self.c
             .job(JobKind::Analyze, Pending::FileWaveforms, move || {
-                let measured = changed.into_iter().filter_map(|(path, _)| {
+                let measured = paths.into_iter().filter_map(|path| {
+                    if if_altered && !repo.is_altered(&path).unwrap_or(false) {
+                        return None;
+                    }
                     // One that can't be read keeps the waveform it had: its
                     // analysis says why there is none.
                     let waveform = jobs::analyze_said(&*analyze, &path).ok()?;
@@ -271,61 +368,61 @@ impl SongPracticeDetailViewModel {
             self.look();
         }
         let made = std::mem::take(&mut self.files.waveforms);
-        self.draw_waveforms(&made);
+        self.draw_waveforms(made);
     }
 
-    /// Puts the waveforms `made` in the clips that play their files, and saves
-    /// them, so that the song opens on them too: the store keeps a waveform
-    /// by what was imported, whatever lies at the path since.
-    fn draw_waveforms(&mut self, made: &HashMap<String, WaveformResult>) {
+    /// Puts the waveforms `made` in the clips that play their files. The song
+    /// is at rest and stays so: nothing of it is there to be saved.
+    fn draw_waveforms(&mut self, made: HashMap<String, WaveformResult>) {
+        if made.is_empty() {
+            return;
+        }
+        self.c.drawn.extend(made);
         let Some(p) = self.c.practice.as_deref() else {
             return;
         };
-        let mut drawn = false;
-        let mut draw = |t: &Arc<AudioTrack>| {
-            let clips: Vec<AudioClip> = t
-                .clips
-                .iter()
-                .map(|c| match made.get(&c.audio_file_path) {
-                    Some(w) => AudioClip {
-                        waveform_peaks: peaks_over(w, c.duration_ms),
-                        ..c.clone()
-                    },
-                    None => c.clone(),
-                })
-                .collect();
-            if clips == t.clips {
-                return Arc::clone(t);
-            }
-            drawn = true;
-            Arc::new(AudioTrack {
-                clips,
-                ..(**t).clone()
-            })
-        };
-        let next = SongPractice {
-            accompaniment: p.accompaniment.as_ref().map(&mut draw),
-            reference: p.reference.as_ref().map(&mut draw),
-            vocal_tracks: p.vocal_tracks.iter().map(&mut draw).collect(),
-            ..p.clone()
-        };
-        if !drawn {
-            return;
-        }
+        let next = self.c.as_drawn(p.clone());
         self.c.set_practice(next);
+        self.c.persisted = self.c.practice.clone();
         self.c.notify();
-        self.save(SaveThen::Nothing);
+    }
+
+    /// Puts the waveforms `measured` of files, by path, in the clips that play
+    /// them, for the save that follows: it keeps those of the files that hold
+    /// what was imported.
+    pub(super) fn redraw_waveforms(&mut self, measured: HashMap<String, Measured>) {
+        let Some(p) = self.c.practice.clone() else {
+            return;
+        };
+        let own = |c: &AudioClip| {
+            let of = measured.get(&c.audio_file_path).filter(|of| of.own)?;
+            Some(of.waveform.peaks.clone())
+        };
+        let next = with_waveforms(&p, own).unwrap_or_else(|| (*p).clone());
+        for (path, of) in measured {
+            if of.own {
+                self.c.drawn.remove(&path);
+            } else {
+                self.c.drawn.insert(path, of.waveform);
+            }
+        }
+        self.c.set_practice(self.c.as_drawn(next));
     }
 
     /// Whether the song holds nothing unsaved and nothing is changing it: it
-    /// can be read again, and what else is known of its files taken in.
+    /// can be read again, and what else is known of its files taken in. While
+    /// it is being read again it is not: what was read is dropped if the page
+    /// shows another practice by then.
     fn is_at_rest(&self) -> bool {
         let c = &self.c;
+        let mut waited_for = c.pending.values();
+        let read_again = waited_for.any(|p| matches!(p, Pending::Reload { .. }));
         let unchanged = match (&c.practice, &c.persisted) {
             (Some(current), Some(persisted)) => Arc::ptr_eq(current, persisted),
             _ => false,
         };
         unchanged
+            && !read_again
             && !c.disposed
             && !c.load_running
             && !c.saving

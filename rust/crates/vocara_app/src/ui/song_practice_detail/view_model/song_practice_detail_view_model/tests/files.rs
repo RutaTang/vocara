@@ -2,9 +2,11 @@
 //! end to end on the real store. What a file "holds" is a number: its
 //! analysis is that many frames long, and its waveform that high.
 
+use vocara_services::audio_file_service::AudioFileService;
+
 use super::super::super::analysis_cache::tests::{metrics, spec};
 use super::super::super::analysis_cache::DockTab;
-use super::save_base::Library;
+use super::save_base::{remote, Library};
 use super::*;
 
 fn held(path: &str) -> Option<usize> {
@@ -13,6 +15,18 @@ fn held(path: &str) -> Option<usize> {
 
 fn put(path: &str, n: usize) {
     std::fs::write(path, n.to_string()).expect("written");
+}
+
+/// Makes the file at `path` one written `secs` from now.
+fn written_in(path: &str, secs: u64) {
+    let file = std::fs::File::options().write(true).open(path);
+    let at = std::time::SystemTime::now() + Duration::from_secs(secs);
+    file.expect("the file").set_modified(at).expect("its time");
+}
+
+/// The waveform of a file that holds `n`.
+fn wave(n: usize) -> Vec<f64> {
+    vec![n as f64 / 1000.0; 4]
 }
 
 /// Analyses of what the file held as it was read.
@@ -83,6 +97,8 @@ struct Open {
     spectro: Arc<ReadsFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    /// The waveforms measured.
+    measures: Arc<AtomicUsize>,
 }
 
 impl Open {
@@ -95,12 +111,10 @@ impl Open {
     /// The same, its analysis still to land.
     fn unread() -> (Open, Screen) {
         let lib = Library::new();
-        let p = lib.seed_with_backing(1000, 1000);
+        let p = lib.seed_of_files(("20", 1000, wave(20)), ("10", 1000, wave(10)));
         let path = |t: &AudioTrack| t.clips[0].audio_file_path.clone();
         let voice = path(&p.vocal_tracks[0]);
         let backing = path(p.accompaniment.as_ref().expect("the backing"));
-        put(&voice, 20);
-        put(&backing, 10);
         let o = Open {
             id: p.id.clone(),
             take: p.vocal_tracks[0].id.clone(),
@@ -109,6 +123,7 @@ impl Open {
             spectro: Arc::default(),
             engine: Arc::default(),
             finalizer: Arc::new(RecordingFinalizer::for_testing()),
+            measures: Arc::default(),
             lib,
         };
         let mut s = o.open(Arc::clone(&o.lib.repo) as Arc<dyn SongPracticeRepository>);
@@ -119,7 +134,22 @@ impl Open {
         (o, s)
     }
 
+    /// The song, or another over the same library, opened anew.
+    fn opened(&self, id: &str) -> Screen {
+        self.open_song(
+            id,
+            Arc::clone(&self.lib.repo) as Arc<dyn SongPracticeRepository>,
+        )
+    }
+
     fn open(&self, repository: Arc<dyn SongPracticeRepository>) -> Screen {
+        self.open_song(&self.id, repository)
+    }
+
+    fn open_song(&self, id: &str, repository: Arc<dyn SongPracticeRepository>) -> Screen {
+        let storage = LocalStorageService::with_root(&self.lib.root);
+        let files = Arc::new(AudioFileService::new(Arc::new(storage)));
+        let measures = Arc::clone(&self.measures);
         let deps = Deps {
             repository,
             technique_repository: Arc::new(FakeTechRepo::default()),
@@ -132,19 +162,20 @@ impl Open {
             engine: Some(EngineHandle::Other(
                 Arc::clone(&self.engine) as Arc<dyn PlaybackEngine>
             )),
-            edits: Some(Arc::new(FakeEdits::default())),
+            edits: Some(Arc::new(AudioEditService::new(files))),
             finalizer: Some(Arc::clone(&self.finalizer)),
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
-            analyze: Some(Arc::new(|path: &str| {
+            analyze: Some(Arc::new(move |path: &str| {
                 let n = held(path).ok_or("unreadable")?;
+                measures.fetch_add(1, Ordering::SeqCst);
                 Ok(WaveformResult {
-                    peaks: vec![n as f64 / 1000.0; 4],
+                    peaks: wave(n),
                     duration_ms: 1000,
                 })
             })),
             ..Options::default()
         };
-        let mut s = Screen::open(deps, &self.id, options);
+        let mut s = Screen::open(deps, id, options);
         s.settle();
         s
     }
@@ -171,10 +202,17 @@ impl Open {
         s.track(&self.take).clips[0].waveform_peaks.clone()
     }
 
-    /// And as the next opening draws them.
+    /// And as the store keeps them, for every song with that audio and for
+    /// Home, whose card shows as much.
     fn kept(&self) -> Vec<f64> {
         let p = self.lib.load(&self.id).aggregate;
-        p.vocal_tracks[0].clips[0].waveform_peaks.clone()
+        let kept = p.vocal_tracks[0].clips[0].waveform_peaks.clone();
+        let previews = self.lib.repo.list_practice_previews().expect("read");
+        let card = previews.iter().find(|p| p.id == self.id).expect("its card");
+        let highest = card.peaks.iter().copied().fold(0.0, f32::max);
+        assert_eq!(f64::from(highest), kept.iter().copied().fold(0.0, f64::max));
+        // Kept as 32-bit floats.
+        kept.iter().map(|p| (p * 1e6).round() / 1e6).collect()
     }
 
     fn path(&self, s: &Screen) -> String {
@@ -208,8 +246,8 @@ fn a_file_replaced_as_it_is_analyzed_is_shown_as_it_is_now() {
     s.settle();
     assert_eq!(o.shown(&s), Some(250));
     // Nobody looked but the analysis.
-    assert_eq!(o.drawn(&s), [0.25; 4], "nor is its waveform the old one's");
-    assert_eq!(o.kept(), [0.25; 4], "nor as the song is opened again");
+    assert_eq!(o.drawn(&s), wave(250), "nor is its waveform the old one's");
+    assert_eq!(o.kept(), wave(20), "but that is kept, of what was imported");
 }
 
 #[test]
@@ -228,8 +266,8 @@ fn a_file_replaced_under_an_open_song_is_shown_as_it_is_once_looked_at() {
     s.act(|vm| vm.look_at_files());
     s.settle();
     assert_eq!(o.shown(&s), Some(250));
-    assert_eq!(o.drawn(&s), [0.25; 4]);
-    assert_eq!(o.kept(), [0.25; 4]);
+    assert_eq!(o.drawn(&s), wave(250));
+    assert_eq!(o.kept(), wave(20));
     assert_eq!(computes(), before + 1, "once");
     assert!(o.engine.syncs() > syncs, "and played as it is");
     assert_eq!(s.toasts, Vec::<String>::new());
@@ -268,7 +306,7 @@ fn a_file_gone_from_an_open_song_is_missing_and_back_when_it_is() {
     s.act(|vm| vm.look_at_files());
     s.settle();
     assert_eq!(o.shown(&s), Some(250));
-    assert_eq!(o.drawn(&s), [0.25; 4]);
+    assert_eq!(o.drawn(&s), wave(250));
 }
 
 // Gone before its analysis read it: the tabs said so, and went on saying it
@@ -327,12 +365,12 @@ fn a_change_found_during_an_edit_is_taken_in_after_it() {
     s.act(|vm| vm.look_at_files());
     s.settle();
     assert_eq!(s.track(&take).volume, 0.5, "it stays where it is held");
-    assert_eq!(o.kept(), Vec::<f64>::new(), "nothing is saved of it");
+    assert_eq!(o.drawn(&s).len(), 4);
     s.act(|vm| vm.mixer_do(|m, _| m.commit_track_volume()));
     s.settle();
     assert_eq!(s.track(&take).volume, 0.5);
     assert_eq!(o.shown(&s), Some(250));
-    assert_eq!(o.kept(), [0.25; 4]);
+    assert_eq!(o.drawn(&s), wave(250));
     s.act(|vm| vm.toggle_play());
     assert_eq!(
         s.toasts,
@@ -353,4 +391,180 @@ fn a_song_that_can_not_be_read_again_is_left_as_it_is() {
     }
     assert!(!s.vm.has_work_in_flight());
     assert_eq!(o.path(&s), o.voice);
+}
+
+// Its waveform was kept as that of the audio that belongs there, and nothing
+// measured that again: it stood in the song, in every other with the same
+// audio and on Home's card.
+#[test]
+fn a_file_put_right_while_its_song_is_closed_is_drawn_as_it_is() {
+    let (o, mut s) = Open::new();
+    let other = o
+        .lib
+        .seed_of_files(("20", 1000, wave(20)), ("10", 1000, wave(10)));
+    let take_of = |s: &Screen| s.practice().vocal_tracks[0].clips[0].clone();
+    let aside = format!("{}.aside", o.voice);
+    std::fs::rename(&o.voice, &aside).expect("moved away");
+    put(&o.voice, 250);
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!(o.drawn(&s), wave(250), "as it is, while it is that one");
+    // Nor does a later save keep it.
+    let take = o.take.clone();
+    s.act(|vm| vm.rename_track(&take, "Renamed"));
+    s.settle();
+    assert_eq!(s.track(&take).display_name, "Renamed");
+    assert_eq!(o.drawn(&s), wave(250));
+    assert_eq!(o.kept(), wave(20));
+    drop(s);
+
+    // The other song with that audio shows what lies there, too.
+    let s = o.opened(&other.id);
+    assert_eq!(take_of(&s).audio_file_path, o.voice, "one file for both");
+    assert_eq!(take_of(&s).waveform_peaks, wave(250));
+    drop(s);
+
+    std::fs::rename(&aside, &o.voice).expect("put right");
+    for id in [&o.id, &other.id] {
+        let s = o.opened(id);
+        assert_eq!(
+            o.lib.load(id).aggregate.vocal_tracks,
+            s.practice().vocal_tracks
+        );
+        assert!((take_of(&s).waveform_peaks[0] - 0.02).abs() < 1e-6);
+    }
+}
+
+// The store has another waveform for it, which each of them brings.
+#[test]
+fn what_a_file_shows_stays_as_the_song_is_read_again_and_as_a_save_fails() {
+    let (o, mut s) = Open::new();
+    put(&o.voice, 250);
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    s.act(|vm| vm.on_remote_applied(&remote(&o.id)));
+    s.settle();
+    assert_eq!(o.drawn(&s), wave(250));
+
+    o.lib.refuse_writes();
+    let take = o.take.clone();
+    s.act(|vm| vm.rename_track(&take, "Renamed"));
+    s.settle();
+    assert_eq!(s.track(&take).display_name, "Take 1", "taken back");
+    assert_eq!(o.drawn(&s), wave(250));
+}
+
+// Nothing of it is kept, so it is told as the song is opened: by its length,
+// or by its time if it is as long.
+#[test]
+fn a_file_replaced_for_good_is_drawn_as_it_is_each_time_its_song_is_opened() {
+    for n in [250, 30] {
+        let (o, mut s) = Open::new();
+        put(&o.voice, n);
+        written_in(&o.voice, 60);
+        s.act(|vm| vm.look_at_files());
+        s.settle();
+        assert_eq!(o.drawn(&s), wave(n), "{n}: at once");
+        drop(s);
+        for _ in 0..2 {
+            let mut s = o.opened(&o.id);
+            assert_eq!(o.drawn(&s), wave(n), "{n}: opened again");
+            assert!(!s.vm.has_work_in_flight());
+            s.act(|vm| vm.look_at_files());
+            s.settle();
+            assert_eq!(s.toasts, Vec::<String>::new());
+            assert_eq!(o.kept(), wave(20), "{n}");
+        }
+    }
+}
+
+// A library copied to another disk can have new times throughout.
+#[test]
+fn a_file_that_holds_what_was_imported_is_not_measured_again() {
+    let (o, s) = Open::new();
+    drop(s);
+    written_in(&o.voice, 60);
+    let s = o.opened(&o.id);
+    assert_eq!(
+        s.track(&o.take).clips,
+        o.lib.load(&o.id).aggregate.vocal_tracks[0].clips
+    );
+    assert_eq!(o.measures.load(Ordering::SeqCst), 0);
+}
+
+// It is asked for by the user, and shows what lies there. What it keeps is
+// still of the audio that belongs there.
+#[test]
+fn reanalyzing_a_take_keeps_its_waveform_only_if_its_file_is_its_own() {
+    let (o, mut s) = Open::new();
+    let take = o.take.clone();
+    let aside = format!("{}.aside", o.voice);
+    std::fs::rename(&o.voice, &aside).expect("moved away");
+    put(&o.voice, 250);
+    s.act(|vm| vm.reanalyze_track(&take));
+    s.settle();
+    assert_eq!(o.drawn(&s), wave(250));
+    assert_eq!(o.kept(), wave(20));
+
+    // A wrong one an earlier version kept.
+    let mut wrong = o.lib.load(&o.id).aggregate;
+    let mut of = (*wrong.vocal_tracks[0]).clone();
+    of.clips[0].waveform_peaks = wave(250);
+    wrong.vocal_tracks = vec![Arc::new(of)];
+    o.lib.repo.save_practice(&wrong).expect("saved");
+    assert_eq!(o.kept(), wave(250));
+    std::fs::rename(&aside, &o.voice).expect("put right");
+    s.act(|vm| vm.reanalyze_track(&take));
+    s.settle();
+    assert_eq!((o.drawn(&s), o.kept()), (o.drawn(&s), wave(20)));
+    assert!((o.drawn(&s)[0] - 0.02).abs() < 1e-6);
+}
+
+// A copy is a file of its own, of what lay there: with the source's waveform
+// it kept one that was not of it.
+#[test]
+fn a_copy_of_a_take_has_the_waveform_of_what_was_copied() {
+    for looked in [true, false] {
+        let (o, mut s) = Open::new();
+        let take = o.take.clone();
+        put(&o.voice, 250);
+        if looked {
+            s.act(|vm| vm.look_at_files());
+            s.settle();
+        }
+        s.act(|vm| vm.duplicate_track(&take));
+        s.settle();
+        let copy = Arc::clone(&s.practice().vocal_tracks[1]);
+        assert_eq!(held(&copy.clips[0].audio_file_path), Some(250));
+        assert!((copy.clips[0].waveform_peaks[0] - 0.25).abs() < 1e-6);
+        let kept = o.lib.load(&o.id).aggregate;
+        assert_eq!(kept.vocal_tracks[1].clips, copy.clips, "looked: {looked}");
+        assert_eq!(o.kept(), wave(20));
+    }
+}
+
+// What was read is dropped if the page shows another practice by then: a
+// sync's change was not shown until something else had the song read again.
+#[test]
+fn a_song_being_read_again_for_a_sync_takes_no_waveform_in_meanwhile() {
+    let (o, mut s) = Open::new();
+    let mut elsewhere = o.lib.load(&o.id).aggregate;
+    elsewhere.title = "Renamed elsewhere".into();
+    o.lib.repo.save_practice(&elsewhere).expect("saved");
+    let gate = Gate::new();
+    let parks = Arc::clone(&gate);
+    o.lib
+        .repo
+        .set_debug_load_hook(Some(Arc::new(move |_: &str| {
+            parks.wait();
+            Ok(())
+        })));
+    s.act(|vm| vm.on_remote_applied(&remote(&o.id)));
+    put(&o.voice, 250);
+    s.act(|vm| vm.look_at_files());
+    s.pump_until(|s| s.vm.files_were_looked_at() || o.drawn(s) == wave(250));
+    gate.open();
+    s.settle();
+    assert_eq!(s.practice().title, "Renamed elsewhere");
+    assert_eq!(o.drawn(&s), wave(250), "and the waveform once it was read");
 }

@@ -1035,6 +1035,10 @@ pub(super) struct Core {
     /// save's timeline goes out as is judged against it
     /// ([`Core::to_send`]).
     row_base: Option<Arc<SongPractice>>,
+    /// The waveforms of the files that hold something else than was imported,
+    /// by path: `practice` has them, for what is drawn, and no save sends
+    /// them ([`Core::to_send`]). The store's own are the original's.
+    drawn: HashMap<String, WaveformResult>,
     /// Per-row content hashes of the persisted practice as THIS view model
     /// last loaded or saved it — the BASE side of the repository's three-way
     /// save. Captured by the load, handed to every save, and replaced by the
@@ -1486,14 +1490,22 @@ impl Core {
         }
     }
 
-    /// What a save sends of `live`: its timeline goes with a change to the
+    /// What a save sends of `live`: no waveform of a file that holds
+    /// something else than was imported ([`Core::drawn`]), and its timeline
+    /// as [`Core::as_the_row_has_it`].
+    fn to_send(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
+        let sent = self.as_the_row_has_it(live);
+        self.without_drawn(&sent).map_or(sent, Arc::new)
+    }
+
+    /// `live`, with the timeline a save sends: it goes with a change to the
     /// rest of the practice's own row, but alone it is no reason to write
     /// that row, so it goes out with the row's own length while the rest of
     /// the row is as the base has it. Written alone, a delete's shorter
     /// timeline (or a take's longer one) rewrote the whole row under a
     /// fresh HLC, and the sync's last-write-wins on the row then dropped a
     /// lyric, title or mix edit made meanwhile on another device.
-    fn to_send(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
+    fn as_the_row_has_it(&self, live: &Arc<SongPractice>) -> Arc<SongPractice> {
         match self.row_base.as_deref() {
             Some(base)
                 if live.timeline_duration_ms != base.timeline_duration_ms
@@ -1853,6 +1865,7 @@ impl SongPracticeDetailViewModel {
             practice: None,
             persisted: None,
             row_base: None,
+            drawn: HashMap::new(),
             base_hashes: IndexMap::new(),
             load_running: false,
             load_error: None,

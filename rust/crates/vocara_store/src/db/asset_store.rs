@@ -85,6 +85,12 @@ pub struct AssetStore {
     /// The import holding each pool file's turn (see [`AssetStore::in_turn`]).
     turns: Turns,
 
+    /// The pool files found to hold what was imported though they were
+    /// written to since, by path, each with its length and time then: one is
+    /// read once for it, and not each time its song is opened. A library
+    /// copied to another disk can have new times throughout.
+    found_whole: Mutex<HashMap<String, (i64, i64)>>,
+
     /// Runs between an import's commit and its move of a duplicate copy to
     /// the trash (see [`AssetStore::import_file`]): where another import
     /// could claim that copy. Test-only.
@@ -357,6 +363,7 @@ impl AssetStore {
             fs: Arc::new(SystemDurableFs),
             gate: Arc::new(WriteGate::new()),
             turns: Turns::default(),
+            found_whole: Mutex::default(),
             debug_before_trashing_duplicate: Mutex::new(None),
             debug_after_promote: Mutex::new(None),
         }
@@ -973,6 +980,63 @@ impl AssetStore {
     /// with.
     pub fn sha256_of_file(path: &Path) -> Result<String> {
         Ok(copy_and_hash(path, None)?.0)
+    }
+
+    /// Which of the pool files at [paths] may hold something else than was
+    /// imported: they are not as long, or were written to since. The files
+    /// are not read ([`AssetStore::is_altered`] does): this is asked of a
+    /// song's files each time it is opened.
+    ///
+    /// An import writes its file before it makes the row, so one that nobody
+    /// touched is not younger than that. One put in its place that is as long
+    /// and older is not told.
+    pub fn perhaps_altered(&self, paths: &[String]) -> Result<Vec<String>> {
+        let rels: Vec<Option<String>> = paths.iter().map(|path| self.pool_rel_of(path)).collect();
+        let mut imported: HashMap<String, (i64, i64)> = HashMap::new();
+        for chunk in Self::in_chunks(&rels.iter().flatten().cloned().collect::<Vec<_>>()) {
+            let rows: Vec<AssetRow> = self.db.select(
+                &format!(
+                    "local_rel_path IN ({}) AND deleted_at IS NULL ORDER BY hlc_packed",
+                    placeholders(chunk.len())
+                ),
+                rusqlite::params_from_iter(chunk),
+            )?;
+            for row in rows {
+                if let Some(rel) = row.local_rel_path {
+                    let as_it_was = (row.byte_size, row.created_at);
+                    imported.entry(rel).or_insert(as_it_was);
+                }
+            }
+        }
+        let altered = |(path, rel): (&String, &Option<String>)| {
+            let (size, at) = imported.get(rel.as_ref()?)?;
+            let (now_size, written) = size_and_mtime(Path::new(path))?;
+            let since = written / 1000 > at.saturating_add(Self::FILE_TIME_GRAIN_MS)
+                && lock(&self.found_whole).get(path) != Some(&(now_size, written));
+            (now_size != *size || since).then(|| path.clone())
+        };
+        Ok(paths.iter().zip(&rels).filter_map(altered).collect())
+    }
+
+    /// How far apart the times are that a file can have on some disks: two
+    /// seconds, on FAT.
+    const FILE_TIME_GRAIN_MS: i64 = 2000;
+
+    /// Whether the pool file at [path] holds something else than was
+    /// imported, whose hash it is named after: read as a whole. A file that
+    /// has no such name was not imported yet, and holds what it holds.
+    pub fn is_altered(&self, path: &str) -> Result<bool> {
+        let file = Path::new(path);
+        let name = basename(file);
+        let Some(hash) = pool_hash(&name) else {
+            return Ok(false);
+        };
+        let before = size_and_mtime(file);
+        let altered = Self::sha256_of_file(file)? != hash;
+        if let Some(as_read) = before.filter(|b| !altered && size_and_mtime(file) == Some(*b)) {
+            lock(&self.found_whole).insert(path.to_string(), as_read);
+        }
+        Ok(altered)
     }
 
     /// Moves a staged file to its content address. An already-present pool

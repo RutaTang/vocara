@@ -27,7 +27,7 @@ use super::*;
 pub(super) struct Library {
     _tmp: tempfile::TempDir,
     db: Arc<AppDatabase>,
-    root: std::path::PathBuf,
+    pub root: std::path::PathBuf,
     pub repo: Arc<SongPracticeRepositoryDrift>,
 }
 
@@ -73,6 +73,12 @@ impl Library {
         (repo, fail)
     }
 
+    /// Has the store take no write from now on.
+    pub(super) fn refuse_writes(&self) {
+        let refused = self.db.execute_batch("PRAGMA query_only = ON");
+        refused.expect("refused");
+    }
+
     pub(super) fn load(&self, id: &str) -> Loaded<SongPractice> {
         self.repo.load_practice(id).expect("a practice")
     }
@@ -112,23 +118,31 @@ impl Library {
     /// A practice with a take of `take_ms` under a backing of `backing_ms`,
     /// each over a file of its own, persisted.
     pub(super) fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
+        self.seed_of_files(
+            ("take", take_ms, Vec::new()),
+            ("backing", backing_ms, Vec::new()),
+        )
+    }
+
+    /// The same, of files that hold these words, as long and with the
+    /// waveforms as given.
+    pub(super) fn seed_of_files(
+        &self,
+        take: (&str, i64, Vec<f64>),
+        backing: (&str, i64, Vec<f64>),
+    ) -> SongPractice {
         let created = self.repo.create_practice("Song").expect("created");
         let dir = self.root.join("sources");
         std::fs::create_dir_all(&dir).expect("a source folder");
-        let file = |name: &str| {
-            let path = dir.join(format!("{name}.wav"));
-            std::fs::write(&path, name.as_bytes()).expect("a source file");
-            path.to_string_lossy().into_owned()
+        let track = |kind, name, (holds, ms, peaks): (&str, i64, Vec<f64>)| {
+            let path = dir.join(format!("{holds}.wav"));
+            std::fs::write(&path, holds.as_bytes()).expect("a source file");
+            let path = path.to_string_lossy().into_owned();
+            AudioTrack::new(new_id(), kind, name, at()).with_audio(path, 0, ms, peaks)
         };
-        let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, "Take 1", at()).with_audio(
-            file("take"),
-            0,
-            take_ms,
-            Vec::new(),
-        );
+        let mut take = track(AudioTrackKind::Vocal, "Take 1", take);
         take.version_id = created.active_version_id.clone();
-        let backing = AudioTrack::new(new_id(), AudioTrackKind::Accompaniment, "Backing", at())
-            .with_audio(file("backing"), 0, backing_ms, Vec::new());
+        let backing = track(AudioTrackKind::Accompaniment, "Backing", backing);
         self.repo
             .save_practice(&SongPractice {
                 vocal_tracks: vec![Arc::new(take)],
@@ -823,7 +837,7 @@ fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPra
     (p, s)
 }
 
-fn remote(id: &str) -> vocara_store::sync::sync_engine::RemoteApplied {
+pub(super) fn remote(id: &str) -> vocara_store::sync::sync_engine::RemoteApplied {
     vocara_store::sync::sync_engine::RemoteApplied {
         rows: Vec::new(),
         practice_ids: [id.to_string()].into_iter().collect(),

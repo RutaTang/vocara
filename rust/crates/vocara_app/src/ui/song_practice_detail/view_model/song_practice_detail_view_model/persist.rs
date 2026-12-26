@@ -718,7 +718,8 @@ impl SongPracticeDetailViewModel {
     /// kept painting the previous subject's spectrogram, or nothing at all
     /// when the selection moved because the selected take was deleted
     /// remotely).
-    pub(super) fn adopt_loaded(&mut self, loaded: Loaded<SongPractice>) {
+    pub(super) fn adopt_loaded(&mut self, mut loaded: Loaded<SongPractice>) {
+        loaded.aggregate = self.c.as_drawn(loaded.aggregate);
         let before = self.c.practice.clone();
         let moved = clip_paths_moved(before.as_deref(), &loaded.aggregate);
         let lost = before
@@ -818,8 +819,9 @@ impl SongPracticeDetailViewModel {
     /// from concurrent writers that the newer model has never seen, and
     /// merging against it would make the queued save tombstone a remote
     /// insert, revert a remote edit and resurrect a remote delete.
-    fn adopt_saved(&mut self, sent: &Arc<SongPractice>, saved: Loaded<SongPractice>) {
+    fn adopt_saved(&mut self, sent: &Arc<SongPractice>, mut saved: Loaded<SongPractice>) {
         if self.c.is_current(sent) {
+            saved.aggregate = self.c.as_drawn(saved.aggregate);
             let moved = clip_paths_moved(Some(sent), &saved.aggregate);
             // What the re-read reproduces keeps the objects it was sent as
             // (see SongPractice::sharing).
@@ -855,7 +857,8 @@ impl SongPracticeDetailViewModel {
     /// the lyrics, the sync cursor re-seeds on the disk's: on the first line
     /// still untimed there from `unsaved_from` on (a lost tap, or the first
     /// line a lost clear or import had made untimed).
-    pub(super) fn revert_to(&mut self, reloaded: Loaded<SongPractice>) {
+    pub(super) fn revert_to(&mut self, mut reloaded: Loaded<SongPractice>) {
+        reloaded.aggregate = self.c.as_drawn(reloaded.aggregate);
         let before = self.c.lyrics().to_vec();
         self.c.reverts += 1;
         let timeline = self.c.practice.as_deref().map(|p| p.timeline_duration_ms);

@@ -60,6 +60,25 @@ pub trait SongPracticeRepository: Send + Sync {
         Ok(false)
     }
 
+    /// Which of the clips' files at [paths] may hold something else than was
+    /// imported, as far as can be told without reading them (see
+    /// [`AssetStore::perhaps_altered`]). A repository that keeps no files
+    /// knows of none (the default).
+    ///
+    /// [`AssetStore::perhaps_altered`]: crate::db::AssetStore::perhaps_altered
+    fn perhaps_altered(&self, _paths: &[String]) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Whether the clip's file at [path] holds something else than was
+    /// imported, for which it is read as a whole (see
+    /// [`AssetStore::is_altered`]).
+    ///
+    /// [`AssetStore::is_altered`]: crate::db::AssetStore::is_altered
+    fn is_altered(&self, _path: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Creates and persists a practice titled [title] (trimmed; "Untitled
     /// practice" when blank) with one interpretation.
     fn create_practice(&self, title: &str) -> Result<SongPractice>;
