@@ -1620,8 +1620,7 @@ fn a_sharp_take_is_flagged() {
 fn the_vibrato_is_read_off_the_longest_note() {
     let m = sung(220.0, 0.0, 40.0, 400);
     let cells = summary_cells(&m, &profile(), None);
-    let notes = pitch_notes_of(&m);
-    let v = longest_note_vibrato(&m, &notes).expect("a note");
+    let v = longest_note_vibrato(&m).expect("a note");
     assert!(v.present, "{v:?}");
     assert_eq!(
         cells[1].value,

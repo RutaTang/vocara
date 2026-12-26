@@ -334,7 +334,7 @@ fn both_views_render_a_silent_take() {
     let src = analyzed(&[0.0; 48000]);
     assert!(src.metrics.as_ref().unwrap().frames > 0);
     pump_views(&src);
-    assert!(simulator(range, &src).find(RANGE_EMPTY_HINT).is_ok());
+    assert!(simulator(range, &src).find(NOTHING_SUNG_HINT).is_ok());
 }
 
 // An empty take read "Sing a passage…" on Range and Dynamics, as if it had

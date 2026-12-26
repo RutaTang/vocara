@@ -67,14 +67,14 @@ use vocara_model::models::audio_fx::{TrackSend, MAX_SENDS, SEND_OFF_DB};
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::voice_metrics::{
-    note_span_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
+    note_span_for_midi, Ltas, Register, RegisterMap, VoiceMetrics, VoiceProfile,
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
 use vocara_model::util::format::format_length_ms;
 use vocara_services::spectrogram_service::NoAnalysis;
 
-use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
+use super::pitch_lane::{longest_note_vibrato, pitch_in_tune_percent, pitch_notes_of};
 use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
@@ -632,18 +632,6 @@ fn whole_db(v: f64) -> String {
     }
 }
 
-/// The vibrato of the longest sung note (the first, among equals), or
-/// `None` with no note held long enough to have one.
-fn longest_note_vibrato(m: &Arc<VoiceMetrics>, notes: &[PitchNote]) -> Option<Arc<Vibrato>> {
-    let mut longest = notes.first()?;
-    for n in notes {
-        if n.end_frame - n.start_frame > longest.end_frame - longest.start_frame {
-            longest = n;
-        }
-    }
-    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
-}
-
 /// The scorecard's six cells: in tune, vibrato, clarity, ring, dynamics and
 /// brightness, each with what it reads and the dock tab it opens.
 pub fn summary_cells(
@@ -653,7 +641,7 @@ pub fn summary_cells(
 ) -> [SummaryCell; 6] {
     let notes = pitch_notes_of(m);
     let in_tune = (!notes.is_empty()).then(|| pitch_in_tune_percent(&notes));
-    let held = longest_note_vibrato(m, &notes);
+    let held = longest_note_vibrato(m);
     let vib = held.as_ref().filter(|v| v.present);
     let ltas = ltas.filter(|l| l.has_data());
     [
@@ -1720,7 +1708,7 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     }
     match (summary.metrics, summary.profile) {
         (Some(_), Some(_)) => {}
-        (Some(_), None) => return studio_hint(SUMMARY_EMPTY_HINT).into(),
+        (Some(_), None) => return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into(),
         // The summary does not show the mic.
         (None, _) => {
             let why = summary.no_analysis;
@@ -1746,9 +1734,6 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     })
     .into()
 }
-
-/// The summary of a take analyzed with nothing sung in it.
-pub const SUMMARY_EMPTY_HINT: &str = "Sing a passage to see your voice summary.";
 
 /// The summary's inset from the dock's edges, and the gap between cards.
 const SUMMARY_INSET: f32 = 16.0;

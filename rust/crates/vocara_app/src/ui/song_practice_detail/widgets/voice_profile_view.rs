@@ -31,7 +31,7 @@ use vocara_services::monitor_service::MonitorService;
 use super::analysis_lanes::{loudness_peak_of, LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
     header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
-    READOUT_GAP, TAB_PADDING,
+    NOTHING_SUNG_HINT, READOUT_GAP, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -59,9 +59,6 @@ pub const RANGE_LIVE_HINT: &str = "Range is computed from a recorded take, not t
 /// highest note, so the two read apart, and neither said why.
 pub const RANGE_SHARE: &str = "90% of singing";
 
-/// The Range tab with no range to show.
-pub const RANGE_EMPTY_HINT: &str = "Sing a passage to map your range.";
-
 /// A range's width under its notes: "12 semitones", "1 semitone", and "one
 /// note" for a range of none.
 pub fn semitones_label(span: i64) -> String {
@@ -71,9 +68,6 @@ pub fn semitones_label(span: i64) -> String {
         _ => format!("{span} semitones"),
     }
 }
-
-/// The Dynamics tab with no dynamics to show.
-pub const DYNAMICS_EMPTY_HINT: &str = "Sing a passage to see your dynamics.";
 
 /// The Dynamics tab on Live before the mic has heard enough.
 pub const LIVE_DYNAMICS_HINT: &str = "Sing into the mic to measure your live dynamics.";
@@ -91,7 +85,6 @@ const DYNAMICS_LIVE_HINT: &str = "Dynamics are computed from a recorded take, no
 fn profile_guard<'a, M: 'a>(
     src: &dyn AnalysisSource,
     live_hint: &str,
-    empty_hint: &str,
     build: impl FnOnce(Arc<VoiceProfile>, Arc<VoiceMetrics>, Arc<AudioTrack>) -> Element<'a, M>,
 ) -> Element<'a, M> {
     if src.live_monitor() {
@@ -110,7 +103,7 @@ fn profile_guard<'a, M: 'a>(
     match (src.selected_profile(), src.selected_metrics()) {
         (Some(p), Some(m)) => build(p, m, track),
         // Analyzed, with nothing sung to read.
-        (_, Some(_)) => studio_hint(empty_hint).into(),
+        (_, Some(_)) => studio_hint(NOTHING_SUNG_HINT).into(),
         // Nothing to analyze, or no analysis: as every tab says it; the
         // profile tabs do not show the mic.
         (_, None) => studio_hint(nothing_to_show(&track, src.no_analysis(), false)).into(),
@@ -124,9 +117,9 @@ fn profile_guard<'a, M: 'a>(
 /// on a pitch axis filling the tab (scrolling on a short dock:
 /// [`scrolls_when_short`]).
 pub fn range_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
-    profile_guard(src, RANGE_LIVE_HINT, RANGE_EMPTY_HINT, |p, _, _| {
+    profile_guard(src, RANGE_LIVE_HINT, |p, _, _| {
         let (Some(low), Some(high)) = (p.low_midi, p.high_midi) else {
-            return studio_hint(RANGE_EMPTY_HINT).into();
+            return studio_hint(NOTHING_SUNG_HINT).into();
         };
         scrolls_when_short("dock-range", move || range_body(&p, low, high))
     })
@@ -190,9 +183,9 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
     if src.live_monitor() {
         return live_dynamics_panel(src.monitor());
     }
-    profile_guard(src, DYNAMICS_LIVE_HINT, DYNAMICS_EMPTY_HINT, |p, m, _| {
+    profile_guard(src, DYNAMICS_LIVE_HINT, |p, m, _| {
         if m.frames == 0 || !p.has_dynamics() {
-            return studio_hint(DYNAMICS_EMPTY_HINT).into();
+            return studio_hint(NOTHING_SUNG_HINT).into();
         }
         // `m` covers the analysis SUBJECT's span (one clip of a multi-clip
         // lane when a specific clip is selected), not always the whole lane

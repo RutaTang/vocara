@@ -82,7 +82,8 @@ use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{
-    cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of, PitchNote,
+    cents_str, longest_note_vibrato, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of,
+    PitchNote,
 };
 use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
@@ -262,6 +263,16 @@ pub fn nothing_to_show(track: &AudioTrack, why: Option<NoAnalysis>, live: bool) 
     } else {
         why
     }
+}
+
+/// What a tab says of a take that was analyzed and has nothing sung in it
+/// to show. Each said what to sing "to see your dynamics", "to map your
+/// range": in front of a recording, an order to sing at it.
+pub const NOTHING_SUNG_HINT: &str = "No singing found in this recording.";
+
+/// [`NOTHING_SUNG_HINT`] on a tab that shows the mic too, and that it does.
+fn nothing_sung() -> String {
+    format!("{NOTHING_SUNG_HINT}\n{LIVE_HINT}")
 }
 
 /// What the voiceprint tabs ask their host to do.
@@ -779,7 +790,7 @@ pub fn ltas_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
         }
         match src.selected_ltas() {
             Some(ltas) if ltas.has_data() => ltas_body(&ltas, false),
-            _ => studio_hint("Sing a passage to see your average spectrum.").into(),
+            _ => studio_hint(nothing_sung()).into(),
         }
     })
 }
@@ -843,6 +854,20 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     .into()
 }
 
+/// The Vibrato tab with the playhead on no note long enough to measure, in a
+/// take that has one. It read "Hold a sustained note on the playhead": an
+/// order to sing, where the playhead is what is to move.
+pub const FIND_HELD_NOTE_HINT: &str =
+    "Move the playhead to a note held for a second or longer to measure its vibrato.";
+
+/// The Vibrato tab of a take with no note long enough to measure, where
+/// there is nowhere to move the playhead to.
+pub const NO_NOTE_HELD_HINT: &str = "Vibrato is measured on notes held for a second or longer. \
+                                     This recording has none.";
+
+/// The Vibrato tab on Live before the mic has heard a note long enough.
+const LIVE_VIBRATO_HINT: &str = "Sing and hold a note to measure its vibrato.";
+
 /// `VibratoTab`: the vibrato of the note under the playhead (take), or of
 /// the trailing live window.
 pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
@@ -856,11 +881,7 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
                 VibratoOptions::default(),
             )
         };
-        return vibrato_body(
-            Some(Arc::new(v)),
-            true,
-            "Hold a sustained note into the mic to measure its vibrato.",
-        );
+        return vibrato_body(Some(Arc::new(v)), true, LIVE_VIBRATO_HINT);
     }
     with_metrics(src, |m, _| {
         let v = playhead_vibrato(
@@ -869,11 +890,14 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
             src.analysis_start_ms(),
             &m,
         );
-        vibrato_body(
-            v,
-            false,
-            "Hold a sustained note on the playhead to measure its vibrato.",
-        )
+        let hint = if pitch_notes_of(&m).is_empty() {
+            NOTHING_SUNG_HINT
+        } else if longest_note_vibrato(&m).is_none() {
+            NO_NOTE_HELD_HINT
+        } else {
+            FIND_HELD_NOTE_HINT
+        };
+        vibrato_body(v, false, hint)
     })
 }
 
@@ -965,7 +989,7 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     with_metrics(src, |m, _| {
         let reg = match src.selected_register() {
             Some(reg) if reg.has_data() => reg,
-            _ => return studio_hint("Sing a passage to map your registers.").into(),
+            _ => return studio_hint(nothing_sung()).into(),
         };
         let range = pitch_range_of(&m);
         let span_ms = src.analysis_duration_ms();

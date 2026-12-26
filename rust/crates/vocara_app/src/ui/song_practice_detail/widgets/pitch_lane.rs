@@ -525,6 +525,19 @@ pub fn note_vibrato_of(m: &Arc<VoiceMetrics>, note: &PitchNote) -> Arc<Vibrato> 
     })
 }
 
+/// The vibrato of the longest sung note (the first, among equals), or
+/// `None` with no note held long enough to have one.
+pub fn longest_note_vibrato(m: &Arc<VoiceMetrics>) -> Option<Arc<Vibrato>> {
+    let notes = pitch_notes_of(m);
+    let mut longest = notes.first()?;
+    for n in notes.iter() {
+        if n.end_frame - n.start_frame > longest.end_frame - longest.start_frame {
+            longest = n;
+        }
+    }
+    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
+}
+
 /// The empty note list shown while loading or with no analysis (Dart's
 /// `const <PitchNote>[]`): one list, so its flagged-notes memo is one entry.
 fn no_notes() -> Arc<[PitchNote]> {

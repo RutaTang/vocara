@@ -1627,19 +1627,23 @@ fn the_vibrato_tab_says_vibrato_once() {
 
 /// A take of nothing (macOS with the microphone not allowed) had numbers: its
 /// LTAS was one block with two readings of 0 dB, and it was a straight tone.
-/// What gives none says what to do, as it does before there is a take.
+/// What gives none says that nothing was sung, and not "Sing a passage…": in
+/// front of a recording that was an order to sing at it.
 #[test]
 fn a_silent_take_has_no_readings_in_any_tab() {
     let mut src = analyzed(&vec![0.0; SR as usize * 3]);
     src.position = Duration::from_millis(1500);
     let state = VoiceprintState::new();
+    let nothing_sung = "No singing found in this recording.";
+    let or_live = format!("{nothing_sung}\n{LIVE_HINT}");
     for (tab, says) in [
-        (ltas as Tab, "Sing a passage to see your average spectrum."),
-        (register as Tab, "Sing a passage to map your registers."),
-        (vibrato as Tab, NO_HELD_NOTE),
+        (ltas as Tab, or_live.clone()),
+        (register as Tab, or_live),
+        (vibrato as Tab, NO_HELD_NOTE.to_string()),
+        (vibrato as Tab, nothing_sung.to_string()),
     ] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
-        assert!(shown.iter().any(|t| t == says), "{says} in {shown:?}");
+        assert!(shown.contains(&says), "{says} in {shown:?}");
         let reads = |t: &String| t.contains("0 dB") || t.contains('%') || t == "straight tone";
         assert!(!shown.iter().any(reads), "{shown:?}");
     }
@@ -1696,16 +1700,18 @@ fn a_held_note_with_a_wide_vibrato_is_a_note_in_every_tab() {
 }
 
 /// With the playhead before the take, or on a note too short to have a
-/// vibrato, it read "None, straight tone": a judgement of nothing.
+/// vibrato, it read "None, straight tone": a judgement of nothing. And it
+/// told the singer to hold a note "on the playhead": what helps is to move
+/// the playhead, in a take that has a held note to move it to.
 #[test]
 fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
     let state = VoiceprintState::new();
     let long = analyzed(&sine(SR as usize * 2, 220.0, SR as f64));
     let short = analyzed(&sine(SR as usize / 2, 220.0, SR as f64));
-    for (src, at_ms, judged) in [
-        (&long, 1000, true),
-        (&long, 60_000, false),
-        (&short, 250, false),
+    for (src, at_ms, judged, hint) in [
+        (&long, 1000, true, FIND_HELD_NOTE_HINT),
+        (&long, 60_000, false, FIND_HELD_NOTE_HINT),
+        (&short, 250, false, NO_NOTE_HELD_HINT),
     ] {
         let src = Source {
             track: src.track.clone(),
@@ -1718,6 +1724,7 @@ fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
         let says = |what: &str| shown.iter().any(|t| t == what);
         assert_eq!(says("straight tone"), judged, "{at_ms}: {shown:?}");
         assert_eq!(says(NO_HELD_NOTE), !judged, "{at_ms}: {shown:?}");
+        assert_eq!(says(hint), !judged, "{at_ms}: {shown:?}");
     }
 }
 
