@@ -1851,6 +1851,30 @@ fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
     assert_eq!(looped.pixel(outside, 30), plain.pixel(outside, 30));
 }
 
+// The timeline's scrollbar lies over the last 12 px of the lanes: it covered
+// the end of "New bus", and took a press there.
+#[test]
+fn a_section_rows_controls_end_before_the_scrollbar() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::SCROLLBAR_ROOM;
+    crate::ui::core::theme::font::install();
+    let width = 600.0;
+    let playhead = view::SectionPlayhead {
+        position_ms: 0,
+        span_ms: 10_000,
+        view_start_ms: 0,
+        loop_range: None,
+    };
+    for header in [view::buses_header, |at| view::backing_header(false, at)] {
+        let mut ui = LiveUi::new(Size::new(width, view::SECTION_ROW_HEIGHT));
+        let frame = ui.snapshot(header(playhead));
+        // Above the line under the row.
+        let drawn = |x: &usize| (0..28).any(|y| frame.pixel(*x, y) != frame.pixel(599, 0));
+        let end = (0..600).rev().find(drawn).expect("the controls");
+        assert!(end as f32 <= width - SCROLLBAR_ROOM, "they end at {end}");
+        assert!(end as f32 > width - 30.0, "they end at {end}");
+    }
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Backing track | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
