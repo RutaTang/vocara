@@ -1449,6 +1449,41 @@ fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
     }
 }
 
+/// The Range and the Register card stand side by side, the first 2 px the
+/// taller.
+#[test]
+fn the_two_cards_at_the_top_of_the_summary_are_as_tall() {
+    let take = vocal("t1");
+    let (m, p) = (sung(220.0, 0.0, 0.0, 120), profile());
+    let (l, reg) = (ltas(8.4, -12.5), register());
+    let s = VoiceSummary {
+        metrics: Some(&m),
+        profile: Some(&p),
+        register: Some(&reg),
+        ltas: Some(&l),
+        ..summary(&take)
+    };
+    let size = Size::new(PANEL_WIDTH * 4.0, 600.0);
+    let mut ui = iced_test::Simulator::with_size(Settings::default(), size, voice_summary_view(s));
+    let mut boxes = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Container { bounds, .. } = candidate {
+            boxes.push(bounds);
+        }
+        None::<()>
+    });
+    // The card of a label is the box it stands 10 px down and 12 px into.
+    let mut card = |label: &str| {
+        let at = ui.find(label).expect("the label").bounds();
+        let of = |b: &&iced::Rectangle| {
+            (at.x - b.x - 12.0).abs() < 0.5 && (at.y - b.y - 10.0).abs() < 0.5
+        };
+        *boxes.iter().find(of).expect("its card")
+    };
+    let (range, register) = (card("Range"), card("Register"));
+    assert_eq!((range.y, range.height), (register.y, register.height));
+}
+
 /// The six cards of what the real analysis makes of `samples`, what each
 /// reads and where on its bar.
 fn cards_of(samples: &[f32]) -> Vec<(String, Option<f32>)> {

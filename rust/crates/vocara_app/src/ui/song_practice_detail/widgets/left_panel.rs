@@ -1977,8 +1977,13 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
             .into()
         }
     };
-    summary_card(body, DockTab::Range)
+    summary_card(container(body).height(TOP_CARD_HEIGHT), DockTab::Range)
 }
+
+/// How tall what the range and the register card hold is: a label, a
+/// readout and a bar. Side by side, the range's (its bar with room for the
+/// passaggio's tick) was 2 px the taller.
+const TOP_CARD_HEIGHT: f32 = studio_theme::type_scale::LINE + 2.0 + 22.0 + 18.0;
 
 /// `_RangeBar`: a 4 px `CONTROL_ACTIVE` track (the sung range), the
 /// tessitura over it in the good-range green, and the passaggio as a 2 px
@@ -2193,7 +2198,8 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .height(6),
         ]
-        .width(Length::Fill),
+        .width(Length::Fill)
+        .height(TOP_CARD_HEIGHT),
         DockTab::Registers,
     )
 }
