@@ -11,8 +11,9 @@
 //! traversable route was the page again, and `HoldsKeyboard`'s scope
 //! looped. With nothing focused, Tab takes the first and Shift+Tab the last
 //! (`findFirstFocus`, `findLastFocus`); where what had the focus is gone (a
-//! deleted card), the one after or before its place. The key is the scope's
-//! (the action consumed it) whether or not anything took the focus.
+//! deleted card), the one after or before its place, and where Escape took the
+//! ring away, the one after or before what had it. The key is the scope's (the
+//! action consumed it) whether or not anything took the focus.
 //!
 //! Tab stops on text fields and on whatever is a stop of the keyboard's
 //! (`focus_ring`: buttons, menus, sliders, cards), unless the system's
@@ -110,8 +111,17 @@ enum Kind {
     Cover,
     /// A menu: the arrow keys move among its rows too.
     Menu,
+    /// What comes up in a part of a page, which Tab leaves as it came.
+    Part,
     /// Cards on a page, which the arrow keys move between.
     Cards,
+}
+
+impl Kind {
+    /// Tab goes round in it, and it draws the ring of what is in it.
+    fn holds(self) -> bool {
+        !matches!(self, Self::Part | Self::Cards)
+    }
 }
 
 /// `content`, a page, as a focus scope (see the module docs).
@@ -124,6 +134,13 @@ pub fn page_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, 
 /// has none, and has it again once it is gone (`focus_ring::Scope`).
 pub fn focus_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     scope(content, Kind::Cover)
+}
+
+/// `content`, which comes up in a part of a page with a field to type in (the
+/// lyrics' editor): what had the ring as it came up has it again once it is
+/// gone, as after a dialog, but Tab goes on from it to the rest of the page.
+pub fn gives_back<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(content, Kind::Part)
 }
 
 /// `content`, a menu, as a focus scope: ↑ and ↓ move among its rows, and →
@@ -157,14 +174,33 @@ struct FocusScope<'a, M> {
 }
 
 /// A scope's state in the widget tree.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ScopeState {
+    kind: Kind,
     scope: Scope,
-    /// Where the ring was at the last frame it was in this scope and not in
-    /// one within it: which of all that can be focused.
-    at: Option<usize>,
+    /// Where the ring was at the last frame it was in this scope.
+    was: Option<Was>,
     /// Where it is drawn, if it shows here.
     shown: Option<Shown>,
+}
+
+impl ScopeState {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            scope: Scope::new(),
+            was: None,
+            shown: None,
+        }
+    }
+}
+
+/// Where the ring was, by the widgets that could be focused then (none for a
+/// field), in order.
+#[derive(Debug)]
+struct Was {
+    at: usize,
+    all: Vec<Option<u64>>,
 }
 
 /// Tells an operation that the scope it met last ([`ScopeState`]) and that
@@ -182,7 +218,11 @@ struct Item {
     /// It can take the focus.
     open: bool,
     focused: bool,
+    /// Escape took the ring from it, and nothing has had it since.
+    left: bool,
     card: bool,
+    /// The widget it is (`focus_ring::State`), none for a field.
+    widget: Option<u64>,
     /// A field's text box, or the whole of a control.
     bounds: Rectangle,
 }
@@ -205,15 +245,18 @@ impl Operation for Survey {
             self.current = Some(self.items.len());
             return;
         }
-        let card = state
-            .downcast_ref::<focus_ring::State>()
-            .is_some_and(|stop| stop.place() == Place::Card);
+        let stop = state.downcast_ref::<focus_ring::State>();
+        let card = stop.is_some_and(|stop| stop.place() == Place::Card);
+        let left = stop.is_some_and(focus_ring::State::was_left);
+        let widget = stop.map(focus_ring::State::number);
         if let Some(item) = traversable(state) {
             self.items.push(Item {
                 field: item.is_field(),
                 open: item.can_focus(),
                 focused: item.is_focused(),
+                left,
                 card,
+                widget,
                 bounds,
             });
         }
@@ -238,17 +281,36 @@ impl Survey {
         self.items.iter().position(|item| item.focused)
     }
 
+    /// Which of all that can be focused now is in the place of what had the
+    /// ring and is gone (one after the last, if that was the last): the first
+    /// that came after it and is there still, or else the one after the last
+    /// that came before it. Counted from the top it would be another, where
+    /// more goes with it than what had the ring (the whole of a take) or
+    /// something before it changes (the inspector, for the take selected next).
+    fn place_of(&self, was: &Was) -> usize {
+        let now = |widget: &Option<u64>| {
+            let its = |item: &Item| item.widget.is_some() && item.widget == *widget;
+            self.items.iter().position(its)
+        };
+        let after = was.all[was.at..].iter().find_map(now);
+        let before = || was.all[..was.at].iter().rev().find_map(now);
+        after
+            .or_else(|| before().map(|before| before + 1))
+            .unwrap_or(was.at.min(self.items.len()))
+    }
+
     /// What Tab (`forward`) or Shift+Tab lands on, among those that
     /// can take the focus; `was`, where what had it and is gone was.
     fn target(&self, forward: bool, was: Option<usize>) -> Option<usize> {
         let navigates = focus_ring::navigates();
         let open = |i: &usize| self.items[*i].open && (self.items[*i].field || navigates);
         let count = self.items.len();
+        let left = || self.items.iter().position(|item| item.left);
         // Those after it and those before it: what had the focus is neither,
         // and what came into the place of one gone is after it.
-        let (after, before) = match (self.focused(), was) {
+        let (after, before) = match (self.focused().or_else(left), was) {
             (Some(at), _) => (at + 1, at),
-            (None, Some(at)) => (at.min(count), at.min(count)),
+            (None, Some(at)) => (at, at),
             (None, None) => (0, count),
         };
         if forward {
@@ -341,6 +403,46 @@ enum Arrow {
     Last,
 }
 
+/// Whether the stop of this name is there, or without one that which has the
+/// ring.
+struct Find<'a> {
+    name: Option<&'a Id>,
+    found: bool,
+}
+
+impl Operation for Find<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(stop) = state.downcast_ref::<focus_ring::State>() {
+            let is = |name| stop.is_named(name);
+            self.found |= self.name.map_or(stop.has_ring(), is);
+        }
+    }
+}
+
+/// Gives the ring to the stop of this name.
+struct Give {
+    name: Id,
+    given: bool,
+}
+
+impl Operation for Give {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        let stop = state.downcast_ref::<focus_ring::State>();
+        if let Some(stop) = stop.filter(|stop| !self.given && stop.is_named(&self.name)) {
+            stop.take_ring();
+            self.given = true;
+        }
+    }
+}
+
 /// Moves the focus to what is at `target` (counting all that can have it),
 /// away from any other.
 struct Move {
@@ -387,9 +489,9 @@ enum Sought {
 /// Finds something in a scope, and the scroll views it lies in.
 struct Locate {
     sought: Sought,
-    /// How many of all that can be focused, and of the scroll views, it has
-    /// met.
-    items: usize,
+    /// All that can be focused that it has met, as [`Was`] has them, and how
+    /// many scroll views.
+    all: Vec<Option<u64>>,
     views: usize,
     /// The views around where it is, the outermost first, and one it is
     /// about to go into.
@@ -404,8 +506,6 @@ struct Located {
     index: usize,
     bounds: Rectangle,
     radius: f32,
-    /// It does something now: a disabled control shows no ring.
-    open: bool,
     /// It lies in a scope within this one, which draws its ring.
     nested: bool,
     views: Vec<View>,
@@ -415,7 +515,7 @@ impl Locate {
     fn new(sought: Sought) -> Self {
         Self {
             sought,
-            items: 0,
+            all: Vec::new(),
             views: 0,
             around: Vec::new(),
             entering: None,
@@ -461,27 +561,26 @@ impl Operation for Locate {
             self.scopes -= 1;
             return;
         }
-        let radius = state
-            .downcast_ref::<focus_ring::State>()
-            .map(focus_ring::State::radius);
+        let stop = state.downcast_ref::<focus_ring::State>();
+        let radius = stop.map(focus_ring::State::radius);
+        let widget = stop.map(focus_ring::State::number);
         let Some(item) = traversable(state) else {
             return;
         };
         let it = match self.sought {
-            Sought::At(at) => at == self.items,
+            Sought::At(at) => at == self.all.len(),
             Sought::Ring => item.is_focused() && !item.is_field(),
         };
         if it && self.found.is_none() {
             self.found = Some(Located {
-                index: self.items,
+                index: self.all.len(),
                 bounds,
                 radius: radius.unwrap_or_default(),
-                open: item.can_focus(),
                 nested: self.scopes > 0,
                 views: self.around.clone(),
             });
         }
-        self.items += 1;
+        self.all.push(widget);
     }
 }
 
@@ -641,7 +740,8 @@ pub fn ring_in<M>(
 /// scope leaves the window.
 pub fn closed(tree: &mut Tree) {
     if tree.tag == tree::Tag::of::<ScopeState>() {
-        *tree.state.downcast_mut::<ScopeState>() = ScopeState::default();
+        let state = tree.state.downcast_mut::<ScopeState>();
+        *state = ScopeState::new(state.kind);
     }
     focus_ring::let_go_in(tree);
     tree.children.iter_mut().for_each(closed);
@@ -702,13 +802,14 @@ impl<M> FocusScope<'_, M> {
             _ => None,
         }
         .filter(|_| matches!(self.kind, Kind::Menu | Kind::Cards) && !modifiers.shift());
-        if arrow.is_none() && (key != Named::Tab || self.kind == Kind::Cards) {
+        if arrow.is_none() && (key != Named::Tab || !self.kind.holds()) {
             return false;
         }
         let state = tree.state.downcast_mut::<ScopeState>();
         let content = &mut tree.children[0];
         let survey = Survey::of(&mut self.content, content, layout, renderer);
-        let was = state.at.filter(|_| focus_ring::vanished());
+        let was = state.was.as_ref().filter(|_| focus_ring::vanished());
+        let was = was.map(|was| survey.place_of(was));
         let (target, forward) = match arrow {
             Some(arrow) => {
                 // The arrow keys are a text field's, those too that it has no
@@ -753,8 +854,11 @@ impl<M> FocusScope<'_, M> {
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, &mut locate);
         if let Some(located) = locate.found {
-            state.at = Some(located.index);
-            if located.open && !located.nested && self.kind != Kind::Cards {
+            state.was = Some(Was {
+                at: located.index,
+                all: locate.all,
+            });
+            if !located.nested && self.kind.holds() {
                 state.shown = Some(located.shown());
             }
         }
@@ -775,7 +879,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(ScopeState::default())
+        tree::State::new(ScopeState::new(self.kind))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -832,7 +936,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        let scope = self.kind != Kind::Cards;
+        let scope = self.kind.holds();
         if scope {
             let state = tree.state.downcast_mut::<ScopeState>();
             operation.custom(None, layout.bounds(), state);
@@ -859,11 +963,14 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
         if self.kind != Kind::Cards {
             let state = tree.state.downcast_mut::<ScopeState>();
             let content = &mut tree.children[0];
-            let came_from_keys = state.scope.enter(|| {
-                Survey::of(&mut self.content, content, layout, renderer)
-                    .items
-                    .iter()
-                    .any(|item| item.focused && !item.field)
+            if state.scope.leaves() {
+                focus_ring::let_go_in(content);
+            }
+            let came_from_keys = state.scope.enter(|name| {
+                let mut find = Find { name, found: false };
+                let widget = self.content.as_widget_mut();
+                widget.operate(content, layout, renderer, &mut find);
+                find.found
             });
             if came_from_keys && self.kind == Kind::Menu {
                 let survey = Survey::of(&mut self.content, content, layout, renderer);
@@ -876,6 +983,17 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             }
             if came_from_keys | focus_ring::give_back() {
                 shell.request_redraw();
+            }
+            for name in focus_ring::sought(event) {
+                let mut give = Give { name, given: false };
+                let content = &mut tree.children[0];
+                self.content
+                    .as_widget_mut()
+                    .operate(content, layout, renderer, &mut give);
+                if give.given {
+                    shell.request_redraw();
+                    break;
+                }
             }
         }
         let closes = matches!(self.kind, Kind::Cover | Kind::Menu);
@@ -970,6 +1088,8 @@ pub(crate) mod testing {
         where
             F: Fn() -> Element<'a, M>,
         {
+            // One before it had the thread's ring.
+            focus_ring::forget();
             let mut window = Self {
                 frames: Frames::new(size),
                 view,
@@ -1093,6 +1213,23 @@ pub(crate) mod testing {
         pub clip: Rectangle,
         pub field: bool,
         pub focused: bool,
+        /// The widget it is (`focus_ring::State`), none for a field.
+        pub widget: Option<u64>,
+    }
+
+    /// It can be focused, or was and has greyed since.
+    fn listed(item: &Item) -> bool {
+        item.open || item.focused
+    }
+
+    /// The `n`th of [`stops`] has the focus.
+    pub fn give_to(n: usize, mut operate: impl FnMut(&mut dyn Operation)) {
+        let mut survey = Survey::default();
+        operate(&mut survey);
+        let all = survey.items.iter().enumerate();
+        let target = all.filter(|(_, item)| listed(item)).nth(n);
+        let target = target.expect("one of them").0;
+        operate(&mut Move { target, index: 0 });
     }
 
     /// All that can be focused, in order.
@@ -1104,7 +1241,7 @@ pub(crate) mod testing {
         operate(&mut each);
         let items = survey.items.iter().zip(each.0);
         items
-            .filter(|(item, _)| item.open)
+            .filter(|(item, _)| listed(item))
             .map(|(item, locate)| {
                 let shown = locate.found.expect("it is there").shown();
                 Stop {
@@ -1112,6 +1249,7 @@ pub(crate) mod testing {
                     clip: shown.clip,
                     field: item.field,
                     focused: item.focused,
+                    widget: item.widget,
                 }
             })
             .collect()

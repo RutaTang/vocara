@@ -401,3 +401,55 @@ fn the_level_meter_fills_to_the_level() {
     assert_eq!(meter_fill(-1.0, 90.0), 0.0);
     assert_eq!(meter_fill(f32::NAN, 90.0), 0.0);
 }
+
+// One control to the keyboard, from Record practice through the waits to Stop:
+// the key that starts a take ends it. The ring was gone once the button read
+// anything else, and the next Space was the page's.
+#[test]
+fn the_key_that_starts_a_practice_take_ends_it() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing};
+    use iced::keyboard::key::Named;
+
+    let s = Setup::new(twang("T1", vec![])).analysis(Outcome::Fresh);
+    let root = s.root().to_path_buf();
+    s.repo.st().technique.as_mut().unwrap().media =
+        vec![example("E1", &root.join("E1.wav").to_string_lossy())];
+    s.recorder.st().mode = StartMode::In(root);
+    let mut rig = s.loaded();
+    rig.call_settled(|vm| vm.ensure_reference_analysis());
+    let mut card = Card::new(rig);
+    let mut frames = Frames::new(SIZE);
+    let at = std::time::Instant::now();
+    // Given the ring here, as Tab would after some presses.
+    frames.frame(page_scope(view(&card.rig.vm, &card.image, true)), &[], at);
+    crate::ui::core::widgets::focus_ring::give(TAKE);
+    // What `events` publish, the ring being round the text `label` after them.
+    let mut does = |card: &Card, label: &str, events: &[iced::Event]| {
+        let view = || page_scope(view(&card.rig.vm, &card.image, true));
+        let sent = frames.frame_messages(view(), events, at).1;
+        let ring = testing::ring(|operation| frames.operate(view(), operation));
+        let ring = ring.unwrap_or_else(|| panic!("no ring, {label}"));
+        let text = card.ui().find(containing(label)).expect(label);
+        assert!(ring.contains(text.bounds().center()), "{label}");
+        sent
+    };
+
+    does(&card, RECORD_PRACTICE, &[]);
+    for (held, button, wait, then) in [
+        (JobKind::StartRecording, RECORD_PRACTICE, STARTING, STOP),
+        (JobKind::AnalyzePractice, STOP, ANALYZING, YOUR_PRACTICE),
+    ] {
+        card.rig.hold(held);
+        let sent = does(&card, button, &[key(Named::Space)]);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        for message in sent {
+            card.send(message);
+        }
+        let sent = does(&card, wait, &[key(Named::Space)]);
+        assert!(sent.is_empty(), "nothing to press yet: {sent:?}");
+        card.rig.release(held);
+        does(&card, then, &[]);
+    }
+}

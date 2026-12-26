@@ -12,8 +12,10 @@
 //! - The ring goes at the next press of the pointer, wherever that comes
 //!   down, and a click gives none.
 //! - Space and Return press what has it; Escape takes it away, where no
-//!   dialog, menu or layer over the page is up, which that key closes. A
-//!   slider has nothing to press, so Space there is still the page's: Play.
+//!   dialog, menu or layer over the page is up, which that key closes, and Tab
+//!   goes on from there. A slider has nothing to press, so Space there is
+//!   still the page's: Play. A button that greys under the key that pressed it
+//!   (Zoom in, at its limit) keeps the ring, and the key does nothing.
 //! - Without it a control takes no key at all, so every shortcut of a page
 //!   (Space: Play) stays what it is until a ring shows, and the pointer over
 //!   a control never makes the arrow keys its own.
@@ -27,6 +29,16 @@
 //! holds the keyboard (a dialog, a menu, the note editor) takes the ring off
 //! what it covers, and gives it back as it goes, unless the pointer was
 //! pressed meanwhile ([`Scope`]).
+//!
+//! The ring is a control's, not a widget's. iced matches the widgets of one
+//! view with the next's by their place and their kind, so a control that is
+//! built another way after its press, or has another before it in its row, is
+//! a new widget, and in its old place is one that is something else. Where
+//! that can be, the control has a name ([`Control::named`]), and the ring goes
+//! where the name does: Record to Stop, a clip along the lane, the button that
+//! folds a panel to the strip that unfolds it. Without one it would be gone,
+//! or on what came into its place, and the next Space would play the song or
+//! press what nobody chose.
 //!
 //! Whether Tab stops on controls at all is the system's setting on macOS
 //! (System Settings, Keyboard, "Keyboard navigation"), read when the app
@@ -68,23 +80,223 @@ enum At {
     Field(u64),
 }
 
+/// What had the ring until something came up over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Covered {
+    /// The stop of this number.
+    Stop(u64),
+    /// The one of these names: the widget it was is gone meanwhile.
+    Named(Names),
+}
+
+/// What a stop is called, and what its ring goes to once nothing is called
+/// that ([`Control::named`], [`Control::or`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Names {
+    own: Option<Id>,
+    heir: Option<Id>,
+}
+
+impl Names {
+    fn some(&self) -> Option<&Self> {
+        (self.own.is_some() || self.heir.is_some()).then_some(self)
+    }
+
+    /// Its own first.
+    fn each(&self) -> impl Iterator<Item = &Id> {
+        self.own.iter().chain(&self.heir)
+    }
+}
+
+/// What a scope took the ring off as it came up.
+#[derive(Debug)]
+struct Taken {
+    scope: u64,
+    from: Covered,
+}
+
+/// Where Tab goes on from while nothing has the ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Where the ring was: what had it left the window with it.
+    Place,
+    /// The stop of this number, which Escape took it from.
+    Stop(u64),
+}
+
+/// What the ring goes to, once a view has it.
+#[derive(Debug)]
+struct Sought {
+    names: Names,
+    /// The frame by which it is there, or it is gone.
+    frame: Option<Instant>,
+}
+
 #[derive(Debug)]
 struct Ring {
     at: At,
     /// The last number given to a stop, a scope or a field's focus.
     numbers: u64,
-    /// The stops a scope that came up over them took the ring off, each with
-    /// that scope.
-    taken: Vec<(u64, u64)>,
+    /// What the scopes that came up took the ring off.
+    taken: Vec<Taken>,
     /// Those whose scope has gone since: the last has the ring again.
-    back: Vec<u64>,
-    /// The stop a field was given the focus over (a dialog's, as it opens:
-    /// before the dialog's scope has had an event to take the ring by).
-    left: Option<u64>,
-    /// Whether what had the ring left the window with it: Tab goes on from
-    /// where it was.
-    vanished: bool,
+    back: Vec<Covered>,
+    /// What a field was given the focus over (a dialog's, as it opens: before
+    /// the dialog's scope has had an event to take the ring by), or what had the
+    /// ring until the menu that opened the dialog took it, or what it goes to
+    /// next.
+    left: Option<Covered>,
+    from: Option<Origin>,
+    sought: Option<Sought>,
     /// How many presses of the pointer the window has had.
+    presses: u64,
+    /// Why what is being handed an event takes no input, if it takes none.
+    unheard: Option<Unheard>,
+    /// Whether it lies in a scope that Escape closes.
+    closes: bool,
+    /// Whether Tab stops on controls ([`navigates`]).
+    navigates: bool,
+}
+
+thread_local! {
+    static RING: RefCell<Ring> = const { RefCell::new(Ring {
+        at: At::Nothing,
+        numbers: 0,
+        taken: Vec::new(),
+        back: Vec::new(),
+        left: None,
+        from: None,
+        sought: None,
+        presses: 0,
+        unheard: None,
+        closes: false,
+        navigates: true,
+    }) };
+}
+
+impl Ring {
+    /// Something has the keyboard now, or the pointer: nothing is given it
+    /// back, and Tab goes on from what has it.
+    fn settle(&mut self) {
+        self.back.clear();
+        self.left = None;
+        self.from = None;
+        self.sought = None;
+    }
+
+    /// The stop `number`, called `names`, is a stop no more, or is another now.
+    fn lost(&mut self, number: u64, names: &Names) {
+        let names = names.some();
+        if self.at == At::Stop(number) {
+            self.at = At::Nothing;
+            self.from = Some(Origin::Place);
+            let sought = |names| Sought { names, frame: None };
+            self.sought = names.cloned().map(sought);
+        }
+        if self.from == Some(Origin::Stop(number)) {
+            self.from = Some(Origin::Place);
+        }
+        let it = Covered::Stop(number);
+        let mut gone = false;
+        let mut keep = |from: &mut Covered| {
+            if *from != it {
+                return true;
+            }
+            let Some(names) = names else {
+                gone = true;
+                return false;
+            };
+            *from = Covered::Named(names.clone());
+            true
+        };
+        self.taken.retain_mut(|taken| keep(&mut taken.from));
+        self.back.retain_mut(&mut keep);
+        if self.left == Some(Covered::Stop(number)) {
+            self.left = names.cloned().map(Covered::Named);
+        }
+        if gone {
+            self.from = Some(Origin::Place);
+        }
+    }
+}
+
+fn number() -> u64 {
+    RING.with_borrow_mut(|ring| {
+        ring.numbers += 1;
+        ring.numbers
+    })
+}
+
+/// [`RING`], unless the thread is ending: a widget's state may be dropped
+/// after it.
+fn ending(f: impl FnOnce(&mut Ring)) {
+    let _ = RING.try_with(|ring| f(&mut ring.borrow_mut()));
+}
+
+/// Whether Tab stops on controls, not on text fields alone (see the module
+/// docs).
+pub fn navigates() -> bool {
+    RING.with_borrow(|ring| ring.navigates)
+}
+
+/// Reads the system's setting: once the app's window has opened, and again
+/// each time it comes to the front ([`saw`]). Until then Tab stops on
+/// controls.
+pub fn read_setting() {
+    let navigates = vocara_services::keyboard_navigation::enabled();
+    RING.with_borrow_mut(|ring| ring.navigates = navigates);
+}
+
+/// Tab stops on controls or does not, whatever the system says.
+#[cfg(test)]
+pub(crate) fn set_navigates(navigates: bool) {
+    RING.with_borrow_mut(|ring| ring.navigates = navigates);
+}
+
+/// Whether something shows the ring.
+pub fn shows() -> bool {
+    RING.with_borrow(|ring| matches!(ring.at, At::Stop(_)))
+}
+
+/// Whether what had the ring left the window with it, and nothing has had it
+/// since.
+pub fn vanished() -> bool {
+    RING.with_borrow(|ring| ring.from == Some(Origin::Place))
+}
+
+/// The names of what the ring is to go to, the first there is, of which a
+/// widget that is there with `event` is told: until the end of the first frame
+/// since it was lost.
+pub fn sought(event: &Event) -> Vec<Id> {
+    RING.with_borrow_mut(|ring| {
+        let Some(sought) = ring.sought.as_mut().filter(|_| ring.unheard.is_none()) else {
+            return Vec::new();
+        };
+        let here = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                sought.frame.get_or_insert(*now) == now
+            }
+            _ => sought.frame.is_none(),
+        };
+        let names = sought.names.each().filter(|_| here);
+        names.cloned().collect()
+    })
+}
+
+/// What is named `name` is to have the ring, if it is there by the next frame.
+pub fn give(name: impl Into<Id>) {
+    RING.with_borrow_mut(|ring| {
+        ring.settle();
+        ring.at = At::Nothing;
+        let names = Names {
+            own: Some(name.into()),
+            heir: None,
+        };
+        ring.sought = Some(Sought { names, frame: None });
+    });
+}
+
+/// How many presses of the pointer the window has had.
     presses: u64,
     /// Whether what is being handed an event takes no input (a page sliding
     /// out, a dialog fading).
@@ -164,9 +376,7 @@ pub fn forget() {
     RING.with_borrow_mut(|ring| {
         ring.at = At::Nothing;
         ring.taken.clear();
-        ring.back.clear();
-        ring.left = None;
-        ring.vanished = false;
+        ring.settle();
     });
 }
 
@@ -194,9 +404,7 @@ fn let_go(event: &Event) -> bool {
     RING.with_borrow_mut(|ring| {
         ring.presses += 1;
         ring.taken.clear();
-        ring.back.clear();
-        ring.left = None;
-        ring.vanished = false;
+        ring.settle();
         let shown = matches!(ring.at, At::Stop(_));
         if shown {
             ring.at = At::Nothing;
@@ -205,18 +413,26 @@ fn let_go(event: &Event) -> bool {
     })
 }
 
-/// Hands an event to what takes no input (a page sliding out, a dialog
-/// fading), which draws as it was: nothing in it has the ring or takes it
-/// away.
-pub fn unheard<R>(f: impl FnOnce() -> R) -> R {
-    let before = RING.with_borrow_mut(|ring| std::mem::replace(&mut ring.unheard, true));
+/// Why something takes no input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unheard {
+    /// A page that another slides in over.
+    Covered,
+    /// A page sliding out, a dialog fading.
+    Leaving,
+}
+
+/// Hands an event to what takes no input, which draws as it was: nothing in it
+/// has the ring or takes it away.
+pub fn unheard<R>(why: Unheard, f: impl FnOnce() -> R) -> R {
+    let before = RING.with_borrow_mut(|ring| ring.unheard.replace(why));
     let r = f();
     RING.with_borrow_mut(|ring| ring.unheard = before);
     r
 }
 
 fn is_unheard() -> bool {
-    RING.with_borrow(|ring| ring.unheard)
+    RING.with_borrow(|ring| ring.unheard.is_some())
 }
 
 /// That a text field has the focus, for as long as it is kept: while a field
@@ -228,12 +444,16 @@ pub struct Typing(u64);
 pub fn typing() -> Rc<Typing> {
     let n = number();
     RING.with_borrow_mut(|ring| {
-        if let At::Stop(stop) = ring.at {
-            ring.left = Some(stop);
-        }
+        let left = match ring.at {
+            At::Stop(stop) => Some(Covered::Stop(stop)),
+            _ => {
+                let sought = ring.sought.take().map(|it| Covered::Named(it.names));
+                ring.back.pop().or(sought).or(ring.left.take())
+            }
+        };
+        ring.settle();
+        ring.left = left;
         ring.at = At::Field(n);
-        ring.back.clear();
-        ring.vanished = false;
     });
     Rc::new(Typing(n))
 }
@@ -255,36 +475,51 @@ impl Drop for Typing {
 pub struct Scope {
     number: u64,
     entered: bool,
-}
-
-impl Default for Scope {
-    fn default() -> Self {
-        Self {
-            number: number(),
-            entered: false,
-        }
-    }
+    left: bool,
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        ending(|ring| {
-            let back = &mut ring.back;
-            ring.taken.retain(|(scope, stop)| {
-                let mine = *scope == self.number;
-                if mine {
-                    back.push(*stop);
-                }
-                !mine
-            });
-        });
+        self.leave();
     }
 }
 
 impl Scope {
+    /// It is gone: what it took the ring off has it again.
+    fn leave(&self) {
+        ending(|ring| {
+            let mine = |taken: &mut Taken| taken.scope == self.number;
+            let mine = ring.taken.extract_if(.., mine).map(|taken| taken.from);
+            ring.back.extend(mine);
+        });
+    }
+
+    /// It is handed an event: the page it is may be on its way out, and what
+    /// is under it need not wait for the ring until it has slid. Whether it
+    /// was the first since: nothing in it has the ring any more.
+    pub fn leaves(&mut self) -> bool {
+        let leaves = RING.with_borrow(|ring| ring.unheard == Some(Unheard::Leaving)) && !self.left;
+        if leaves {
+            self.left = true;
+            self.leave();
+        }
+        leaves
+    }
+
+    /// One that comes up now.
+    pub fn new() -> Self {
+        Self {
+            number: number(),
+            entered: false,
+            left: false,
+        }
+    }
+
     /// It is handed an event: on the first, it has come up, and takes the
-    /// ring if that is not `within` it. Whether it took it.
-    pub fn enter(&mut self, within: impl FnOnce() -> bool) -> bool {
+    /// ring if that is not in it, nor is to go to something there. `has` says
+    /// whether the stop of a name is in it, or the one with the ring. Whether
+    /// it took it.
+    pub fn enter(&mut self, mut has: impl FnMut(Option<&Id>) -> bool) -> bool {
         if self.entered || is_unheard() {
             return false;
         }
@@ -292,18 +527,56 @@ impl Scope {
         // What a menu that has just gone gives back, this one, which it
         // opened, takes in turn; and the field in it may have the focus
         // already.
+        let given = RING.with_borrow_mut(|ring| match ring.at {
+            At::Field(_) => ring.back.pop(),
+            _ => None,
+        });
         give_back();
-        let (at, left) = RING.with_borrow_mut(|ring| (ring.at, ring.left.take()));
-        let stop = match (at, left) {
-            (At::Stop(_), _) if within() => return false,
-            (At::Stop(stop), _) | (At::Field(_), Some(stop)) => stop,
+        let (at, left, sought) =
+            RING.with_borrow_mut(|ring| (ring.at, ring.left.take(), ring.sought.take()));
+        if matches!(at, At::Stop(_)) && has(None) {
+            return false;
+        }
+        // A page come back to has it at once where it had it before, while the
+        // one that took it off there slides out.
+        let named = |taken: &Taken| match &taken.from {
+            Covered::Named(names) => Some((taken.scope, names.clone())),
+            Covered::Stop(_) => None,
+        };
+        let covered: Vec<_> =
+            RING.with_borrow(|ring| ring.taken.iter().filter_map(named).collect());
+        let mut here = |names: &Names| names.each().any(|name| has(Some(name)));
+        if let Some((scope, names)) = covered.into_iter().rfind(|(_, names)| here(names)) {
+            RING.with_borrow_mut(|ring| {
+                ring.taken.retain(|taken| taken.scope != scope);
+                ring.at = At::Nothing;
+                ring.sought = Some(Sought { names, frame: None });
+            });
+            return false;
+        }
+        let from = match (at, left, sought) {
+            (At::Stop(stop), _, _) => Covered::Stop(stop),
+            (At::Field(_), left, _) => match given.or(left) {
+                Some(from) => from,
+                None => return false,
+            },
+            // Pressed, it is another widget at once with what it brought up,
+            // or gone with its page, which has it again on the way back.
+            (At::Nothing, _, Some(sought)) if here(&sought.names) => {
+                RING.with_borrow_mut(|ring| ring.sought = Some(sought));
+                return false;
+            }
+            (At::Nothing, _, Some(sought)) => Covered::Named(sought.names),
             _ => return false,
         };
         RING.with_borrow_mut(|ring| {
-            if ring.at == At::Stop(stop) {
+            if matches!(ring.at, At::Stop(_)) {
                 ring.at = At::Nothing;
             }
-            ring.taken.push((self.number, stop));
+            ring.taken.push(Taken {
+                scope: self.number,
+                from,
+            });
         });
         true
     }
@@ -326,15 +599,23 @@ impl Scope {
 /// nothing has it now. Whether something has it again.
 pub fn give_back() -> bool {
     RING.with_borrow_mut(|ring| {
-        if ring.unheard || ring.back.is_empty() {
+        if ring.unheard.is_some() || ring.back.is_empty() {
             return false;
         }
         let last = ring.back.pop();
         ring.back.clear();
+        // What has just lost it goes before what lost it to a scope.
+        if ring.sought.is_some() {
+            return false;
+        }
         match (ring.at, last) {
-            (At::Nothing, Some(stop)) => {
+            (At::Nothing, Some(Covered::Stop(stop))) => {
                 ring.at = At::Stop(stop);
-                ring.vanished = false;
+                ring.from = None;
+                true
+            }
+            (At::Nothing, Some(Covered::Named(names))) => {
+                ring.sought = Some(Sought { names, frame: None });
                 true
             }
             _ => false,
@@ -557,6 +838,23 @@ pub fn even(least: f64, most: f64, fine: f64, coarse: f64) -> impl Fn(f64, Step)
     }
 }
 
+/// Where a key takes a value from `least` to `most` that moves by itself (a
+/// playhead): `fine` or `coarse` from where it is. Taken to a whole step, it
+/// would go back no further than the one it has just passed.
+pub fn from_there(least: f64, most: f64, fine: f64, coarse: f64) -> impl Fn(f64, Step) -> f64 {
+    move |value, step| {
+        let to = match step {
+            Step::Up => value + fine,
+            Step::Down => value - fine,
+            Step::FarUp => value + coarse,
+            Step::FarDown => value - coarse,
+            Step::Least => least,
+            Step::Most => most,
+        };
+        to.clamp(least, most)
+    }
+}
+
 /// Where a key takes a value from `least` to `most` ([`Steps::by_range`]).
 pub fn by_range(least: f64, most: f64, shown: impl Fn(f64) -> f64) -> impl Fn(f64, Step) -> f64 {
     let hundredth = round_step((most - least) / 100.0);
@@ -620,6 +918,8 @@ pub enum Place {
 #[derive(Debug)]
 pub struct State {
     number: u64,
+    names: Names,
+    leaves: Option<Leaves>,
     /// Whether it does anything now: a disabled control is passed over.
     enabled: bool,
     place: Place,
@@ -637,6 +937,8 @@ impl State {
     fn new() -> Self {
         Self {
             number: number(),
+            names: Names::default(),
+            leaves: None,
             enabled: false,
             place: Place::Control,
             radius: radius::CONTROL,
@@ -650,13 +952,33 @@ impl State {
         RING.with_borrow(|ring| ring.at == At::Stop(self.number))
     }
 
-    fn take_ring(&self) {
+    pub fn take_ring(&self) {
         RING.with_borrow_mut(|ring| {
             ring.at = At::Stop(self.number);
-            ring.back.clear();
-            ring.left = None;
-            ring.vanished = false;
+            ring.settle();
         });
+    }
+
+    /// The ring is taken from it, if it has it: Tab goes on from here.
+    fn leave(&self) {
+        RING.with_borrow_mut(|ring| {
+            if ring.at == At::Stop(self.number) {
+                ring.at = At::Nothing;
+            }
+        });
+    }
+
+    /// Whether Tab goes on from here, though it has no ring.
+    pub fn was_left(&self) -> bool {
+        RING.with_borrow(|ring| ring.from == Some(Origin::Stop(self.number)))
+    }
+
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub fn is_named(&self, name: &Id) -> bool {
+        self.names.own.as_ref() == Some(name)
     }
 
     pub fn let_go(&self) {
@@ -695,16 +1017,7 @@ fn has_ring_in(tree: &Tree) -> bool {
 
 impl Drop for State {
     fn drop(&mut self) {
-        ending(|ring| {
-            if ring.at == At::Stop(self.number) {
-                ring.at = At::Nothing;
-                ring.vanished = true;
-            }
-            let covered = ring.taken.len() + ring.back.len();
-            ring.taken.retain(|(_, stop)| *stop != self.number);
-            ring.back.retain(|stop| *stop != self.number);
-            ring.vanished |= ring.taken.len() + ring.back.len() < covered;
-        });
+        ending(|ring| ring.lost(self.number, &self.names));
     }
 }
 
@@ -755,11 +1068,15 @@ impl Focusable for State {
         RING.with_borrow_mut(|ring| {
             if ring.at == At::Stop(self.number) {
                 ring.at = At::Nothing;
-                ring.left = Some(self.number);
+                ring.left = Some(Covered::Stop(self.number));
             }
         });
     }
 }
+
+/// The keys that delete what has the ring, asked first ([`Stop::key`]): ⌫, and
+/// ⌦ on a keyboard that has it.
+pub const DELETE_KEYS: [Named; 2] = [Named::Backspace, Named::Delete];
 
 /// What Space and Return do to a stop.
 type OnPress<'a, M> = Box<dyn Fn(&mut Shell<'_, M>) + 'a>;
@@ -771,7 +1088,7 @@ pub struct Stop<'a, M> {
     steps: Option<Steps<'a, M>>,
     keys: Vec<(Vec<Named>, M)>,
     place: Place,
-    id: Option<Id>,
+    name: Option<Id>,
     radius: f32,
     tells: Option<Rc<Cell<bool>>>,
     types: Option<Ask>,
@@ -788,7 +1105,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         steps: None,
         keys: Vec::new(),
         place: Place::Control,
-        id: None,
+        name: None,
         radius: radius::CONTROL,
         tells: None,
         types: None,
@@ -838,12 +1155,17 @@ impl<'a, M> Stop<'a, M> {
         self
     }
 
-    /// One of a grid of cards, which arrow keys move between; `id`, by which
-    /// it can be given the ring.
-    pub fn card(mut self, id: impl Into<Id>) -> Self {
-        self.place = Place::Card;
-        self.id = Some(id.into());
+    /// See [`Control::named`].
+    pub fn named(mut self, name: impl Into<Id>) -> Self {
+        self.name = Some(name.into());
         self
+    }
+
+    /// One of a grid of cards, which arrow keys move between; `name`, by which
+    /// it can be given the ring.
+    pub fn card(mut self, name: impl Into<Id>) -> Self {
+        self.place = Place::Card;
+        self.named(name)
     }
 
     /// The corner radius of what the ring goes round.
@@ -868,6 +1190,17 @@ impl<'a, M> Stop<'a, M> {
     }
 
     fn tell(&self, state: &mut State) {
+        let said = SAID.take().unwrap_or_default();
+        let names = Names {
+            own: self.name.clone().or(said.names.own),
+            heir: said.names.heir,
+        };
+        if state.names.own != names.own {
+            RING.with_borrow_mut(|ring| ring.lost(state.number, &state.names));
+            state.run = None;
+        }
+        state.names = names;
+        state.leaves = said.leaves;
         state.enabled = self.on_press.is_some() || self.steps.is_some();
         state.place = self.place;
         state.radius = self.radius;
@@ -892,6 +1225,8 @@ impl<M: Clone> Stop<'_, M> {
         else {
             return false;
         };
+        // Greyed under the key that pressed it, it has the ring still.
+        let greyed = !state.enabled;
         let asked = self
             .steps
             .as_ref()
@@ -924,7 +1259,7 @@ impl<M: Clone> Stop<'_, M> {
             return false;
         }
         match named {
-            Named::Enter if self.types.is_some() => {
+            Named::Enter if self.types.is_some() && !greyed => {
                 if let (Some(field), false) = (&self.types, repeat) {
                     field.ask();
                     shell.request_redraw();
@@ -939,6 +1274,10 @@ impl<M: Clone> Stop<'_, M> {
                 // not answered by its repeats, nor is this pressed again.
                 if !repeat {
                     on_press(shell);
+                    if state.leaves == Some(Leaves::Pressed) {
+                        state.leave();
+                        shell.request_redraw();
+                    }
                 }
                 true
             }
@@ -948,7 +1287,7 @@ impl<M: Clone> Stop<'_, M> {
                     return false;
                 }
                 if !repeat {
-                    State::let_go(state);
+                    state.leave();
                     shell.request_redraw();
                 }
                 true
@@ -1073,8 +1412,9 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        operation.focusable(self.id.as_ref(), layout.bounds(), state);
-        operation.custom(self.id.as_ref(), layout.bounds(), state);
+        let name = state.names.own.clone();
+        operation.focusable(name.as_ref(), layout.bounds(), state);
+        operation.custom(name.as_ref(), layout.bounds(), state);
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
@@ -1097,6 +1437,9 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
                 shell.request_redraw();
             }
             self.end_run(state, event, shell);
+            if state.leaves == Some(Leaves::Greyed) && !state.enabled {
+                state.leave();
+            }
             if let (Some(has), Event::Window(window::Event::RedrawRequested(_))) =
                 (&self.tells, event)
             {
@@ -1112,7 +1455,6 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
             }
             if let Event::Keyboard(key) = event {
                 if !shell.is_event_captured()
-                    && state.enabled
                     && state.has_ring()
                     && self.key_down(state, key, shell)
                 {
@@ -1171,6 +1513,216 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
 impl<'a, M: Clone + 'a> From<Stop<'a, M>> for Element<'a, M> {
     fn from(stop: Stop<'a, M>) -> Self {
         Element::new(stop)
+    }
+}
+
+// ------------------------------------------------- what is said of a control
+
+/// When the ring leaves a control by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    /// As a key presses it.
+    Pressed,
+    /// As it is disabled.
+    Greyed,
+}
+
+/// What a [`Control`] says of the stop in it.
+#[derive(Debug, Default)]
+struct Said {
+    names: Names,
+    leaves: Option<Leaves>,
+}
+
+thread_local! {
+    /// What the control whose widgets are being matched with those of the last
+    /// view says of its stop, until that is come to.
+    static SAID: RefCell<Option<Said>> = const { RefCell::new(None) };
+}
+
+/// See [`control`].
+pub struct Control<'a, M> {
+    content: Element<'a, M>,
+    names: Names,
+    leaves: Option<Leaves>,
+}
+
+/// `content`, a control (the first stop in it), with what is to be said of it.
+/// It is always built so, not only at times: it is a widget of its own.
+pub fn control<'a, M>(content: impl Into<Element<'a, M>>) -> Control<'a, M> {
+    Control {
+        content: content.into(),
+        names: Names::default(),
+        leaves: None,
+    }
+}
+
+impl<M> Control<'_, M> {
+    /// Which control it is, one of its scope's alone: the ring goes where the
+    /// name does, whatever widget has it in the next view, and leaves the
+    /// widget when that has another. For one that can be built another way or
+    /// have another place in its row while it has the ring (see the module
+    /// docs), and for what takes its place.
+    pub fn named(mut self, name: impl Into<Id>) -> Self {
+        self.names.own = Some(name.into());
+        self
+    }
+
+    /// Once it is gone, the ring goes to what is called `name`: what does the
+    /// next thing there (Save, Cancel: the pencil that opens the editor again).
+    pub fn or(mut self, name: impl Into<Id>) -> Self {
+        self.names.heir = Some(name.into());
+        self
+    }
+
+    /// If `leaves`, the ring goes as a key presses it: what it opens wants the
+    /// page's keys (Sync, Space).
+    pub fn leaves_as_pressed(mut self, leaves: bool) -> Self {
+        self.leaves = leaves.then_some(Leaves::Pressed);
+        self
+    }
+
+    /// The ring goes as it is disabled, and Space is the page's again.
+    pub fn leaves_as_greyed(mut self) -> Self {
+        self.leaves = Some(Leaves::Greyed);
+        self
+    }
+
+    /// Says it to the stop that `f` comes to.
+    fn say<R>(&self, f: impl FnOnce() -> R) -> R {
+        let said = Said {
+            names: self.names.clone(),
+            leaves: self.leaves,
+        };
+        let before = SAID.replace(Some(said));
+        let r = f();
+        SAID.set(before);
+        r
+    }
+}
+
+impl<M> Widget<M, Theme, Renderer> for Control<'_, M> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.say(|| vec![Tree::new(&self.content)])
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.say(|| tree.diff_children(std::slice::from_ref(&self.content)));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, M: 'a> From<Control<'a, M>> for Element<'a, M> {
+    fn from(control: Control<'a, M>) -> Self {
+        Element::new(control)
     }
 }
 

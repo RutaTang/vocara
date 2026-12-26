@@ -797,3 +797,32 @@ fn the_transport_sits_centred_in_the_toolbar_as_the_mockup_draws_it() {
     assert!((play.center_y() - (BAR_HEIGHT - 1.0) / 2.0).abs() < 1.0);
     assert_eq!(play.height, height::TOOLBAR_GROUP);
 }
+
+// Record's button is another kind of widget while a take is in flight
+// (`controls::take_toggle`), so the ring went as the take started, and the next
+// Space did nothing.
+#[test]
+fn the_key_that_starts_a_take_stops_it_too() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let p = practice(&["t1"], "Hai Kuo");
+    let taking = Cell::new(false);
+    let record = bounds_of(&mut pump(bar(&p)), "Record");
+    let mut window = Window::new(WINDOW, || {
+        page_scope(detail_transport_bar(TransportBar {
+            is_recording: taking.get(),
+            ..bar(&p)
+        }))
+    });
+    window.reach(record.center());
+    assert_eq!(window.does(key(Named::Space)), [Message::StartRecording]);
+    taking.set(true);
+    assert_eq!(window.does(key(Named::Space)), [Message::StopRecording]);
+    taking.set(false);
+    window.wait(Duration::from_secs(2));
+    assert!(window.ring().is_some(), "and it is still on it");
+}

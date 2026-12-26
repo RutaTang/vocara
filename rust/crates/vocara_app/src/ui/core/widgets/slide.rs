@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use iced::time::Instant;
 
-use super::focus_ring;
+use super::focus_ring::{self, Unheard};
 use crate::ui::core::motion::{Controller, Curve, Lerp};
 
 /// How long a page takes to come in or go (`CupertinoRouteTransitionMixin`'s
@@ -175,7 +175,11 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
             let mut frame = Shell::new(&mut messages);
             let (cursor, mut clipboard) = (mouse::Cursor::Unavailable, clipboard::Null);
             // Nor the ring of a control in it: it takes no input.
-            focus_ring::unheard(|| {
+            let why = match self.reach {
+                Reach::Frames => Unheard::Covered,
+                Reach::Input | Reach::Unheard => Unheard::Leaving,
+            };
+            focus_ring::unheard(why, || {
                 content.update(
                     tree,
                     event,

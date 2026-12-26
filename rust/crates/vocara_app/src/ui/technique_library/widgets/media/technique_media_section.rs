@@ -94,7 +94,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::controls::{
     dialog_button_colors, icon_button, view_toggle, DialogButton,
 };
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{control, stop};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::{color_key, KeyedCache};
@@ -772,8 +772,11 @@ impl<'a> TechniqueMediaSection<'a> {
     /// Stop while recording, then a "Saving…" state while the clip is
     /// imported as a persisted example.
     fn record_row(&self) -> Element<'a, Message> {
+        // One control to the keyboard's ring, whatever it says: the key that
+        // starts the recording ends it.
+        const NAME: &str = "record example";
         if self.saving_recording {
-            return row![
+            let line = row![
                 spinner(12.0, 1.6, Studio::TEXT_SECONDARY),
                 Space::new().width(8),
                 // A pending start is busy too, but nothing is recorded yet:
@@ -789,8 +792,8 @@ impl<'a> TechniqueMediaSection<'a> {
                 .color(Studio::TEXT_FAINT),
             ]
             .height(height::CONTROL)
-            .align_y(Vertical::Center)
-            .into();
+            .align_y(Vertical::Center);
+            return stop(line).named(NAME).into();
         }
         if self.is_recording {
             return row![
@@ -800,24 +803,26 @@ impl<'a> TechniqueMediaSection<'a> {
                 .width(Length::Fill)
                 .height(METER_HEIGHT),
                 Space::new().width(10),
-                rec_button(
+                control(rec_button(
                     STOP,
                     RecGlyph::Stop,
                     self.enabled.then_some(Message::StopRecord),
-                ),
+                ))
+                .named(NAME),
             ]
             .height(height::CONTROL)
             .align_y(Vertical::Center)
             .into();
         }
-        container(rec_button(
+        let record = rec_button(
             RECORD,
             RecGlyph::Dot,
             self.record_live().then_some(Message::StartRecord),
-        ))
-        .width(Length::Fill)
-        .align_x(Horizontal::Left)
-        .into()
+        );
+        container(control(record).named(NAME))
+            .width(Length::Fill)
+            .align_x(Horizontal::Left)
+            .into()
     }
 }
 

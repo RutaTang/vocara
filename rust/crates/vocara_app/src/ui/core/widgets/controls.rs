@@ -46,7 +46,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::focus_ring::{self, even, stop, Step, Steps};
+use super::focus_ring::{self, control, even, stop, Step, Steps};
 use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
@@ -569,7 +569,8 @@ pub fn view_toggle<'a, M: 'a>(on: bool, target: impl Into<Element<'a, M>>) -> El
 /// flight, and so comes in as one ends. While one is, every press counts at
 /// once: a Record clicked by mistake is taken back by the click after it.
 /// As it comes in the button's state starts afresh, so a press that came
-/// down on Stop is not let go on Record.
+/// down on Stop is not let go on Record. (The caller names it, for the
+/// keyboard's ring to stay on it: `focus_ring::control`.)
 pub fn take_toggle<'a, M: 'a>(taking: bool, target: impl Into<Element<'a, M>>) -> Element<'a, M> {
     if taking {
         target.into()
@@ -1930,7 +1931,8 @@ impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
             styled(Some(fill), text, radius::SMALL, None)
         });
         let target = match kind {
-            MsrKind::Record => take_toggle(on, target),
+            // One in the window, and another widget while it is on.
+            MsrKind::Record => control(take_toggle(on, target)).named("record arm").into(),
             MsrKind::Mute | MsrKind::Solo => target.into(),
         };
         match tip {
@@ -2360,6 +2362,24 @@ mod tests {
                 window.frame_messages(view(false), &[release()], t0 + 50 * MS)
             });
             assert_eq!(sent, [], "{name}: in one batch");
+        }
+    }
+
+    /// The mixer's R is another widget while a take records (`take_toggle`),
+    /// and has the keyboard's ring through it.
+    #[test]
+    fn the_key_that_starts_a_take_on_the_strips_r_stops_it() {
+        use super::super::focus_ring::testing::key;
+        use super::super::focus_traversal::{page_scope, testing::Window};
+        use iced::keyboard::key::Named;
+        let taking = std::cell::Cell::new(false);
+        let mut window = Window::new(Size::new(120.0, 80.0), || {
+            page_scope(msr_button(MsrKind::Record, taking.get(), Some(Msg::Go)))
+        });
+        window.does(key(Named::Tab));
+        for on in [true, false, true] {
+            assert_eq!(window.does(key(Named::Space)), [Msg::Go]);
+            taking.set(on);
         }
     }
 
