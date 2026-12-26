@@ -78,7 +78,7 @@ use super::pitch_lane::{longest_note_vibrato, pitch_in_tune_percent, pitch_notes
 use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
-use super::track_row::{bus_color, take_color};
+use super::track_row::{bus_color, take_color, MISSING_FILE};
 use super::voice_profile_view::{semitones_label, whole_dynamic_range, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
@@ -423,6 +423,8 @@ pub struct Inspector<'a> {
     pub open: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
+    /// Whether an audio file of the selected take is missing.
+    pub missing: bool,
     /// `vm.selectedBus` (shown in preference to a take).
     pub selected_bus: Option<&'a FxBus>,
     /// `vm.mixer.fxBuses`.
@@ -469,17 +471,22 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
 /// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
-/// its length and its date. Not a number: it read "Take N" by the take's
+/// its length and its date ("0:00" of an empty take read as a broken one:
+/// it says that it has no audio, and one whose audio file is `missing` what
+/// its clip does). Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
-pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
+pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>, missing: bool) -> String {
     let sub = lane_names::backing_label(track).or(interpretation);
     let sub = sub.unwrap_or_default();
-    let rest = format!(
-        "{} · {}",
-        format_length_ms(track.duration_ms()),
-        fmt_date(&track.created_at)
-    );
+    let length = if missing {
+        MISSING_FILE.to_string()
+    } else if track.has_clip() {
+        format_length_ms(track.duration_ms())
+    } else {
+        "No audio".to_string()
+    };
+    let rest = format!("{length} · {}", fmt_date(&track.created_at));
     if sub.is_empty() {
         rest
     } else {
@@ -967,9 +974,13 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
     .into()
 }
 
+/// What the inspector says of a track that takes no effects (a backing). It
+/// read "This track plays dry, with no effects.", in a mixer's words.
+pub const NO_EFFECTS: &str = "This track plays without effects.";
+
 /// The body for a selected take: its identity block, then (for a vocal
 /// take, when the engine supports effects) the FX panel and the routing
-/// (sends and output), else a note that the backing plays dry; the channel
+/// (sends and output), else [`NO_EFFECTS`]; the channel
 /// footer pinned below.
 fn take_body<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
@@ -984,7 +995,7 @@ fn take_body<'a, M: Clone + 'a>(
             take_dot_color(track),
             &track.display_name,
             None,
-            take_subtitle(track, insp.active_interpretation),
+            take_subtitle(track, insp.active_interpretation, insp.missing),
             // The FX panel's preset row closes the block.
             !is_vocal,
         );
@@ -1005,9 +1016,7 @@ fn take_body<'a, M: Clone + 'a>(
         } else {
             Middle::Dry(empty(
                 // The accompaniment or the Original.
-                "This track plays dry, with no effects.",
-                true,
-                false,
+                NO_EFFECTS, true, false,
             ))
         };
         let routing = is_vocal.then(|| routing_rows(insp, &strip, &told_apart, on));
@@ -1708,11 +1717,11 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     }
     match (summary.metrics, summary.profile) {
         // A silent take: its cards were "No pitch detected" and six dashes.
-        (Some(_), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
-            return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into()
+        (Some(m), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
+            return studio_hint(voiceprint_view::nothing_sung_in(m)).into()
         }
         (Some(_), Some(_)) => {}
-        (Some(_), None) => return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into(),
+        (Some(m), None) => return studio_hint(voiceprint_view::nothing_sung_in(m)).into(),
         // The summary does not show the mic.
         (None, _) => {
             let why = summary.no_analysis;

@@ -226,6 +226,8 @@ struct State {
     rec_start_ms: i64,
     rec_duration_ms: i64,
     position: Duration,
+    /// The paths of the audio files that are missing.
+    missing: Vec<String>,
 }
 
 impl MixerHost for State {
@@ -235,6 +237,10 @@ impl MixerHost for State {
 
     fn set_practice(&mut self, practice: SongPractice) {
         self.practice = Some(practice);
+    }
+
+    fn is_missing(&self, path: &str) -> bool {
+        self.missing.iter().any(|gone| gone == path)
     }
 
     fn toast(&mut self, message: &str) {
@@ -308,6 +314,7 @@ impl Host {
         h.s.rec_peaks = self.s.rec_peaks.clone();
         h.s.rec_start_ms = self.s.rec_start_ms;
         h.s.rec_duration_ms = self.s.rec_duration_ms;
+        h.s.missing = self.s.missing.clone();
         h.mixer
             .set_play_reference_silently(self.mixer.play_reference());
         h
@@ -1304,6 +1311,15 @@ fn the_lane_envelopes_are_refolded_exactly_when_what_they_show_changes() {
         h.mixer.set_track_volume_live(&mut h.s, "v1", 0.5);
     });
     assert_close(master[500], 0.4, 1e-9);
+    // Nothing of its track says so.
+    let gone = h.track("v2").clips[0].audio_file_path.clone();
+    let before = h.master();
+    let (without, _) = expect_refolded(&mut h, "an audio file going", &|h| {
+        h.s.missing = vec![gone.clone()];
+    });
+    assert_ne!(*without, *before);
+    let (back, _) = expect_refolded(&mut h, "it coming back", &|h| h.s.missing.clear());
+    assert_eq!(*back, *before);
     expect_refolded(&mut h, "a mute", &|h| {
         h.edit(|m, s| Some(m.toggle_mute(s, "v2")));
     });
@@ -1368,6 +1384,28 @@ fn the_lane_envelopes_are_refolded_exactly_when_what_they_show_changes() {
     expect_refolded(&mut h, "a send", &|h| {
         h.edit(|m, s| m.add_track_send(s, "v2", "busB"));
     });
+}
+
+// A clip whose audio file is missing plays nothing, and the master's and the
+// buses' envelopes showed its waveform as sound. It still covers what is
+// under it, as it does for the engine.
+#[test]
+fn a_clip_without_its_file_is_in_no_envelope() {
+    let mut take = vocal_with("v1", vec![0.4; 10]);
+    let mut over = take.clips[0].clone();
+    over.id = "over".into();
+    over.audio_file_path = "gone.wav".into();
+    over.waveform_peaks = vec![0.9];
+    over.duration_ms /= 2;
+    take.clips.push(over);
+    let mut h = host(vec![routed(take, Some("busA"), vec![])], vec![bus("busA")]);
+    for (missing, under) in [(None, 0.9), (Some("gone.wav"), 0.0)] {
+        h.s.missing = missing.map(String::from).into_iter().collect();
+        for lane in [h.master(), h.bus_lane("busA")] {
+            assert_close(lane[250], under, 1e-9);
+            assert_close(lane[750], 0.4, 1e-9);
+        }
+    }
 }
 
 #[test]

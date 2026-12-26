@@ -427,6 +427,7 @@ impl SongPracticeDetailScreen {
         let inspector = Inspector {
             open: vm.inspector_open(),
             selected_track,
+            missing: selected_track.is_some_and(|t| t.clips.iter().any(|c| vm.is_missing(c))),
             selected_bus,
             fx_buses: &practice.fx_buses,
             takes: &practice.vocal_tracks,
@@ -768,6 +769,7 @@ impl SongPracticeDetailScreen {
         let expanded = vm.analysis().is_track_expanded(&track.id);
         // Another lane soloed silences this one: it dims as a muted take.
         let silenced = !vm.with_mixer(|m, h| m.resolve_solo(h).track_in_solo(&track.id));
+        let missing = track.clips.iter().filter(|c| vm.is_missing(c));
         let mut row = track_row(
             track,
             track.display_name.clone(),
@@ -788,6 +790,7 @@ impl SongPracticeDetailScreen {
         } else {
             None
         })
+        .missing_clips(missing.map(|c| c.id.clone()).collect())
         .reorderable(!track.is_backing())
         .expand(!track.is_backing(), expanded, true)
         .lane_drag(self.lane_drag.as_deref())
@@ -1547,10 +1550,18 @@ fn section_label<'a>(label: &'static str) -> Element<'a, Message> {
         .into()
 }
 
-/// A section row (`DESIGN.md`): 30 px, its `label` 14 px in, `controls` on
-/// the right 10 px in, a 1 px `BORDER_SUBTLE` line under it; the playhead
-/// and the loop cross its timeline part under it, clear of the controls
-/// ([`SectionLines`]), taking no input.
+/// How far a section row's label, its controls and a drop hint's box are
+/// from the arrange's edges. 10 px from the right one, the controls ended
+/// under the timeline's scrollbar ([`SCROLLBAR_ROOM`]), which lay over "New
+/// bus" while the lanes scrolled and took a press there.
+///
+/// [`SCROLLBAR_ROOM`]: super::super::analysis_lanes::SCROLLBAR_ROOM
+const SECTION_INSET: f32 = 14.0;
+
+/// A section row (`DESIGN.md`): 30 px, its `label` on the left and `controls`
+/// on the right, each [`SECTION_INSET`] in, a 1 px `BORDER_SUBTLE` line under
+/// it; the playhead and the loop cross its timeline part under it, clear of
+/// the controls ([`SectionLines`]), taking no input.
 fn section_row<'a>(
     label: Element<'a, Message>,
     controls: Element<'a, Message>,
@@ -1559,12 +1570,7 @@ fn section_row<'a>(
     let content = container(
         row![label, Space::new().width(Length::Fill), controls].align_y(Vertical::Center),
     )
-    .padding(Padding {
-        top: 0.0,
-        right: 10.0,
-        bottom: 0.0,
-        left: 14.0,
-    })
+    .padding([0.0, SECTION_INSET])
     .width(Length::Fill)
     .height(Length::Fill)
     .align_y(Vertical::Center);
@@ -1589,7 +1595,10 @@ fn section_row<'a>(
 /// `_BackingHeader`: the section row with the Backing track ⇄ Original
 /// segmented control that one-click switches which backing plays (and is
 /// shown). Switching is seamless — the playhead doesn't move.
-fn backing_header<'a>(reference: bool, playhead: SectionPlayhead) -> Element<'a, Message> {
+pub(super) fn backing_header<'a>(
+    reference: bool,
+    playhead: SectionPlayhead,
+) -> Element<'a, Message> {
     let toggle = segmented(
         &[false, true].map(|original| (original, slot_label(original))),
         reference,
@@ -1611,7 +1620,7 @@ pub(super) fn lane_id(id: &str) -> iced::widget::Id {
 }
 
 /// `_BusesHeader`: the "FX buses" section row and "New bus".
-fn buses_header<'a>(playhead: SectionPlayhead) -> Element<'a, Message> {
+pub(super) fn buses_header<'a>(playhead: SectionPlayhead) -> Element<'a, Message> {
     section_row(
         section_label("FX buses"),
         ghost_button("New bus", Some(glyphs::PLUS), Some(Message::NewBus)),
@@ -1665,12 +1674,7 @@ fn hint_row<'a>(
         .on_press(browse);
     let inset = (TRACK_ROW_HEIGHT - DROP_HINT_HEIGHT) / 2.0;
     container(tap)
-        .padding(Padding {
-            top: inset,
-            right: 10.0,
-            bottom: inset,
-            left: 14.0,
-        })
+        .padding([inset, SECTION_INSET])
         .height(TRACK_ROW_HEIGHT)
         .into()
 }

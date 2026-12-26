@@ -124,6 +124,7 @@ impl Vm {
         Inspector {
             open: true,
             selected_track: self.track.as_ref(),
+            missing: false,
             selected_bus: self.bus.as_deref(),
             fx_buses: &self.buses,
             takes: &self.takes,
@@ -410,7 +411,7 @@ fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
     let mut vm = Vm::new().track(backing);
     let mut note = |height: f32| {
         vm.height = Some(HEADER_HEIGHT + height);
-        bounds(&mut ui(), &vm, "This track plays dry, with no effects.").y
+        bounds(&mut ui(), &vm, NO_EFFECTS).y
     };
     let fits = IDENTITY_HEIGHT + IDENTITY_END + FOOTER_HEIGHT + MIN_FX_HEIGHT;
     let tall = note(fits);
@@ -619,10 +620,7 @@ fn a_backing_strip_plays_dry_and_routes_nowhere() {
         backing.kind = kind;
         let vm = Vm::new().track(backing).buses(vec![bus("a", "Reverb")]);
         let mut ui = ui();
-        assert_eq!(
-            count(&mut ui, &vm, "This track plays dry, with no effects."),
-            1
-        );
+        assert_eq!(count(&mut ui, &vm, NO_EFFECTS), 1);
         assert_eq!(count(&mut ui, &vm, "Output"), 0);
         assert_eq!(count(&mut ui, &vm, "M"), 1);
     }
@@ -1421,7 +1419,7 @@ fn the_summary_says_why_it_shows_nothing() {
 /// A silent take's summary was "No pitch detected" and six dashes. One with
 /// no pitch but a loudness (a breath) still has cards.
 #[test]
-fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
+fn the_summary_of_a_silent_take_says_that_it_is_silent() {
     let take = vocal("t1");
     let texts_of = |samples: &[f32]| {
         let got = compute_voice_metrics_and_spectrogram(samples, SR, AnalysisParams::default());
@@ -1434,7 +1432,7 @@ fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
         })
     };
     let silent = texts_of(&vec![0.0; SR as usize * 3]);
-    assert_eq!(silent, [voiceprint_view::NOTHING_SUNG_HINT]);
+    assert_eq!(silent, [super::super::analysis_lanes::SILENT_HINT]);
     // White noise from a fixed seed.
     let mut seed = 1u32;
     let breath: Vec<f32> = (0..SR * 3)
@@ -1805,31 +1803,42 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
     let mut original = vocal("r");
     original.kind = AudioTrackKind::Reference;
     assert_eq!(
-        take_subtitle(&original, Some("Tender")),
+        take_subtitle(&original, Some("Tender"), false),
         "Original · 0:05 · Jan 1"
     );
     original.kind = AudioTrackKind::Accompaniment;
-    assert!(take_subtitle(&original, None).starts_with("Backing track · "));
+    assert!(take_subtitle(&original, None, false).starts_with("Backing track · "));
     let mut take = vocal("t1");
     take.display_name = "Take 2".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender")),
+        take_subtitle(&take, Some("Tender"), false),
         "Tender · 0:05 · Jan 1"
     );
     // After a name read from the right, the line went on from the right.
     assert_eq!(
-        take_subtitle(&take, Some("שיר 2")),
+        take_subtitle(&take, Some("שיר 2"), false),
         "\u{2068}שיר 2\u{2069} · 0:05 · Jan 1"
     );
-    assert_eq!(take_subtitle(&take, None), "0:05 · Jan 1");
+    assert_eq!(take_subtitle(&take, None, false), "0:05 · Jan 1");
     // As the ruler and the song's card read a length: this was "150:00".
     let mut long = take.clone();
     long.clips[0].duration_ms = 9_000_000;
-    assert_eq!(take_subtitle(&long, None), "2:30:00 · Jan 1");
+    assert_eq!(take_subtitle(&long, None, false), "2:30:00 · Jan 1");
     take.display_name = "Chorus only".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender")),
+        take_subtitle(&take, Some("Tender"), false),
         "Tender · 0:05 · Jan 1"
+    );
+    // One whose file is missing gave the length alone, beside its clip.
+    assert_eq!(
+        take_subtitle(&take, Some("Tender"), true),
+        "Tender · Audio file missing · Jan 1"
+    );
+    // An empty take read "0:00".
+    take.clips.clear();
+    assert_eq!(
+        take_subtitle(&take, Some("Tender"), false),
+        "Tender · No audio · Jan 1"
     );
     assert_eq!(fmt_date(&DateTime::utc_ymd(2026, 11, 23)), "Nov 23");
 }

@@ -54,7 +54,9 @@ use vocara_model::util::dart_num::round_to_i64;
 use super::media::technique_media_section::{rec_button, RecGlyph};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
-use crate::ui::core::widgets::controls::{ghost_button, secondary_button, tab, tab_strip, TabSize};
+use crate::ui::core::widgets::controls::{
+    choice_label, ghost_button, secondary_button, tab, tab_strip, TabSize,
+};
 use crate::ui::core::widgets::just_placed::just_placed_to_destroy;
 use crate::ui::core::widgets::studio_controls::{minus_sign, signed_fixed};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
@@ -412,14 +414,7 @@ fn segment<'a>(
     enabled: bool,
     on_tap: Message,
 ) -> Element<'a, Message> {
-    let face = studio_text(label)
-        .size(type_scale::LABEL)
-        .line_height(Pixels(type_scale::LINE))
-        .font(if selected {
-            font::MEDIUM
-        } else {
-            font::REGULAR
-        });
+    let face = choice_label(label, type_scale::LABEL, selected);
     button(container(face).center_y(Length::Fill))
         .padding(Padding::from([0, 10]))
         .height(height::CONTROL - 4.0)
@@ -687,7 +682,7 @@ impl GapRow {
     }
 
     /// The signed gap (you − reference) with its unit, or `—`. A gap that
-    /// reads as zero is "+0.0", as an exact one is: just under, it read
+    /// reads as zero is "0.0", as an exact one is: just under, it read
     /// "−0.0 dB".
     pub fn delta_text(&self) -> String {
         if !self.has() {

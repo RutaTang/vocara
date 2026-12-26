@@ -187,6 +187,12 @@ impl Core {
 }
 
 impl SongPracticeDetailViewModel {
+    /// Whether `clip`'s audio file is missing, as far as is known: its lane
+    /// says so on it.
+    pub fn is_missing(&self, clip: &AudioClip) -> bool {
+        self.files.is_missing(&clip.audio_file_path)
+    }
+
     /// Looks at the song's audio files again: what is shown is to be of the
     /// files that are there. To be called when they may have changed (see the
     /// module docs); one look runs at a time.

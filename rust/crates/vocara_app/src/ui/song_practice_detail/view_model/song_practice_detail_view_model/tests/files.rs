@@ -366,6 +366,31 @@ fn a_file_gone_from_an_open_song_is_missing_and_back_when_it_is() {
     assert_eq!(o.drawn(&s), wave(250));
 }
 
+// Its clip looked as it did with its file, on its own lane and in the
+// master's envelope.
+#[test]
+fn a_clip_knows_that_its_file_is_gone_until_it_is_back() {
+    let (o, mut s) = Open::new();
+    let loudest = |s: &Screen| {
+        let master = s.vm.with_mixer(|m, h| m.master_waveform_peaks(h));
+        master.iter().copied().fold(0.0, f64::max) as f32
+    };
+    let missing = |s: &Screen| s.vm.is_missing(&s.track(&o.take).clips[0]);
+    let (whole, backing) = (wave(20)[0] as f32, wave(10)[0] as f32);
+    assert_eq!((missing(&s), loudest(&s)), (false, whole));
+    let aside = format!("{}.aside", o.voice);
+    for round in 0..2 {
+        std::fs::rename(&o.voice, &aside).expect("moved away");
+        s.act(|vm| vm.look_at_files());
+        s.settle();
+        assert_eq!((missing(&s), loudest(&s)), (true, backing), "{round}");
+        std::fs::rename(&aside, &o.voice).expect("put back");
+        s.act(|vm| vm.look_at_files());
+        s.settle();
+        assert_eq!((missing(&s), loudest(&s)), (false, whole), "{round}");
+    }
+}
+
 // Gone before its analysis read it: the tabs said so, and went on saying it
 // once the file was back.
 #[test]

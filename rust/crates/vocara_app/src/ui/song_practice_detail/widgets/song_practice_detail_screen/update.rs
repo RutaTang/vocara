@@ -2592,6 +2592,7 @@ impl SongPracticeDetailScreen {
         let heal = Inspector {
             open: self.vm.inspector_open(),
             selected_track: selected.as_deref(),
+            missing: false,
             selected_bus: None,
             fx_buses: &[],
             takes: &[],

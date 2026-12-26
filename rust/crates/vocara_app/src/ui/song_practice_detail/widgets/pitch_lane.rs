@@ -52,6 +52,7 @@ use vocara_model::models::voice_metrics::{analyze_vibrato, Vibrato, VibratoOptio
 use vocara_model::util::dart_num::{ceil_to_i64, compare_f64, floor_to_i64, round_to_i64};
 use vocara_services::spectrogram_service::NoAnalysis;
 
+use super::track_row::TRACK_HEADER_W;
 use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::theme::{alpha, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{curve_step, thinned_line, KeyedCache, Same, CURVE_STEP};
@@ -114,10 +115,16 @@ fn semi_name(semi: i64) -> String {
     )
 }
 
-/// `+12¢` / `−7¢` (a true minus sign).
+/// `+12¢` / `−7¢` (a true minus sign), and `0¢` for what reads as none: it
+/// read "+0¢", sharp by nothing.
 pub fn cents_str(cents: f64) -> String {
     let c = round_to_i64(cents);
-    format!("{}{}¢", if c >= 0 { '+' } else { '−' }, c.unsigned_abs())
+    let sign = match c.signum() {
+        1 => "+",
+        -1 => "−",
+        _ => "",
+    };
+    format!("{sign}{}¢", c.unsigned_abs())
 }
 
 // ------------------------------------------------------------------ analysis
@@ -552,7 +559,9 @@ fn note_at_frame(notes: &[PitchNote], fr: usize) -> Option<&PitchNote> {
 }
 
 /// The pitch header's readout of the note under the playhead at
-/// `position_ms` (`_PlayheadNoteReadout`): `A3 +4¢`, or `—` off the take.
+/// `position_ms` (`_PlayheadNoteReadout`): `A3 +4¢ median`, or `—` off the
+/// take. Without saying that it is the note's median, it read apart from the
+/// Timbre tab's pitch at the playhead, which is that moment's.
 pub fn playhead_note_text(
     m: &VoiceMetrics,
     notes: &[PitchNote],
@@ -570,7 +579,10 @@ pub fn playhead_note_text(
     };
     match n {
         None => "—".to_string(),
-        Some(n) => format!("{} {}", semi_name(n.semitone), cents_str(n.median_cents)),
+        Some(n) => {
+            let cents = cents_str(n.median_cents);
+            format!("{} {cents} median", semi_name(n.semitone))
+        }
     }
 }
 
@@ -1172,15 +1184,16 @@ impl<'a, M: 'a> From<PitchLane> for Element<'a, M> {
     }
 }
 
-/// The label of the header's note under the playhead. It read "Note at
-/// playhead" beside the Timbre tab's pitch at the playhead, and the two
-/// read apart (a note's median and a moment's pitch) with neither saying
-/// which.
-pub const NOTE_AT_PLAYHEAD: &str = "Note median at playhead";
+/// The label of the header's note under the playhead, in the words of the
+/// Power lane beside it. What the note's pitch is ([`playhead_note_text`]:
+/// its median) goes with the pitch: "Note median at playhead" was too long
+/// for one line of the Pitch tab's column.
+pub const AT_PLAYHEAD: &str = "At the playhead";
 
-/// The header cell's content: "Pitch"; with an analysis, the score
-/// ("100%" at 18 px semibold, "in tune"), the range and average deviation,
-/// and the note under the playhead.
+/// The header cell's content: "Pitch"; with notes, the score ("100%" at
+/// 18 px semibold, "in tune"), the range and average deviation, and the note
+/// under the playhead. Without any it read "— in tune", beside the lane's own
+/// words for it.
 fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Element<'a, M> {
     let line = |s: String, color: Color| {
         studio_text(s)
@@ -1191,12 +1204,8 @@ fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Ele
             .wrapping(iced::widget::text::Wrapping::None)
     };
     let mut content = column![line("Pitch".to_string(), Studio::TEXT_SECONDARY)].spacing(4);
-    if let (Some(m), false) = (&lane.metrics, lane.loading) {
-        let score = if in_tune.is_nan() {
-            "—".to_string()
-        } else {
-            format!("{}%", round_to_i64(in_tune))
-        };
+    if let (Some(m), false) = (&lane.metrics, notes.is_empty()) {
+        let score = format!("{}%", round_to_i64(in_tune));
         content = content.push(
             rich_text::<(), M, Theme, Renderer>([
                 span(score)
@@ -1214,25 +1223,20 @@ fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Ele
         if let Some(summary) = pitch_summary(notes) {
             content = content.push(line(summary, Studio::TEXT_FAINT));
         }
-        // Live readout of the note under the playhead: its median, which
-        // the label says (the Timbre tab reads the pitch of the frame).
-        // Beside the label where the column has room for both (a track's
-        // lane), under it where it has not (the Pitch tab's narrower
-        // column, where the label takes two lines), never running out into
-        // the well.
-        content = content.push(
-            row![
-                line(NOTE_AT_PLAYHEAD.to_string(), Studio::TEXT_FAINT)
-                    .wrapping(iced::widget::text::Wrapping::Word),
-                line(
-                    playhead_note_text(m, notes, lane.track_start_ms, lane.position_ms),
-                    Studio::TEXT_SECONDARY,
-                ),
-            ]
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(0),
+        // Live readout of the note under the playhead. Beside its label
+        // where the column has room for both (a track's lane), under it, a
+        // dash too, in the Pitch tab's narrower one: laid out by what it
+        // read, it came and went beside the label as the playhead moved.
+        let label = line(AT_PLAYHEAD.to_string(), Studio::TEXT_FAINT);
+        let note = line(
+            playhead_note_text(m, notes, lane.track_start_ms, lane.position_ms),
+            Studio::TEXT_SECONDARY,
         );
+        content = content.push(if lane.header_width < TRACK_HEADER_W {
+            Element::from(column![label, note])
+        } else {
+            row![label, note].spacing(6).into()
+        });
     }
     content.width(Length::Fill).into()
 }
@@ -1269,7 +1273,7 @@ fn body<'a, M: 'a>(
         ));
     };
     if notes.is_empty() {
-        return hint(super::voiceprint_view::NOTHING_SUNG_HINT);
+        return hint(super::voiceprint_view::nothing_sung_in(m));
     }
     // The notes are their own layers, under the playhead: a playhead tick
     // redraws only the playhead.

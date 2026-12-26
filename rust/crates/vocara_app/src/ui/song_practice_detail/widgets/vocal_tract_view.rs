@@ -485,19 +485,24 @@ impl VocalTractState {
         let rows = readouts::ROWS
             .iter()
             .enumerate()
-            .map(|(i, &(label, lo, hi))| Row {
-                label,
-                lo,
-                hi,
-                position: positions[i],
-                band: if resting { None } else { bands[i] },
+            .map(|(i, &(label, lo, hi))| {
                 // Nothing to read, or nothing sung yet: no readings,
                 // rather than a shape's.
-                value: if self.no_source || not_sung || (resting && i == 6) {
-                    "\u{2014}".to_string()
-                } else {
-                    values[i].clone()
-                },
+                let read = !(self.no_source || not_sung || (resting && i == 6))
+                    && values[i] != readouts::NO_READING;
+                Row {
+                    label,
+                    lo,
+                    hi,
+                    position: read.then_some(positions[i]),
+                    band: if resting { None } else { bands[i] },
+                    value: if read {
+                        &values[i]
+                    } else {
+                        readouts::NO_READING
+                    }
+                    .to_string(),
+                }
             })
             .collect();
         let status = if self.no_source {

@@ -40,8 +40,9 @@ use crate::ui::core::widgets::spectrogram_painter::{
 #[cfg(test)]
 pub(super) mod tests;
 
-/// The hint shown until the monitor has a column.
-pub const LIVE_SPECTROGRAM_HINT: &str = "Sing to see your voiceprint…";
+/// The hint shown until the monitor has a column, in the other Live tabs'
+/// words: it asked to "see your voiceprint…", which no tab is called.
+pub const LIVE_SPECTROGRAM_HINT: &str = "Sing into the mic to see your spectrogram.";
 
 /// `LiveSpectrogram(monitor: ...)`: the inset well, the rolling image
 /// stretched over it, the frequency grid on top, and — while the monitor has

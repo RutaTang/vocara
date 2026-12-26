@@ -620,7 +620,7 @@ pub fn strip_db(volume: f64) -> String {
 }
 
 /// The input strip's record gain as its dB field reads it: "+12.0",
-/// "−3.5", and "+0.0" for any gain that reads as zero (one just under it
+/// "−3.5", and "0.0" for any gain that reads as zero (one just under it
 /// read "−0.0").
 pub fn record_gain_label(db: f64) -> String {
     signed_fixed(db, 1)

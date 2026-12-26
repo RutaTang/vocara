@@ -30,8 +30,8 @@ use vocara_services::monitor_service::MonitorService;
 
 use super::analysis_lanes::{loudness_peak_of, LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
-    header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
-    NOTHING_SUNG_HINT, READOUT_GAP, SELECT_TAKE_HINT, TAB_PADDING,
+    header_row, nothing_sung_in, nothing_to_show, plot_well, readout, scrolls_when_short, Readout,
+    Swatch, READOUT_GAP, SELECT_TAKE_HINT, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -100,7 +100,7 @@ fn profile_guard<'a, M: 'a>(
     match (src.selected_profile(), src.selected_metrics()) {
         (Some(p), Some(m)) => build(p, m, track),
         // Analyzed, with nothing sung to read.
-        (_, Some(_)) => studio_hint(NOTHING_SUNG_HINT).into(),
+        (_, Some(m)) => studio_hint(nothing_sung_in(&m)).into(),
         // Nothing to analyze, or no analysis: as every tab says it; the
         // profile tabs do not show the mic.
         (_, None) => studio_hint(nothing_to_show(&track, src.no_analysis(), false)).into(),
@@ -114,9 +114,9 @@ fn profile_guard<'a, M: 'a>(
 /// on a pitch axis filling the tab (scrolling on a short dock:
 /// [`scrolls_when_short`]).
 pub fn range_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
-    profile_guard(src, RANGE_LIVE_HINT, |p, _, _| {
+    profile_guard(src, RANGE_LIVE_HINT, |p, m, _| {
         let (Some(low), Some(high)) = (p.low_midi, p.high_midi) else {
-            return studio_hint(NOTHING_SUNG_HINT).into();
+            return studio_hint(nothing_sung_in(&m)).into();
         };
         scrolls_when_short("dock-range", move || range_body(&p, low, high))
     })
@@ -182,7 +182,7 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
     }
     profile_guard(src, DYNAMICS_LIVE_HINT, |p, m, _| {
         if m.frames == 0 || !p.has_dynamics() {
-            return studio_hint(NOTHING_SUNG_HINT).into();
+            return studio_hint(nothing_sung_in(&m)).into();
         }
         // `m` covers the analysis SUBJECT's span (one clip of a multi-clip
         // lane when a specific clip is selected), not always the whole lane

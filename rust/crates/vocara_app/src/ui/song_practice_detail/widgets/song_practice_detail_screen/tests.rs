@@ -1851,6 +1851,30 @@ fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
     assert_eq!(looped.pixel(outside, 30), plain.pixel(outside, 30));
 }
 
+// The timeline's scrollbar lies over the last 12 px of the lanes: it covered
+// the end of "New bus", and took a press there.
+#[test]
+fn a_section_rows_controls_end_before_the_scrollbar() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::SCROLLBAR_ROOM;
+    crate::ui::core::theme::font::install();
+    let width = 600.0;
+    let playhead = view::SectionPlayhead {
+        position_ms: 0,
+        span_ms: 10_000,
+        view_start_ms: 0,
+        loop_range: None,
+    };
+    for header in [view::buses_header, |at| view::backing_header(false, at)] {
+        let mut ui = LiveUi::new(Size::new(width, view::SECTION_ROW_HEIGHT));
+        let frame = ui.snapshot(header(playhead));
+        // Above the line under the row.
+        let drawn = |x: &usize| (0..28).any(|y| frame.pixel(*x, y) != frame.pixel(599, 0));
+        let end = (0..600).rev().find(drawn).expect("the controls");
+        assert!(end as f32 <= width - SCROLLBAR_ROOM, "they end at {end}");
+        assert!(end as f32 > width - 30.0, "they end at {end}");
+    }
+}
+
 // The playhead and the loop's edges ran through a section row's controls
 // ("Backing track | Original", "New take", the interpretation pop-up):
 // they now pass under the row, clear of its controls.
@@ -6185,6 +6209,36 @@ fn a_take_says_that_the_backing_it_is_sung_to_has_gone() {
     assert_eq!(reads_and_syncs(&h).0, before.0 + 1);
     assert_eq!(h.vm().practice().expect("it").vocal_tracks.len(), 2);
     assert_eq!(h.screen.snack(), None, "and not said again");
+}
+
+// Its clip looked as it does with its file: only the take selected said so,
+// in the dock.
+#[test]
+fn a_clip_says_that_its_file_is_missing_while_it_is() {
+    let mut setup = Setup::default();
+    setup.practice.vocal_tracks = vec![without_audio(take("t1", "Take 1"))];
+    let h = Harness::open(setup);
+    assert!(h.shows(track_row::MISSING_FILE));
+    // As the inspector does.
+    let of = h.vm().practice().and_then(|p| p.active_version());
+    let take = h.vm().selected_track().expect("a take");
+    let says = left_panel::take_subtitle(&take, of.map(|v| v.name.as_str()), true);
+    assert!(h.shows(&says), "{says}");
+
+    let (mut h, dir) = sung_to_a_file(|_| {});
+    let (file, aside) = (dir.path().join("backing.wav"), dir.path().join("aside"));
+    for round in 0..2 {
+        assert!(!h.shows(track_row::MISSING_FILE), "{round}: it is there");
+        // While a take records, over which the song is not read again.
+        std::fs::rename(&file, &aside).expect("moved away");
+        h.send(Message::LookAtFiles);
+        h.settle();
+        assert!(h.shows(track_row::MISSING_FILE), "{round}: it went");
+        std::fs::rename(&aside, &file).expect("put back");
+        h.send(Message::LookAtFiles);
+        h.settle();
+    }
+    assert!(!h.shows(track_row::MISSING_FILE), "it is back");
 }
 
 // What a take is sung to is not built anew under it.

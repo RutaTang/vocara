@@ -265,7 +265,7 @@ pub fn fmt_hz(f: f64) -> String {
 }
 
 /// `_ReadoutPill`'s text: the dragged band's "freq  ·  ±gain" (a gain just
-/// under zero reads "+0.0" as zero does, not "−0.0").
+/// under zero reads "0.0" as zero does, not "−0.0").
 pub fn readout_pill_text(band: &EqBand) -> String {
     format!(
         "{}  ·  {} dB",

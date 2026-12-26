@@ -3,7 +3,8 @@
 //! marker, its range's ends and a tabular value), then a small vowel map
 //! (the F1–F2 quadrilateral, the voice's dot with a short trail, the
 //! nearest vowel named), the fit, the formants and a caveat. Resting (no
-//! voice), the markers keep their place, dimmed, and the panel says so.
+//! voice), the markers keep their place, dimmed, and the panel says so; a
+//! component with nothing to read has none.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
@@ -78,6 +79,9 @@ fn signed_mm(mm: f32) -> String {
     }
 }
 
+/// What a row with nothing to read reads.
+pub const NO_READING: &str = "\u{2014}";
+
 /// What each row reads.
 pub fn values(c: &Components) -> [String; 7] {
     let height = match c.tongue_height {
@@ -107,7 +111,7 @@ pub fn values(c: &Components) -> [String; 7] {
     };
     let folds = match note_of(f64::from(c.f0_hz)) {
         Some(note) if c.f0_hz > 0.0 => format!("{} \u{b7} {quality}", note.name),
-        _ => "\u{2014}".to_string(),
+        _ => NO_READING.to_string(),
     };
     [
         format!("{} mm", c.jaw_mm.round().max(0.0) as i32),
@@ -126,7 +130,9 @@ pub struct Row {
     pub label: &'static str,
     pub lo: &'static str,
     pub hi: &'static str,
-    pub position: f32,
+    /// Where its marker is. None beside [`NO_READING`]: there, the markers
+    /// lay midway along their tracks, as if a voice were read.
+    pub position: Option<f32>,
     /// The range over the last two seconds, if any.
     pub band: Option<(f32, f32)>,
     pub value: String,
@@ -408,7 +414,7 @@ fn shows_ends(h: f32) -> bool {
 struct Track {
     lo: &'static str,
     hi: &'static str,
-    position: f32,
+    position: Option<f32>,
     band: Option<(f32, f32)>,
     rest: f32,
 }
@@ -426,7 +432,8 @@ impl canvas::Program<Message> for Track {
     ) -> Vec<Geometry> {
         vec![cache.draw(renderer, bounds.size(), self.clone(), |frame| {
             let w = bounds.width;
-            let (knob, label_y, glow) = track_marks(w, bounds.height, self.position);
+            let at = self.position.unwrap_or_default();
+            let (knob, label_y, glow) = track_marks(w, bounds.height, at);
             let mid = knob.y;
             let live = 1.0 - 0.55 * self.rest;
             frame.fill(
@@ -453,18 +460,20 @@ impl canvas::Program<Message> for Track {
             let reach = |r: f32| {
                 KNOB_RADIUS + (r - KNOB_RADIUS) * (glow - KNOB_RADIUS) / (GLOW_RADIUS - KNOB_RADIUS)
             };
-            for (r, a) in [(GLOW_RADIUS, 0.07), (8.0, 0.10), (6.5, 0.14)] {
-                frame.fill(&Path::circle(knob, reach(r)), alpha(GLOW, a * live * live));
+            if self.position.is_some() {
+                for (r, a) in [(GLOW_RADIUS, 0.07), (8.0, 0.10), (6.5, 0.14)] {
+                    frame.fill(&Path::circle(knob, reach(r)), alpha(GLOW, a * live * live));
+                }
+                frame.fill(&Path::circle(knob, reach(8.0)), alpha(GLOW, 0.20 * live));
+                frame.fill(
+                    &Path::circle(knob, KNOB_RADIUS),
+                    if self.rest > 0.0 {
+                        mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6)
+                    } else {
+                        KNOB
+                    },
+                );
             }
-            frame.fill(&Path::circle(knob, reach(8.0)), alpha(GLOW, 0.20 * live));
-            frame.fill(
-                &Path::circle(knob, KNOB_RADIUS),
-                if self.rest > 0.0 {
-                    mix(KNOB, Studio::TEXT_FAINT, self.rest * 0.6)
-                } else {
-                    KNOB
-                },
-            );
             let end = |content: &str, x: f32, align: Alignment| canvas::Text {
                 content: content.to_string(),
                 position: Point::new(x, label_y),
