@@ -92,7 +92,7 @@ use crate::ui::core::widgets::confirm_dialog::{
     self, buttons, card as dialog_card, field_label, modal, title, DialogResult, Fade,
 };
 use crate::ui::core::widgets::controls::{
-    dialog_button_colors, icon_button, labelled, view_toggle, DialogButton,
+    dialog_button_colors, icon_button, view_toggle, DialogButton,
 };
 use crate::ui::core::widgets::focus_ring::stop;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
@@ -893,30 +893,20 @@ fn expand_chevron<'a>(expanded: bool, on_tap: Message) -> Element<'a, Message> {
         "Show the analysis"
     };
     let face = move |turns: f32| -> Element<'a, Message> {
+        let glyph = if turns < 0.5 {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronUp
+        };
+        let chevron = icon_button(glyph, on_tap.clone()).panel().tooltip(tip);
         if turns == 0.0 || turns == 0.5 {
-            let glyph = if turns == 0.0 {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronUp
-            };
-            return icon_button(glyph, on_tap.clone())
-                .panel()
-                .tooltip(tip)
-                .into();
+            return chevron.into();
         }
         let turning = canvas_widget(TurnedChevron {
             turns,
             color: Studio::TEXT_SECONDARY,
-        })
-        .width(14)
-        .height(14);
-        labelled(
-            button(container(turning).center(height::PANEL_BUTTON))
-                .padding(0)
-                .style(bare_button)
-                .on_press(on_tap.clone()),
-            tip,
-        )
+        });
+        chevron.drawn(turning.width(14).height(14)).into()
     };
     let turns = if expanded { 0.5 } else { 0.0 };
     animated(turns, CHEVRON_ANIMATION, Curve::Linear, face).into()

@@ -1054,12 +1054,11 @@ fn module<'a>(
     } else {
         Badge::Text(BYPASSED.into())
     };
-    let header = module_header(title, on, badge, on_toggle);
-    let mut content = Column::new().width(Length::Fill).push(if on {
-        header
-    } else {
-        opacity_layer(BYPASSED_OPACITY, header).into()
-    });
+    // In its layer on and off, so that the power button is the same one after
+    // its press: a key's ring stays on it.
+    let opacity = if on { 1.0 } else { BYPASSED_OPACITY };
+    let header = opacity_layer(opacity, module_header(title, on, badge, on_toggle));
+    let mut content = Column::new().width(Length::Fill).push(header);
     if on {
         content = content.extend(above);
         if !params.is_empty() {

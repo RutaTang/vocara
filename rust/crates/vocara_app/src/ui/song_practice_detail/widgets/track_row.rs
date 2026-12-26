@@ -785,14 +785,17 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     if r.can_expand {
         top = top.push(disclose_button(r.expanded, r.expandable));
     }
+    // In a row with the name: a press on the ⋯ arms the take, and the button is
+    // the same one with the dot there, so that a key's ring stays on it.
+    let mut name = row![].spacing(6).align_y(Vertical::Center);
     if r.armed {
         // A red dot alone did not say what it meant: its tooltip does.
         let dot = container(Space::new().width(7).height(7))
             .style(|_| boxed(Some(Studio::RECORD), 3.5, None));
-        top = top.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
+        name = name.push(labelled(material_tooltip(dot, ARMED, 6.0), ARMED));
     }
     top = top
-        .push(header_name(r.label.clone(), None))
+        .push(name.push(header_name(r.label.clone(), None)))
         .push(track_menu_button(Message::ContextMenu));
     let mut controls = row![
         msr_button(MsrKind::Mute, track.muted, Some(Message::ToggleMute)).size(20.0, 18.0),

@@ -656,3 +656,58 @@ fn a_key_held_or_pressed_again_confirms_no_delete() {
     user.tap(Named::Enter);
     assert_eq!(user.dialogs(), 0);
 }
+
+/// What a key pressed has the ring still, whatever its press changed about it
+/// (an effect's header drawn in a layer while it is off, a chevron turning, the
+/// red dot that comes before a take's \u{22ef}): the next Space is its own, and
+/// does not start playback.
+#[test]
+fn what_a_key_presses_has_the_ring_still() {
+    let presses = |state: &State, on: Rectangle| {
+        let mut user = state.user();
+        let page = user.screen.app.top().map(|(id, _)| id);
+        user.tabs_into(on);
+        user.tap(Named::Space);
+        user.settles();
+        // Closes the menu it opened, which gives the ring back.
+        if !user.screen.all("Rename\u{2026}").is_empty() {
+            user.tap(Named::Escape);
+            user.settles();
+        }
+        let there = user.stops().into_iter().find(|stop| stop.drawn == on);
+        let stays = user.dialogs() == 0 && user.screen.app.top().map(|(id, _)| id) == page;
+        if let Some(stop) = there.filter(|_| stays) {
+            assert!(stop.focused, "{:?}: {on:?}", state.clicks);
+            return true;
+        }
+        false
+    };
+    for edit in [false, true] {
+        let page: fn() -> Opened = if edit {
+            || full_technique(true)
+        } else {
+            || full_technique(false)
+        };
+        let page = state(page, &[]);
+        let stops = page.user().stops();
+        let controls = stops.iter().filter(|stop| !stop.field);
+        let kept = controls.filter(|stop| presses(&page, stop.drawn)).count();
+        assert!(kept > 5, "editing {edit}: {kept}");
+    }
+    // Take 1 is not the one selected.
+    let song = on_a_song(&["Take 2"]);
+    let mut user = song.user();
+    let power = user
+        .stops()
+        .into_iter()
+        .find(|stop| stop.drawn.width == 18.0);
+    let mut on = vec![power.expect("an effect's power button").drawn];
+    for label in ["Track menu", "Show analysis lanes", "M", "Loop"] {
+        let label = user.screen.all(label)[0];
+        let stops = user.stops();
+        on.push(stops[stop_at(&stops, label.center())].drawn);
+    }
+    for on in on {
+        assert!(presses(&song, on), "{on:?} is where it was");
+    }
+}

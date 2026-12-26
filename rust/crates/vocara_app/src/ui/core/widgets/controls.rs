@@ -153,6 +153,7 @@ impl IconButtonSize {
 /// `TEXT_DISABLED`. Build with [`icon_button`].
 pub struct IconButton<'a, M> {
     icon: IconSource,
+    drawn: Option<Element<'a, M>>,
     on_press: Option<M>,
     size: IconButtonSize,
     icon_size: Option<f32>,
@@ -166,6 +167,7 @@ pub struct IconButton<'a, M> {
 pub fn icon_button<'a, M>(icon: impl Into<IconSource>, on_press: M) -> IconButton<'a, M> {
     IconButton {
         icon: icon.into(),
+        drawn: None,
         on_press: Some(on_press),
         size: IconButtonSize::Toolbar,
         icon_size: None,
@@ -191,6 +193,13 @@ impl<'a, M> IconButton<'a, M> {
     /// The icon box, when not the size's own (15 in a dense toolbar).
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// `drawn` in the icon's place for now (a chevron on its way round): the
+    /// button stays the one it is, with the ring if a key pressed it.
+    pub fn drawn(mut self, drawn: impl Into<Element<'a, M>>) -> Self {
+        self.drawn = Some(drawn.into());
         self
     }
 
@@ -270,7 +279,8 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
         let corner = b.size.radius();
         let (active, accent, guarded) = (b.active, b.accent, b.view_toggle);
         let disabled = b.on_press.is_none();
-        let face = container(inherit_icon(b.icon, b.icon_size.unwrap_or(b.size.icon())))
+        let icon_size = b.icon_size.unwrap_or(b.size.icon());
+        let face = container(b.drawn.unwrap_or_else(|| inherit_icon(b.icon, icon_size)))
             .center_x(side)
             .center_y(side);
         let target = button(face)
