@@ -121,8 +121,8 @@ pub(in super::super) struct QueuedSave {
     /// The edits whose own save failed ahead of this one, which sends them
     /// too: what they hear is what becomes of this one.
     handed: Vec<EditStep>,
-    /// The reverts so far when it was asked for (see [`RunningSave::undone`]).
-    reverts: u64,
+    /// See [`RunningSave::fate`].
+    fate: Option<bool>,
     landing: Landing,
     hold: Hold,
 }
@@ -150,7 +150,18 @@ pub(in super::super) struct RunningSave {
     kind: SaveKind,
     then: SaveThen,
     handed: Vec<EditStep>,
-    reverts: u64,
+    /// What a save ahead of it made of the change it was asked to store,
+    /// whatever becomes of its own write: `true`, stored; `false`, reverted.
+    /// A save sends the model as it is when it runs, so with it the changes
+    /// of the saves then queued. Failing, its revert throws those away, and
+    /// the next one stores a model without them, which is no success to its
+    /// caller. (Dart asked only for the lyrics: `await _writeLyrics() &&
+    /// _reverts == reverts`.) Landing, it has them in the store, where the
+    /// revert of a later one leaves them: told that it failed, an extracted
+    /// backing track was taken off the page and stayed in the library.
+    fate: Option<bool>,
+    /// How many of the queued saves have their change in what it sends.
+    ahead: usize,
     /// It failed, and the save queued behind it holds the same model.
     carried: bool,
     landing: Landing,
@@ -170,22 +181,12 @@ pub(in super::super) struct RunningSave {
 impl RunningSave {
     /// Whether its caller, an edit, is to hear of the save queued behind it
     /// instead. Not a separation, which is taken back out of the model the
-    /// next save sends.
+    /// next save sends, and not one whose fate is known.
     fn hands_on(&self) -> bool {
         self.carried
+            && self.fate.is_none()
             && matches!(self.kind, SaveKind::Practice)
             && matches!(self.then, SaveThen::Edit(_))
-    }
-
-    /// Whether what it was asked to store has been reverted since: by its own
-    /// failure, or by that of a save ahead of it. A save sends the model as it
-    /// is when it runs, so the one ahead sent this one's change too, and its
-    /// revert threw it away: this one then stored a model without it, which is
-    /// no success to its caller. (Dart asked only for the lyrics: `await
-    /// _writeLyrics() && _reverts == reverts`.) Not for a take, which the
-    /// recording looks for in the model itself, and stages again.
-    fn undone(&self, reverts: u64) -> bool {
-        self.reverts != reverts && !matches!(self.then, SaveThen::Recording(_))
     }
 }
 
@@ -876,7 +877,9 @@ impl SongPracticeDetailViewModel {
     pub(super) fn revert_to(&mut self, mut reloaded: Loaded<SongPractice>) {
         reloaded.aggregate = self.c.as_drawn(reloaded.aggregate);
         let before = self.c.lyrics().to_vec();
-        self.c.reverts += 1;
+        for q in &mut self.c.save_queue {
+            q.fate.get_or_insert(false);
+        }
         let timeline = self.c.practice.as_deref().map(|p| p.timeline_duration_ms);
         let next = match self.c.practice.as_deref() {
             None => reloaded.aggregate,
@@ -933,7 +936,7 @@ impl SongPracticeDetailViewModel {
             kind,
             then,
             handed: Vec::new(),
-            reverts: self.c.reverts,
+            fate: None,
             landing,
             hold,
         });
@@ -975,7 +978,8 @@ impl SongPracticeDetailViewModel {
             kind: q.kind,
             then: q.then,
             handed: q.handed,
-            reverts: q.reverts,
+            fate: q.fate,
+            ahead: 0,
             carried: false,
             landing: q.landing,
             hold: q.hold,
@@ -991,9 +995,10 @@ impl SongPracticeDetailViewModel {
 
     /// Writes what the running save sends.
     fn write_save(&mut self) {
-        let Some(running) = self.c.running_save.as_ref() else {
+        let Some(running) = self.c.running_save.as_mut() else {
             return;
         };
+        running.ahead = self.c.save_queue.len();
         let repo = Arc::clone(&self.c.repository);
         let practice = Arc::clone(&running.wire);
         let base = self.c.base_hashes.clone();
@@ -1055,8 +1060,8 @@ impl SongPracticeDetailViewModel {
             return;
         };
         running.carried = carried;
-        if running.hands_on() {
-            return; // The save it is handed to says how it went.
+        if running.hands_on() || (carried && running.fate.is_some()) {
+            return; // The save queued behind it says how it went.
         }
         // A take's save is made again by the recording, which says itself
         // when the take is lost.
@@ -1255,6 +1260,9 @@ impl SongPracticeDetailViewModel {
         // what the page owned.
         if let (Ok(_), Some(r)) = (&result, self.c.running_save.as_mut()) {
             r.ok = true;
+            for q in self.c.save_queue.iter_mut().take(r.ahead) {
+                q.fate.get_or_insert(true);
+            }
         }
         if self.c.disposed {
             return match result {
@@ -1358,9 +1366,13 @@ impl SongPracticeDetailViewModel {
         // What the edits handed to it hear: whether it stored them, whatever
         // its own caller asked besides.
         let stored = result.clone().map(|_| running.ok);
-        let undone = running.undone(self.c.reverts);
+        // Not for a take, which the recording looks for in the model itself,
+        // and stages again.
+        let fate = running
+            .fate
+            .filter(|_| !matches!(running.then, SaveThen::Recording(_)));
         let mut handed = std::mem::take(&mut running.handed);
-        if running.hands_on() && !undone {
+        if running.hands_on() {
             // Told that it failed, an import was imported again, though the
             // next save stored it: twice in the song.
             if let SaveThen::Edit(step) = std::mem::replace(&mut running.then, SaveThen::Nothing) {
@@ -1377,7 +1389,7 @@ impl SongPracticeDetailViewModel {
             Err(_) if running.ok && matches!(running.then, SaveThen::Note(..)) => Ok(true),
             result => result,
         };
-        let result = result.map(|ok| ok && !undone);
+        let result = result.map(|ok| fate.unwrap_or(ok));
         if let (SaveKind::Separation(take_back), Ok(false)) = (&running.kind, &result) {
             // The write stored nothing (one that committed reports
             // success, its re-read failing or not). Taken back here,

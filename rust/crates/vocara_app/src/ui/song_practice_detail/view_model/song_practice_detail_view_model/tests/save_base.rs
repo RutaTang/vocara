@@ -9,7 +9,7 @@
 //! the first one SENT — never the re-read's fresh base, which knows about
 //! rows a concurrent writer added that the newer model has never seen.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
@@ -1348,4 +1348,83 @@ fn lyrics_reverted_by_the_save_ahead_of_their_own_did_not_land() {
     let landed = matches!(s.await_reply(call), Reply::LyricsSaved { landed: true, .. });
     assert!(!landed, "its editor keeps the draft");
     assert!(f.repo.stored().lyrics.iter().all(|l| l.text != WORDS));
+}
+
+// --- A save whose change the one before a failing one had stored ----------------------
+
+/// Four saves: one running, one that lands, one that fails and is reverted,
+/// and that of `then`, whose change is in the song before the second begins,
+/// which so stores it.
+fn stored_ahead_of_a_reverted_save<R>(
+    setup: Setup,
+    then: impl FnOnce(&mut Screen) -> R,
+) -> (Fixture, Screen, R) {
+    let (f, mut s) = Fixture::open(setup);
+    let gate = Gate::new();
+    {
+        let mut repo = f.repo.s();
+        repo.save_gate = Some(Arc::clone(&gate));
+        repo.fail_at = vec![repo.save_no + 3];
+    }
+    s.act(|vm| vm.rename_practice("Renamed"));
+    s.act(|vm| vm.rename_track("multi", "Second"));
+    s.act(|vm| vm.rename_track("multi", "Third"));
+    let r = then(&mut s);
+    gate.open();
+    s.settle();
+    assert_eq!(s.toasts[0], "Couldn\u{2019}t save your changes.");
+    (f, s, r)
+}
+
+#[test]
+fn an_import_or_a_note_stored_ahead_of_a_reverted_save_landed() {
+    let (f, mut s, call) = stored_ahead_of_a_reverted_save(Setup::default(), |s| {
+        let call = s.call(|vm| vm.add_vocal_take("/src/new.wav"));
+        s.pump_until(|s| s.practice().vocal_tracks.len() == 3);
+        call
+    });
+    let landed = matches!(s.await_reply(call), Reply::Imported { landed: true, .. });
+    assert!(landed, "said to have failed, it is imported twice");
+    assert_eq!(s.practice().vocal_tracks.len(), 3);
+    assert_eq!(f.repo.stored().vocal_tracks.len(), 3);
+
+    let (f, mut s, call) = stored_ahead_of_a_reverted_save(Setup::default(), |s| {
+        s.call(|vm| vm.add_note("single", 100, None, "breathe"))
+    });
+    assert_eq!(note_saved(&mut s, call), (true, true));
+    assert_eq!(f.repo.stored().vocal_tracks[0].notes.len(), 1);
+}
+
+// The page took it back out and said that it could not be saved, with the
+// library holding it.
+#[test]
+fn a_separation_stored_ahead_of_a_reverted_save_stays() {
+    let stems = Gate::new();
+    let mut practice = seed_practice(None);
+    practice.reference = Some(Arc::new(
+        AudioTrack::new("ref", AudioTrackKind::Reference, "Original", at()).with_audio(
+            "/pool/original.wav",
+            0,
+            1000,
+            Vec::new(),
+        ),
+    ));
+    let backing = |p: &SongPractice| p.accompaniment.as_ref().map(|a| a.id.clone());
+    let had = backing(&practice);
+    let setup = Setup {
+        practice,
+        separation: Arc::new(GatedSeparation {
+            gate: Arc::clone(&stems),
+            cancels: AtomicUsize::new(0),
+        }),
+        ..Setup::default()
+    };
+    let (f, s, ()) = stored_ahead_of_a_reverted_save(setup, |s| {
+        s.act(|vm| vm.separate_backing("ref"));
+        stems.open();
+        s.pump_until(|s| backing(s.practice()) != had);
+    });
+    assert_ne!(backing(s.practice()), had, "still on the page");
+    assert_eq!(backing(s.practice()), backing(&f.repo.stored()));
+    assert_eq!(s.toasts.len(), 1, "{:?}", s.toasts);
 }

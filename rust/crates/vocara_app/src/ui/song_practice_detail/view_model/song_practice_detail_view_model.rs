@@ -1135,8 +1135,6 @@ pub(super) struct Core {
     /// lyrics were last saved with nothing newer behind them; `None` when
     /// nothing is pending.
     unsaved_from: Option<usize>,
-    /// Bumped by every revert to the disk's model.
-    reverts: u64,
 
     /// Takes with a clip moved live and not yet committed.
     moving_live: HashSet<String>,
@@ -1915,7 +1913,6 @@ impl SongPracticeDetailViewModel {
             sync_index: Cell::new(0),
             sync_words: RefCell::new(None),
             unsaved_from: None,
-            reverts: 0,
             moving_live: HashSet::new(),
             clip_riders: None,
             clip_owners: ClipOwners::default(),
