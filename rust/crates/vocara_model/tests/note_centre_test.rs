@@ -85,12 +85,12 @@ fn assert_untouched(midi: &[f64], what: &str) {
 }
 
 /// Three seconds held, at every size, rate and place between two semitones:
-/// all of it at its centre, from its first frame to its last. (One slower than
-/// these may be two notes in turn: see `a_slow_swing_between_two_notes_is_them`.)
+/// all of it at its centre, from its first frame to its last. The slow ones
+/// that go between two semitones, from their first frame, were cut into notes.
 #[test]
 fn a_held_vibrato_is_at_its_centre_throughout() {
     for extent in [0.2, 0.4, 0.6, 0.8, 1.0, 1.25, 1.5] {
-        for hz in [4.5, 5.0, 5.5, 6.0, 7.0, 8.0] {
+        for hz in [3.6, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0] {
             for off in [0.0, 0.2, 0.4, 0.5] {
                 let mut midi = vec![f64::NAN; 20];
                 midi.extend(with_vibrato(&vec![60.0 + off; 281], extent, hz));
@@ -106,6 +106,49 @@ fn a_held_vibrato_is_at_its_centre_throughout() {
                 assert!(line.midi[301..].iter().all(|m| m.is_nan()));
             }
         }
+    }
+}
+
+/// A take from an old library can be of 22 to 32 kHz: few frames see a cycle
+/// of its vibrato, and their median cuts the ends off each. A wide one looked
+/// to stay on two notes as a trill does. One that does stay is still a trill.
+#[test]
+fn a_vibrato_that_few_frames_see_is_one_note() {
+    // As the analysis smooths a pitch.
+    let median = |midi: &[f64]| -> Vec<f64> {
+        let of = |at: usize| {
+            let mut near = midi[at.saturating_sub(2)..(at + 3).min(midi.len())].to_vec();
+            near.sort_by(f64::total_cmp);
+            near[near.len() / 2]
+        };
+        (0..midi.len()).map(of).collect()
+    };
+    for sample_rate in [22_050, 24_000, 32_000] {
+        let frames_per_second = sample_rate as f64 / 512.0;
+        let line = |swing: &dyn Fn(f64) -> f64| {
+            let frames = 0..(3.0 * frames_per_second) as usize;
+            let midi: Vec<f64> = frames
+                .map(|i| swing(i as f64 / frames_per_second))
+                .collect();
+            let mut metrics = singing(&median(&midi));
+            metrics.sample_rate = sample_rate;
+            CentreLine::of(&metrics, MAX_NOTE_GAP)
+        };
+        for hz in [3.6, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5] {
+            for extent in [0.5, 1.0, 1.5] {
+                let line = line(&|t| 60.0 + extent * (2.0 * PI * hz * t).sin());
+                // The turn at either end is as good as not there.
+                for fr in 5..line.midi.len() - 5 {
+                    let midi = line.midi[fr];
+                    let what = format!("±{extent} at {hz} Hz of {sample_rate}, frame {fr}");
+                    assert!(line.vibrato[fr], "{what}: in no vibrato");
+                    assert!((midi - 60.0).abs() < 0.3, "{what} at {midi}");
+                }
+            }
+        }
+        // Seven notes a second, each held but for a moment.
+        let line = line(&|t| 60.0 + (4.0 * (2.0 * PI * 3.5 * t).sin()).clamp(-1.0, 1.0));
+        assert!(!line.vibrato.contains(&true), "a trill of {sample_rate}");
     }
 }
 
@@ -213,9 +256,6 @@ fn a_trill_is_two_notes_while_the_voice_stays_on_each() {
                     &format!("a soft one {what}"),
                 );
             }
-            if frames == 11 {
-                continue;
-            }
             let swung = centre_of(&melody(&notes, frames));
             let within = 3 * frames..13 * frames;
             assert!(
@@ -229,51 +269,91 @@ fn a_trill_is_two_notes_while_the_voice_stays_on_each() {
     }
 }
 
-/// Eight notes a second or fewer, the voice gliding from each to the next all
-/// the time, were one note with a vibrato in the middle of them. A swing that
-/// slow is one only when it doesn't go between two notes: by its size, by
-/// where its ends are, or, whatever those are, by the note it begins from.
+/// `count` notes of `frames` in turn, the lower first and the other `apart`
+/// above it, the voice on the move for `glide` frames of each. (Without the
+/// note before the first, which it glides from.)
+fn in_turn(low: f64, apart: f64, frames: usize, glide: usize, count: usize) -> Vec<f64> {
+    let notes: Vec<_> = (0..=count)
+        .map(|i| (low + apart * f64::from(i % 2 == 0), frames))
+        .collect();
+    melody(&notes, glide).split_off(frames)
+}
+
+/// `midi` after a note held at `held` for two thirds of a second.
+fn after(held: f64, midi: &[f64]) -> Vec<f64> {
+    [&vec![held; 60][..], midi].concat()
+}
+
+/// The middle of `midi`'s last `frames` is in a vibrato round `centre`.
+fn assert_swings_round(centre: f64, midi: &[f64], frames: usize, what: &str) {
+    let line = centre_of(midi);
+    for fr in midi.len() - frames * 3 / 4..midi.len() - frames / 5 {
+        assert!(line.vibrato[fr], "{what}: frame {fr} is in no vibrato");
+        let away = (line.midi[fr] - centre).abs();
+        assert!(away < 0.15, "{what}: frame {fr} is {away} away");
+    }
+}
+
+/// Eight notes a second or fewer, the voice gliding for two thirds of each,
+/// were one note with a vibrato in the middle of them. They are notes when
+/// they are two: by how far apart they are and where, or, whatever that is, by
+/// the note held before them.
 #[test]
-fn a_slow_swing_between_two_notes_is_them() {
+fn a_slow_trill_that_glides_is_two_notes() {
     for frames in [12, 13] {
-        let swing = |low: f64, apart: f64| {
-            let notes: Vec<_> = (0..17)
-                .map(|i| (low + apart * f64::from(i % 2), frames))
-                .collect();
-            // Without the first, which nothing glides to.
-            melody(&notes, frames).split_off(frames)
-        };
-        let after = |held: f64, swing: &[f64]| {
-            let mut midi = vec![held; 60];
-            midi.extend(swing);
-            midi
-        };
+        let trill = |low, apart| in_turn(low, apart, frames, frames * 2 / 3, 16);
         for (low, apart) in [(60.0, 1.0), (60.1, 1.0), (60.0, 2.0), (59.9, 2.1)] {
-            assert_untouched(&swing(low, apart), &format!("{apart} up from {low}"));
+            assert_untouched(&trill(low, apart), &format!("{apart} up from {low}"));
         }
         // From one of its notes, sung flat; and from the middle of the swing.
-        assert_untouched(&after(60.4, &swing(60.4, 1.0)), "a flat trill");
-        assert_untouched(&after(60.5, &swing(60.5, 2.0)), "a flat trill of a tone");
+        assert_untouched(&after(60.4, &trill(60.4, 1.0)), "a flat trill");
+        assert_untouched(&after(60.5, &trill(60.5, 2.0)), "a flat trill of a tone");
         for (what, midi, centre) in [
-            ("too small", swing(59.7, 0.6), 60.0),
-            ("of no size of notes", swing(59.2, 1.6), 60.0),
-            ("round a note", swing(59.5, 1.0), 60.0),
-            ("round a quarter tone", swing(59.5, 2.0), 60.5),
-            ("from its middle", after(60.5, &swing(60.0, 1.0)), 60.5),
-            (
-                "wide, from its middle",
-                after(61.0, &swing(60.0, 2.0)),
-                61.0,
-            ),
+            ("too small", trill(59.7, 0.6), 60.0),
+            ("of no size of notes", trill(59.2, 1.6), 60.0),
+            ("round a note", trill(59.5, 1.0), 60.0),
+            ("round a quarter tone", trill(59.5, 2.0), 60.5),
+            ("from its middle", after(60.5, &trill(60.0, 1.0)), 60.5),
+            ("wide, from it", after(61.0, &trill(60.0, 2.0)), 61.0),
         ] {
-            let line = centre_of(&midi);
-            for fr in midi.len() - 13 * frames..midi.len() - 3 * frames {
-                assert!(line.vibrato[fr], "{what}, {frames}: frame {fr}");
-                let away = (line.midi[fr] - centre).abs();
-                assert!(away < 0.15, "{what}, {frames}: frame {fr} is {away} away");
+            assert_swings_round(centre, &midi, 16 * frames, &format!("{what}, {frames}"));
+        }
+    }
+}
+
+/// A slow wobble was cut into notes when its ends were a semitone or a tone
+/// apart and on the scale, or when it began at one of them. A voice that never
+/// rests on two notes sings one, wherever it swings and whatever it comes from.
+#[test]
+fn a_slow_wobble_is_one_note_wherever_it_swings() {
+    for frames in [11, 12, 13] {
+        for (low, apart) in [(60.0, 1.0), (60.0, 2.0), (59.9, 2.1), (60.4, 1.0)] {
+            let wobble = in_turn(low, apart, frames, frames, 16);
+            let centre = low + apart / 2.0;
+            let what = format!("{apart} up from {low}, {frames} frames");
+            assert_swings_round(centre, &wobble, 16 * frames, &what);
+            for held in [low, low + apart] {
+                let what = format!("{what}, after {held}");
+                assert_swings_round(centre, &after(held, &wobble), 16 * frames, &what);
             }
         }
     }
+}
+
+/// What rests on two notes only for a moment, or on others each time, is a
+/// wobble too: a learner's grows and shrinks.
+#[test]
+fn an_uneven_slow_wobble_is_one_note() {
+    for count in [5, 6] {
+        let short = in_turn(60.0, 1.0, 12, 8, count);
+        assert_swings_round(60.5, &short, 12 * count, &format!("{count} swings over"));
+    }
+    let mut midi = in_turn(0.0, 1.0, 12, 8, 16);
+    for (fr, midi) in midi.iter_mut().enumerate() {
+        let size = 1.0 + 0.5 * (2.0 * PI * fr as f64 / 96.0).sin();
+        *midi = 60.5 + (*midi - 0.5) * size;
+    }
+    assert_swings_round(60.5, &midi, 16 * 12, "now ±25 cents, now ±75");
 }
 
 /// A trill after a long vibrato, without a break, is not made part of it.

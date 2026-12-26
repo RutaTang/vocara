@@ -823,25 +823,108 @@ fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
     }
 }
 
-/// A rumble is lower than any voice, and an offset from zero is no rumble.
+/// A note can end in a creak: pulses too slow and too uneven to have a pitch.
+/// It passed for a pause in a loud room, though the moment before the note was
+/// far quieter. Where a room is as loud as that, it is so at every moment.
 #[test]
-fn a_rooms_rumble_is_told_and_an_offset_is_not() {
-    let singing = swelling(4.0, 0.0).0;
-    let rumble = |i: usize| -> f64 {
-        [11.0, 17.0, 22.0]
-            .map(|hz| (2.0 * PI * hz * i as f64 / SR as f64).sin())
-            .iter()
-            .sum::<f64>()
-            * 0.045
-    };
-    let with = |of: &dyn Fn(usize) -> f64| {
-        let samples: Vec<f64> = singing.iter().enumerate().map(|(i, v)| v + of(i)).collect();
-        in_noise(&samples, |_| 1e-4)
-    };
-    let m = with(&rumble);
-    assert!(m.is_low_snr(), "a rumble: {} dB", m.snr_db);
-    let m = with(&|_| 0.05);
-    assert!(!m.is_low_snr(), "an offset: {} dB", m.snr_db);
+fn a_creak_is_no_noise_and_a_room_that_wavers_is() {
+    let sr = SR as f64;
+    for seed in 0..6 {
+        let mut rng = DartRandom::new(seed);
+        let lead = (0.15 * sr) as usize;
+        let (singing, level) = swelling(1.5, 0.0);
+        let mut take = vec![0.0; lead];
+        take.extend(singing);
+        let from = take.len();
+        take.resize(from + sr as usize, 0.0);
+        let mut pulse = 0.0;
+        while pulse < 0.95 {
+            let at = from + (pulse * sr) as usize;
+            let loud = 0.22 + 0.2 * rng.next_double();
+            for (i, v) in take[at..].iter_mut().take(4800).enumerate() {
+                let t = i as f64 / sr;
+                let ring = |hz: f64| (2.0 * PI * hz * t).sin() * (-t * 250.0).exp();
+                *v += loud * (ring(700.0) + ring(1100.0));
+            }
+            pulse += 0.02 + 0.02 * rng.next_double();
+        }
+        let breath = |i: usize| level.get(i.wrapping_sub(lead)).map_or(0.0, |v| 0.35 * v);
+        let m = in_noise(&take, |i| breath(i).max(1e-4));
+        assert!(!m.is_low_snr(), "a creak {seed}: {} dB", m.snr_db);
+    }
+    // Traffic: 6 dB up as often as down, loudest in the pauses.
+    let singing = swelling(4.0, 0.25).0;
+    let room = 0.1 * pow2(-6.0 / 6.02);
+    let wavers = |i: usize| room * pow2((PI * (i as f64 / sr - 0.25)).cos());
+    let m = in_noise(&singing, wavers);
+    assert!(m.is_low_snr(), "a room that wavers: {} dB", m.snr_db);
+}
+
+/// `singing` in a `room` of that loudness, with what `of` gives each second.
+fn with(singing: &[f64], room: f64, of: impl Fn(f64) -> f64) -> VoiceMetrics {
+    let samples: Vec<f64> = singing
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v + of(i as f64 / SR as f64))
+        .collect();
+    in_noise(&samples, |_| room)
+}
+
+/// Tones of `hz`, each of the loudness `level`, at `t`.
+fn low_tones(hz: &[f64], level: f64, t: f64) -> f64 {
+    let tone = |(i, hz): (usize, &f64)| (2.0 * PI * hz * t + i as f64).sin();
+    level * 2f64.sqrt() * hz.iter().enumerate().map(tone).sum::<f64>()
+}
+
+/// A room's rumble is lower than the voice. In a take without a pause only what
+/// of it is below 47 Hz was heard, and a loud one was not told.
+#[test]
+fn a_rooms_rumble_is_told_with_pauses_and_without() {
+    for pause in [0.0, 0.25] {
+        let singing = swelling(4.0, pause).0;
+        for hz in [[31.0, 37.0, 43.0], [52.0, 58.0, 71.0], [33.0, 57.0, 89.0]] {
+            let m = with(&singing, 1e-4, |t| low_tones(&hz, 0.035, t));
+            assert!(m.is_low_snr(), "{hz:?}, {pause}: {} dB", m.snr_db);
+            assert!(m.snr_db > 2.0, "{hz:?}, {pause}: {} dB", m.snr_db);
+            let m = with(&singing, 1e-4, |t| low_tones(&hz, 0.008, t));
+            assert!(!m.is_low_snr(), "a soft {hz:?}: {} dB", m.snr_db);
+        }
+    }
+}
+
+/// What is too low to hear is no noise: a draft, a step, an offset from zero
+/// that stays or wanders. A clean take with one half as loud as the voice read
+/// "Low SNR".
+#[test]
+fn what_is_too_low_to_hear_is_no_noise() {
+    for pause in [0.0, 0.25] {
+        let singing = swelling(4.0, pause).0;
+        for (hz, level) in [(0.3, 0.1), (3.0, 0.1), (8.0, 0.05), (15.0, 0.04)] {
+            let m = with(&singing, 1e-4, |t| low_tones(&[hz], level, t));
+            assert!(!m.is_low_snr(), "{hz} Hz, {pause}: {} dB", m.snr_db);
+        }
+        let m = with(&singing, 1e-4, |_| 0.1);
+        let without = with(&singing, 1e-4, |_| 0.0);
+        assert_close(m.snr_db, without.snr_db, 1.0, "an offset");
+    }
+}
+
+/// Nor does it make the voice louder: a noisy take with an offset from zero as
+/// large as the voice, or with a slow wander, passed for a clean one.
+#[test]
+fn what_is_too_low_to_hear_hides_no_noise() {
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for pause in [0.0, 0.25] {
+        let singing = swelling(4.0, pause).0;
+        let without = with(&singing, room, |_| 0.0).snr_db;
+        assert!(without < 7.0, "{without} dB");
+        for offset in [0.05, 0.2] {
+            let m = with(&singing, room, |_| offset);
+            assert_close(m.snr_db, without, 0.5, "an offset");
+        }
+        let m = with(&singing, room, |t| low_tones(&[0.3], 0.1, t));
+        assert_close(m.snr_db, without, 0.5, "a wander");
+    }
 }
 
 /// In the middle of a wide, fast vibrato's swing a voice's pitch moves so far

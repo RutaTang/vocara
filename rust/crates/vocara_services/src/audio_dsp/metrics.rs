@@ -186,7 +186,7 @@ impl MetricsPass {
         let (q_min, q_max) = (q_min as usize, q_max as usize);
         let cap = |n: usize| Vec::with_capacity(n);
         let window = hanning(fft_size);
-        let noise = NoiseMeter::new(sr, &window, ds_rate, capacity_frames);
+        let noise = NoiseMeter::new(sr, &window, hop, ds_rate, capacity_frames);
         MetricsPass {
             sample_rate,
             fft_size,
@@ -376,7 +376,7 @@ impl MetricsPass {
         self.rf0.push(f0_hz as f32);
         self.per.push(yin.periodicity as f32);
         self.again.push(again.is_some());
-        self.noise.add_frame(&self.frame, &self.mags, yin.f0);
+        self.noise.add_frame(&raw_padded[..fft_size], yin.f0);
 
         // H1−H2 register cue: peak dB at F0 vs at its 2nd harmonic (NaN unless
         // a clear in-band F0 whose 2nd harmonic is below Nyquist).
@@ -536,7 +536,6 @@ impl MetricsPass {
             clipped as f64 / len as f64
         };
         let snr_db = noise.snr_db(
-            &loudness,
             &per,
             &voiced_at_once,
             &f0,
