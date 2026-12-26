@@ -186,12 +186,12 @@ fn bars(midi: &[f64]) -> Vec<(usize, usize, i64)> {
 }
 
 /// A note held three seconds with ±40 to ±150 cents read as a dozen bars, or
-/// as none, each swing leaving the band round its semitone. (A swing slower
-/// than these can be two notes in turn: see the next test.)
+/// as none, each swing leaving the band round its semitone. The slowest, which
+/// can go from semitone to semitone as a trill does, were cut again later.
 #[test]
 fn a_held_note_is_one_bar_whatever_its_vibrato() {
     for extent in [0.4, 0.6, 0.8, 1.0, 1.25, 1.5] {
-        for hz in [4.5, 5.5, 7.0, 8.0] {
+        for hz in [3.6, 4.0, 5.5, 7.0, 8.0] {
             for off in [-0.4, 0.0, 0.2, 0.4] {
                 let sung = with_vibrato(&[60.0 + off; 281], extent, hz);
                 let notes = segment_pitch_notes(&singing(&sung), MIN_NOTE_FRAMES, MAX_NOTE_GAP);
@@ -206,12 +206,16 @@ fn a_held_note_is_one_bar_whatever_its_vibrato() {
 }
 
 /// A semitone's or a whole tone's two notes in turn, seven a second and the
-/// voice gliding from each to the next all the time, were one note between
+/// voice gliding from each to the next for most of it, were one note between
 /// them, out of tune with both.
 #[test]
 fn a_quick_trill_has_a_bar_for_each_note() {
     for apart in [1.0, 2.0] {
-        let sung = with_vibrato(&[60.0 + apart / 2.0; 260], apart / 2.0, 93.75 / 26.0);
+        // The ends of a wider swing cut off are the rest on each note.
+        let sung: Vec<f64> = with_vibrato(&[0.0; 260], 1.25, 93.75 / 26.0)
+            .iter()
+            .map(|swing| 60.0 + apart * (0.5 + 0.5 * swing.clamp(-1.0, 1.0)))
+            .collect();
         let notes = segment_pitch_notes(&singing(&sung), MIN_NOTE_FRAMES, MAX_NOTE_GAP);
         for semitone in [60, 60 + apart as i64] {
             let of = notes.iter().filter(|n| n.semitone == semitone);
