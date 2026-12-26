@@ -1128,6 +1128,37 @@ fn the_ring_that_comes_to_the_licenses_on_their_way_in_stays() {
     assert_eq!(user.on(), "Back", "they are in");
 }
 
+/// ↓ through the headers ended at the last bus, and only Tab came to the
+/// Master's level. Its header is the last of them; and ↓ held down on a button
+/// of the others does not go on into the level, which the next would set.
+#[test]
+fn down_goes_through_the_headers_to_the_master() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    let volume = |user: &User| {
+        let song = practice(&user.screen).practice().expect("a song");
+        song.master_volume
+    };
+    let menus = user.screen.all("Track menu");
+    let bus = *menus.last().expect("the bus's");
+    user.tabs_into(bus);
+    for _ in 0..3 {
+        user.tap(Named::ArrowDown);
+        assert!(user.on().starts_with("Master"), "{}", user.on());
+    }
+    assert_eq!(volume(&user), 1.0);
+    // Space is not its: it plays the song, as with no ring at all.
+    user.tap(Named::ArrowRight);
+    let fader = user.ring().expect("its level");
+    user.tap(Named::ArrowDown);
+    assert!(volume(&user) < 1.0, "set");
+    assert_eq!(user.ring(), Some(fader));
+    user.tap(Named::ArrowLeft);
+    assert!(user.on().starts_with("Master"), "{}", user.on());
+    user.tap(Named::ArrowUp);
+    let ring = user.ring().expect("a ring");
+    assert!(ring.contains(bus.center()), "the bus's header: {ring:?}");
+}
+
 /// Five takes, whose mixer took 39 stops of Tab's more than another tab.
 pub(super) fn five_takes() -> Opened {
     song_of(5, &["Twang"], false)

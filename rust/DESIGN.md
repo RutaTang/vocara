@@ -299,8 +299,8 @@ Line height 16 px for 11–12 px text unless noted.
   the next, and a slider in it keeps the other two. From what is no slider
   they go across it: from a header to the same control of the header over or
   under it, from a strip to the same of the strip beside it, never on to a
-  slider there, which the next would set. The Master's strip does nothing
-  itself and has the ring as the others do. In a row and in a
+  slider there, which the next would set. The Master's header and strip do
+  nothing themselves and have the ring as the others do. In a row and in a
   strip, Home and End go to its first and its last control, from a slider in
   it too, which only the two arrows set; a slider that stands alone, or in an
   effect, keeps Home and End. A control with a use for all four arrows, as a

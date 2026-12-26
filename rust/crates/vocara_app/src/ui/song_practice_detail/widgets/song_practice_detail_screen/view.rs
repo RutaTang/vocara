@@ -97,7 +97,7 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 };
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
-    bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
+    bus_auto_color, colour_menu, header_frame, header_name, header_taps, master_header, take_color,
     track_menu_button, track_row, HEADER_FADER_KEYS, TIMELINE_H_MARGIN, TRACK_HEADER_W,
     TRACK_ROW_HEIGHT,
 };
@@ -1246,8 +1246,12 @@ impl SongPracticeDetailScreen {
             header_name("Master", None),
             Space::new().height(Length::Fill),
             row![
-                container(studio_fader(volume, set, commit.clone()).types(typed.clone()))
-                    .width(Length::Fill),
+                container(
+                    studio_fader(volume, set, commit.clone())
+                        .types(typed.clone())
+                        .keys(HEADER_FADER_KEYS)
+                )
+                .width(Length::Fill),
                 Space::new().width(6),
                 level_readout(volume, set, commit, typed),
             ]
@@ -1255,7 +1259,7 @@ impl SongPracticeDetailScreen {
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-        let header = header_frame(content, Studio::TRACK_MASTER, false);
+        let header = header_frame(master_header(content), Studio::TRACK_MASTER, false);
         let peaks = vm.with_mixer(|m, h| m.master_waveform_peaks(h));
         let lane = envelope_lane(
             peaks,
