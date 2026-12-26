@@ -219,13 +219,18 @@ fn what_a_damaged_audio_file_is_of_is_named() {
     assert_eq!(report.missing, FilesOf::default());
 }
 
-// Nobody can tell whether a file is in a folder that is not there.
+// It said "Not every audio file could be read" of all of them gone.
 #[test]
-fn a_folder_that_is_away_is_said_not_to_have_been_read() {
+fn the_folder_of_the_audio_files_missing_is_all_that_is_said_of_them() {
     let m = Memory::new();
     song_of(&m, "Song", 0);
-    fs::rename(m.root.join("assets"), m.root.join("elsewhere")).unwrap();
-    let report = repair(&m);
-    assert!(report.unverified);
-    assert_eq!(report.missing, FilesOf::default());
+    let assets = m.root.join("assets");
+    fs::rename(&assets, m.root.join("elsewhere")).unwrap();
+    let folder_missing = RepairReport {
+        folder_missing: true,
+        ..RepairReport::default()
+    };
+    assert_eq!(repair(&m), folder_missing);
+    fs::rename(m.root.join("elsewhere"), &assets).unwrap();
+    assert_eq!(repair(&m), RepairReport::default(), "put back, all is well");
 }

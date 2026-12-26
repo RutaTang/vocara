@@ -140,6 +140,10 @@ pub struct RepairReport {
     /// here yet. Reported, and nothing is done about them: they can come
     /// back.
     pub missing: FilesOf,
+    /// Whether the folder of them all isn't there, though some of what is in
+    /// use has its file in it (see [`PoolCheck::folder_missing`]): said for
+    /// all of them.
+    pub folder_missing: bool,
     /// Whether some of them could not be read to tell.
     pub unverified: bool,
     /// The copy of the library from before the pass changed it, if it did.
@@ -232,14 +236,16 @@ impl Persistence {
         match &outcome {
             Ok(RepairOutcome::Finished(r)) => log(&format!(
                 "repairLibrary: mended: {}, {}, unrepaired: {}, lyrics unread: {}, \
-                 assetsSwept: {}, corruptPoolFiles: {}, missingFiles: {}",
+                 assetsSwept: {}, corruptPoolFiles: {}, missingFiles: {}, \
+                 folderMissing: {}",
                 r.mended.is_some(),
                 in_short(&r.repairs),
                 r.unrepaired,
                 r.lyrics_unread.len(),
                 r.assets_swept,
                 r.corrupt_pool_files,
-                r.missing.files
+                r.missing.files,
+                r.folder_missing
             )),
             Ok(RepairOutcome::Asks { repairs, .. }) => {
                 log(&format!("repairLibrary: asks first, {}", in_short(repairs)))
@@ -278,6 +284,7 @@ impl Persistence {
             corrupt,
             damaged,
             missing,
+            folder_missing,
             unread,
         } = self.assets.verify_pool_integrity()?;
         for path in &corrupt {
@@ -292,6 +299,7 @@ impl Persistence {
         report.corrupt_pool_files = corrupt.len();
         report.corrupt = self.files_of(&damaged)?;
         report.missing = self.files_of(&missing)?;
+        report.folder_missing = folder_missing;
         Ok(())
     }
 
@@ -503,6 +511,7 @@ impl Persistence {
             corrupt_pool_files: 0,
             corrupt: FilesOf::default(),
             missing: FilesOf::default(),
+            folder_missing: false,
             unverified: false,
             backup: check.backup().or_else(|| {
                 let copy = check.mended()?.copy?;

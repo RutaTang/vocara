@@ -1498,6 +1498,23 @@ fn a_repair_that_misses_audio_files_names_them_until_it_is_closed() {
     }
 }
 
+// The loss of all the audio files passed by in a toast.
+#[test]
+fn a_repair_that_misses_the_folder_of_the_audio_files_says_so_until_it_is_closed() {
+    let mut page = Setup::new().mount();
+    let report = RepairReport {
+        folder_missing: true,
+        ..RepairReport::default()
+    };
+    let finished = RepairOutcome::Finished(report);
+    page.send(Message::Repaired(Ok(Box::new(finished))));
+    assert_eq!(told(&page).title, "Repair finished");
+    let body = told(&page).body.as_deref().expect("what it found");
+    assert!(body.contains("folder \u{201c}assets\u{201d}"), "{body}");
+    assert_eq!(told(&page).confirm_label, REVEAL_LIBRARY);
+    assert!(page.screen.toast().is_none());
+}
+
 // It said "It is safe to try again later.", which nothing had told it, in a
 // toast, and left the user there.
 #[test]
