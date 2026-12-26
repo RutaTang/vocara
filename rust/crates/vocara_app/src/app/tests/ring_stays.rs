@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use iced::keyboard::key::Named;
 use iced::Rectangle;
 
-use super::by_keyboard::{full_technique, on_a_song, settings, state, State};
+use super::by_keyboard::{full_technique, on_a_song, settings, song_without_audio, state, State};
 use super::click_runs::{home, techniques};
 use super::keyboard_back::User;
 use super::*;
@@ -19,7 +19,7 @@ use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     ADD_NOTE_AT_PLAYHEAD, ADD_TECHNIQUE_AT_PLAYHEAD, DELETE_TAKE, RENAME,
 };
-use crate::ui::song_practice_detail::widgets::track_row::TRACK_MENU;
+use crate::ui::song_practice_detail::widgets::track_row::{MISSING_FILE, TRACK_MENU};
 
 fn is_in(outer: &Rectangle, inner: &Rectangle) -> bool {
     outer.expand(0.5).contains(inner.center())
@@ -175,6 +175,12 @@ presses_all! {
     in_the_mixer: on_a_song(&["Show analysis panel", "Mixer", "Loop"]), Some(&SONG);
     in_the_analysis_panel: on_a_song(&["Show analysis panel", "Pitch"]), Some(&SONG);
     with_a_bus: on_a_song(&["Bus 1"]), Some(&SONG);
+    where_audio_is_missing: {
+        let state = state(song_without_audio, &["Take 2"]);
+        let shown = state.user().screen.all(MISSING_FILE).len();
+        assert!(shown > 0, "it says so");
+        state
+    }, Some(&SONG);
     with_every_takes_notes: on_a_song(&["Bus 1", "Notes"]), Some(&SONG);
     with_every_takes_techniques: on_a_song(&["Bus 1", "Techniques"]), Some(&SONG);
 }

@@ -235,11 +235,17 @@ fn the_card_the_arrow_keys_reach_is_scrolled_into_view() {
 /// analyze, with notes, techniques and effects, a backing track, a bus, and
 /// lyrics, some of them timed.
 pub(super) fn full_song() -> Opened {
-    song_with(&["Twang"])
+    song_with(&["Twang"], false)
 }
 
-/// `full_song`, with these techniques in the library.
-fn song_with(names: &[&str]) -> Opened {
+/// `full_song`, whose second take's file is missing and which has an empty one.
+pub(super) fn song_without_audio() -> Opened {
+    song_with(&["Twang"], true)
+}
+
+/// `full_song`, with these techniques in the library, and what
+/// `song_without_audio` has if `lacks`.
+fn song_with(names: &[&str], lacks: bool) -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -290,8 +296,14 @@ fn song_with(names: &[&str]) -> Opened {
         created_at: day(),
         updated_at: day(),
     }];
+    let mut takes = vec![Arc::new(take), Arc::new(track(2))];
+    if lacks {
+        let mut empty = track(3);
+        empty.clips.clear();
+        takes.push(Arc::new(empty));
+    }
     let practice = SongPractice {
-        vocal_tracks: vec![Arc::new(take), Arc::new(track(2))],
+        vocal_tracks: takes,
         lyrics: vec![
             LyricLine::new("First line", Some(100)),
             LyricLine::new("Second line", Some(900)),
@@ -301,6 +313,11 @@ fn song_with(names: &[&str]) -> Opened {
         ..created.clone()
     };
     library.song_repo.save_practice(&practice).expect("saved");
+    if lacks {
+        let saved = library.song_repo.get_practice(&created.id).expect("it");
+        let file = &saved.vocal_tracks[1].clips[0].audio_file_path;
+        std::fs::remove_file(file).expect("removed");
+    }
     for (n, name) in (1..).zip(names) {
         let technique = Technique::new(id("technique", n), *name, day(), day());
         library
@@ -371,7 +388,7 @@ pub(super) fn settings() -> Opened {
 }
 
 /// Each page, with what can be on it.
-const OPEN_PAGES: [State; 10] = [
+const OPEN_PAGES: [State; 11] = [
     state(home, &[]),
     state(settings, &[]),
     state(|| full_technique(false), &[]),
@@ -382,6 +399,7 @@ const OPEN_PAGES: [State; 10] = [
     on_a_song(&["Enter focus view"]),
     on_a_song(&["Show analysis panel", "Mixer", "Loop"]),
     on_a_song(&["Show analysis lanes", "Notes", "Techniques"]),
+    state(song_without_audio, &["Take 2"]),
 ];
 
 /// The menus and the dialogs that come up over them.
@@ -995,7 +1013,7 @@ fn the_licenses_are_a_list_and_a_text_that_the_keys_go_through() {
 /// rows, and Return picked the one that did not light up.
 #[test]
 fn the_technique_pickers_ring_and_its_highlight_are_on_one_row() {
-    let open = || song_with(&["Belt", "Cry", "Hum", "Sob"]);
+    let open = || song_with(&["Belt", "Cry", "Hum", "Sob"], false);
     let clicks = &["Techniques", "Add technique at playhead"];
     let mut user = state(open, clicks).user();
     // From the search field, the highlight alone.
