@@ -409,10 +409,11 @@ fn home() -> Opened {
     }
 }
 
-/// The technique library at `start`, holding thirty techniques.
+/// The technique library at `start`, holding sixty techniques: more than any
+/// window here shows at once, so that they scroll.
 pub(super) fn techniques(start: impl Fn(&str) -> String) -> Opened {
     let library = Arc::new(Library::in_memory());
-    for n in 10..40 {
+    for n in 10..70 {
         let name = format!("Technique {n}");
         let technique = Technique::new(id("technique", n), name, day(), day());
         let saved = library.technique_repo.save_technique(&technique);
@@ -448,7 +449,10 @@ fn runs_on_a_trash(open: fn() -> Opened) {
                 screen.scroll(at, Vector::new(0.0, down));
             }
             let mut cards = screen.all(&trash()).into_iter();
-            assert!(cards.any(|trash| trash.center().distance(at) < 1.0));
+            assert!(
+                cards.any(|trash| trash.center().distance(at) < 1.0),
+                "no trash at {at:?}, scrolled by {down}"
+            );
             now.max(screen.now + 16 * MS)
         });
     }
@@ -560,7 +564,7 @@ fn no_run_of_clicks_on_save_asks_to_delete_the_technique() {
         }
         screen.click(save, last + held * MS + RUN_PAUSE + 40 * MS);
         assert_eq!(screen.app.dialogs(), 1, "after a pause, {pace}");
-        assert_eq!(left(), 30);
+        assert_eq!(left(), 60);
     }
 }
 
