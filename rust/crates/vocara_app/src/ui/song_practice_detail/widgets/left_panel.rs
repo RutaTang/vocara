@@ -95,7 +95,8 @@ use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
+    fader_db, level_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
+    LEVEL_STEPS,
 };
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -508,21 +509,19 @@ pub fn send_name(bus_id: &str, targets: &[&FxBus]) -> String {
         .map_or_else(|| "—".to_string(), |b| b.name.clone())
 }
 
-/// A send level as its readout shows it: "-∞" when off, else whole dB.
+/// A send level as its readout shows it: "-∞" when off, else as every other
+/// level (in whole dB, −7.5 read as −8, and what was typed was not what one
+/// read).
 pub fn fmt_send_db(db: f64) -> String {
     if db <= SEND_OFF_DB {
         "-∞".to_string()
     } else {
-        round_to_i64(db).to_string()
+        level_db(db)
     }
 }
 
 /// The bottom of a send's fader, where it is off.
 const SEND_LEAST_DB: f64 = -48.0;
-
-/// How far a key moves a send's fader, in dB, fine and coarse: it reads whole
-/// ones.
-const SEND_STEPS: (f64, f64) = (1.0, 6.0);
 
 /// The send level at fader position `v`: -48 dB to 0 dB, and the bottom
 /// off. The bottom sent at -48 dB under a "-∞" label, so a send pulled all
@@ -1276,7 +1275,7 @@ pub fn footer_db(volume: f64) -> String {
     minus_sign(format!("{} dB", fader_db(volume)))
 }
 
-/// A send's level readout: "−10 dB", "−∞ dB" when off.
+/// A send's level readout: "−10.0 dB", "−∞ dB" when off.
 pub fn send_db_label(level_db: f64) -> String {
     minus_sign(format!("{} dB", fmt_send_db(level_db)))
 }
@@ -1526,7 +1525,7 @@ fn routing_rows<'a, M: Clone + 'a>(
             on(Message::CommitFx),
         )
         .reset_to(send_fader_value(0.0) as f32)
-        .stepping((SEND_LEAST_DB, 0.0), SEND_STEPS)
+        .stepping((SEND_LEAST_DB, 0.0), LEVEL_STEPS)
         .types(typed)
         .tip(SEND_LEVEL_TIP)
         .into();

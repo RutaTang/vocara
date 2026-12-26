@@ -5,9 +5,14 @@
 //! The field comes up over the number with what it read selected, so that
 //! typing replaces it. Return sets what was typed, as does leaving the field
 //! with a click elsewhere or Tab (an `NSTextField` ends its editing so);
-//! Escape leaves the value alone, and so does a text that is no number, or
-//! the reading as it was: a level at −8.73 dB that reads −8.7 stays there.
-//! The ring is back on the control if that is where the field came from.
+//! Escape leaves the value alone, and so does the reading as it was: a level
+//! at −8.73 dB that reads −8.7 stays there. The ring is back on the control if
+//! that is where the field came from.
+//!
+//! A text that is no number has a red outline, and Return leaves it there,
+//! selected, to be typed over: gone with its field and the value as it was,
+//! nothing said that it had not been understood. Left with a click or Tab, it
+//! goes with the field.
 //!
 //! A click on the number stays what it was (a mixer's strip selects its
 //! take); only the second press of a double click is the field's. A double
@@ -18,6 +23,7 @@ use std::rc::Rc;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse::click::Kind;
+use iced::advanced::widget::operation::TextInput as _;
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{renderer, Clipboard, Shell, Widget};
 use iced::border::Radius;
@@ -111,7 +117,8 @@ struct State {
     last: Option<Click>,
 }
 
-fn field<'a>(text: &str) -> Element<'a, Edit> {
+/// The field with `text` in it, which is `read` or is not (yet) a number.
+fn field<'a>(text: &str, read: bool) -> Element<'a, Edit> {
     text_input("", text)
         .on_input(Edit::Input)
         .on_submit(Edit::Set)
@@ -119,10 +126,13 @@ fn field<'a>(text: &str) -> Element<'a, Edit> {
         .line_height(Pixels(type_scale::LINE))
         .padding(Padding::from([(HEIGHT - type_scale::LINE) / 2.0, 4.0]))
         .caret_color(Studio::ACCENT)
-        .style(|theme, status| input::Style {
+        .style(move |theme, status| input::Style {
             background: Background::Color(Studio::WELL),
             border: Border {
-                color: theme::FIELD_FOCUS,
+                color: match read {
+                    true => theme::FIELD_FOCUS,
+                    false => Studio::RECORD,
+                },
                 width: 1.0,
                 radius: Radius::from(radius::SMALL),
             },
@@ -132,6 +142,11 @@ fn field<'a>(text: &str) -> Element<'a, Edit> {
 }
 
 impl<M> TypedValue<'_, M> {
+    /// Whether `text` sets something, or leaves the value as it is.
+    fn reads(&self, text: &str) -> bool {
+        text == self.reading || (self.read)(text).is_some()
+    }
+
     fn open(&self, tree: &mut Tree, shell: &mut Shell<'_, M>) {
         let state = tree.state.downcast_mut::<State>();
         if state.text.is_none() {
@@ -213,7 +228,8 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
         let mut nodes = vec![face];
         self.field = None;
         if let Some(text) = &tree.state.downcast_ref::<State>().text {
-            let mut field = field(text);
+            let read = self.reads(text) || begins_a_number(text);
+            let mut field = field(text, read);
             let new = tree.children.len() == 1;
             if new {
                 tree.children.push(Tree::new(&field));
@@ -386,7 +402,12 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
                 ..
             })
         );
-        if set || !typing(tree) {
+        let text = tree.state.downcast_ref::<State>().text.as_deref();
+        if set && !text.is_some_and(|text| self.reads(text)) {
+            let state = tree.children[1].state.downcast_mut::<input::State>();
+            state.select_all();
+            shell.request_redraw();
+        } else if set || !typing(tree) {
             self.close(tree, !escape, shell);
         }
     }
@@ -459,6 +480,11 @@ pub fn decibels(text: &str) -> Option<f64> {
         "-∞" | "∞" | "-inf" | "off" => Some(f64::NEG_INFINITY),
         _ => number(text, &[("", 1.0), ("db", 1.0)]),
     }
+}
+
+/// Whether `text` is what comes before a number's first figure.
+fn begins_a_number(text: &str) -> bool {
+    plain(text).chars().all(|c| "+-.,".contains(c))
 }
 
 /// Whether the commas of `text` part its thousands: one to three figures, not

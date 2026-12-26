@@ -45,7 +45,7 @@ use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
-use super::typed_value::decibels;
+use super::typed_value::{decibels, Ask};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
@@ -343,29 +343,54 @@ pub fn fader_value_at(dx: f32, width: f32) -> f64 {
 /// there; the release commits, if the press changed the level. A double
 /// click resets the level to 0 dB (1.0), as the mixer's faders do, which
 /// its tooltip says ([`FADER_TIP`]).
-pub fn studio_fader<'a, M: Clone + 'a>(
+pub fn studio_fader<'a, M>(
     value: f64,
     on_changed: impl Fn(f64) -> M + 'a,
     on_change_end: M,
-) -> Element<'a, M> {
-    let value = value.clamp(0.0, 1.0);
-    let on_changed = Rc::new(on_changed);
-    let by_key = on_changed.clone();
-    let steps =
-        Steps::new(value, level_step, move |level| by_key(level)).on_end(on_change_end.clone());
-    let fader = canvas_widget(Fader {
-        value,
-        on_changed: Box::new(move |level| on_changed(level)),
+) -> StudioFader<'a, M> {
+    StudioFader {
+        value: value.clamp(0.0, 1.0),
+        on_changed: Box::new(on_changed),
         on_change_end,
-    })
-    .width(Length::Fill)
-    .height(FADER_HEIGHT);
-    material_tooltip(
-        stop(each(fader)).steps(steps),
-        with_reset_hint(FADER_TIP),
-        6.0,
-    )
-    .into()
+        types: None,
+    }
+}
+
+/// See [`studio_fader`].
+pub struct StudioFader<'a, M> {
+    value: f64,
+    on_changed: Box<dyn Fn(f64) -> M + 'a>,
+    on_change_end: M,
+    types: Option<Ask>,
+}
+
+impl<M> StudioFader<'_, M> {
+    /// Return asks for the field of the number beside it (`typed_value`).
+    pub fn types(mut self, field: Ask) -> Self {
+        self.types = Some(field);
+        self
+    }
+}
+
+impl<'a, M: Clone + 'a> From<StudioFader<'a, M>> for Element<'a, M> {
+    fn from(f: StudioFader<'a, M>) -> Self {
+        let on_changed = Rc::new(f.on_changed);
+        let by_key = on_changed.clone();
+        let steps = Steps::new(f.value, level_step, move |level| by_key(level))
+            .on_end(f.on_change_end.clone());
+        let fader = canvas_widget(Fader {
+            value: f.value,
+            on_changed: Box::new(move |level| on_changed(level)),
+            on_change_end: f.on_change_end,
+        })
+        .width(Length::Fill)
+        .height(FADER_HEIGHT);
+        let mut fader = stop(each(fader)).steps(steps);
+        if let Some(types) = f.types {
+            fader = fader.types(types);
+        }
+        material_tooltip(fader, with_reset_hint(FADER_TIP), 6.0).into()
+    }
 }
 
 /// How far a key moves a fader, in dB: fine and coarse.
@@ -755,7 +780,11 @@ pub fn fader_db(volume: f64) -> String {
     if volume <= OFF_LEVEL {
         return "-∞".to_string();
     }
-    let db = 20.0 * volume.ln() / std::f64::consts::LN_10;
+    level_db(20.0 * volume.ln() / std::f64::consts::LN_10)
+}
+
+/// A level of up to 0 `db` as every readout has it: with one decimal.
+pub fn level_db(db: f64) -> String {
     if db >= -0.05 {
         "0.0".to_string()
     } else {
@@ -1100,7 +1129,7 @@ mod tests {
         // Its knob, and its track.
         let presses = [Point::new(101.0, 8.0), Point::new(40.0, 8.0)];
         let sent = assert_same_when_scrolled(Size::new(200.0, FADER_HEIGHT), &presses, || {
-            studio_fader(0.5, Msg::Level, Msg::End)
+            studio_fader(0.5, Msg::Level, Msg::End).into()
         });
         assert!(sent.contains(&Msg::Level(FADER_UNITY)), "{sent:?}");
     }

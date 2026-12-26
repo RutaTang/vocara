@@ -137,18 +137,54 @@ fn each_key_typed_is_drawn_at_once() {
 }
 
 #[test]
-fn escape_and_what_is_no_number_leave_the_value() {
+fn escape_and_the_reading_as_it_was_leave_the_value() {
     let mut app = app();
     app.types("-12");
     assert_eq!(app.does(key(Named::Escape)), []);
     assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
-    app.types("loud");
-    assert_eq!(app.does(key(Named::Enter)), []);
-    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
     // Nor is the number set to what it read, which may be rounded.
     app.types("-6 dB");
     assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
     assert_eq!(*app.strip.0.borrow(), -6.0);
+}
+
+impl<F: Fn() -> Element<'static, Msg>> App<F> {
+    /// Whether the field is outlined in red.
+    fn red(&mut self) -> bool {
+        self.window.wait::<Msg>(Duration::ZERO);
+        let red = |rgba: &[u8]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
+        self.window.frames.pixels().chunks_exact(4).any(red)
+    }
+}
+
+/// The field went with Return whatever was in it, and the value stayed as it
+/// was without a word.
+#[test]
+fn what_is_no_number_is_marked_and_stays_to_be_typed_over() {
+    let mut app = app();
+    // What a number begins with is none yet, and no mistake.
+    for text in ["-", "+", "-.", "-12", "-12 dB", "\u{2212}\u{221E}"] {
+        app.types(text);
+        assert!(!app.red(), "{text}");
+        app.does(key(Named::Escape));
+    }
+    app.types("loud");
+    assert!(app.red());
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert!(app.red(), "it is there still");
+    // Selected: a figure takes its place.
+    app.keys("-9");
+    assert!(!app.red());
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Level(-9.0), Msg::Save]);
+    // Nothing at all is no number, and a click elsewhere takes it away.
+    app.types("-");
+    app.does(key(Named::Backspace));
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.keys("loud"), []);
+    assert_eq!(app.click(NOWHERE), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
+    assert_eq!(*app.strip.0.borrow(), -9.0);
 }
 
 #[test]

@@ -339,7 +339,15 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
         .find(page_scope(h.screen.view()), "0.0 dB")
         .expect("the take's level in the inspector")
         .bounds();
-    ui.point_at(number.center());
+    double_click(&mut h, &mut ui, number.center());
+    let typed = types(&mut h, &mut ui, "-6 dB");
+    assert!(!plays(&typed), "{typed:?}");
+    let volume = h.track("t1").volume;
+    assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
+}
+
+fn double_click(h: &mut Harness, ui: &mut LiveUi, at: Point) {
+    ui.point_at(at);
     let now = std::time::Instant::now();
     for (event, after) in [
         (live_ui::press(), 0),
@@ -348,16 +356,54 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
         (live_ui::release(), 190),
     ] {
         let at = now + std::time::Duration::from_millis(after);
-        handled_at(at, || key(&mut h, &mut ui, event));
+        handled_at(at, || key(h, ui, event));
     }
-    let mut typed: Vec<Message> = Vec::new();
-    for event in keys::typed("-6 dB") {
-        typed.extend(key(&mut h, &mut ui, event));
+}
+
+/// Types `text` and Return: what that published.
+fn types(h: &mut Harness, ui: &mut LiveUi, text: &str) -> Vec<Message> {
+    let mut published = Vec::new();
+    for event in keys::typed(text) {
+        published.extend(key(h, ui, event));
     }
-    assert!(!plays(&typed), "{typed:?}");
-    let _ = key(&mut h, &mut ui, keys::key(Named::Enter));
-    let volume = h.track("t1").volume;
-    assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
+    published.extend(key(h, ui, keys::key(Named::Enter)));
+    published
+}
+
+/// The numbers of the buses and of Master in the timeline took no double
+/// click, as the same ones do in the mixer; and Return on the fader beside
+/// them did nothing.
+#[test]
+fn the_levels_in_the_timelines_headers_can_be_typed() {
+    let mut h = with_buses(&["b1"]);
+    let mut ui = LiveUi::new(h.size);
+    let levels = |h: &Harness| {
+        let practice = h.vm().practice().expect("loaded").clone();
+        (practice.fx_buses[0].volume, practice.master_volume)
+    };
+    let close = |(bus, master): (f64, f64), to: (f64, f64)| {
+        (bus - to.0).abs() < 1e-3 && (master - to.1).abs() < 1e-3
+    };
+    let number = |at: Point| at + iced::Vector::new(75.0, 0.0);
+    let bus = fader_at(&h, "Bus b1", BUS_FADER);
+    let master = fader_at(&h, "Master", BUS_FADER);
+    double_click(&mut h, &mut ui, number(bus));
+    types(&mut h, &mut ui, "-6");
+    double_click(&mut h, &mut ui, number(master));
+    types(&mut h, &mut ui, "-12");
+    assert!(close(levels(&h), (0.5012, 0.2512)), "{:?}", levels(&h));
+
+    for (on, text) in [(bus, "-12"), (master, "-6")] {
+        focus_ring::forget();
+        while !ring(|operation| ui.operate(page_scope(h.screen.view()), operation))
+            .is_some_and(|ring| ring.contains(on) && ring.height < 20.0)
+        {
+            key(&mut h, &mut ui, keys::key(Named::Tab));
+        }
+        key(&mut h, &mut ui, keys::key(Named::Enter));
+        types(&mut h, &mut ui, text);
+    }
+    assert!(close(levels(&h), (0.2512, 0.5012)), "{:?}", levels(&h));
 }
 
 /// A fader is moved with the arrow keys while the song plays, and Space, which
