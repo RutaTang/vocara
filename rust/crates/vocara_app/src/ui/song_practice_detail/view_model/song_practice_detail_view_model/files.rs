@@ -285,6 +285,7 @@ impl SongPracticeDetailViewModel {
                 known.seen.insert(path, file);
             }
         }
+        self.forget_told();
         if !to_check.is_empty() {
             self.measure(to_check, true);
         }
@@ -371,17 +372,35 @@ impl SongPracticeDetailViewModel {
             }
         }
         self.show_files_as_they_are();
-        // A lane whose files are all there is said to miss one again when it
-        // does.
-        let missing = |t: &Arc<AudioTrack>| {
-            let mut clips = t.clips.iter();
-            clips.any(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some())
-        };
-        self.missing_told
-            .retain(|id| self.c.track_by_id(id).as_ref().is_some_and(missing));
         self.tell_missing_as_it_plays();
         // One put back can be another than was there.
         self.look();
+    }
+
+    /// The song was read from the store, for whatever reason, which names the
+    /// files that are there. One that was gone and is named is back, or went
+    /// since: that is looked at.
+    pub(super) fn files_named(&mut self) {
+        let Some(p) = self.c.practice.clone() else {
+            return;
+        };
+        let named = paths_of(&p);
+        self.files.gone.retain(|path| named.contains(path.as_str()));
+        self.forget_told();
+        if !self.files.gone.is_empty() {
+            self.look();
+        }
+    }
+
+    /// A lane whose files are all there is said to miss one again when it
+    /// does.
+    fn forget_told(&mut self) {
+        let missing = |t: &Arc<AudioTrack>| {
+            let mut paths = t.clips.iter().map(|c| c.audio_file_path.as_str());
+            paths.any(|path| self.files.is_missing(path))
+        };
+        self.missing_told
+            .retain(|id| self.c.track_by_id(id).as_ref().is_some_and(missing));
     }
 
     /// The song was read or saved: files it did not play before are looked

@@ -761,6 +761,7 @@ impl SongPracticeDetailViewModel {
             }
         }
         self.c.persisted = self.c.practice.clone();
+        self.files_named();
         self.ensure_loop_range();
         if self.shows_selected_analysis() {
             self.ensure_selected_spectrogram();
@@ -837,6 +838,7 @@ impl SongPracticeDetailViewModel {
                 self.fit_timeline_after_delete();
             }
             self.c.persisted = self.c.practice.clone();
+            self.files_named();
             // The re-read may move clips to other paths (see adopt_loaded),
             // re-keying their analysis: the dock and inspector look it up by
             // path, and sat blank on a take whose clip moved after its own
@@ -878,6 +880,7 @@ impl SongPracticeDetailViewModel {
             None => self.c.open_timeline(),
         }
         self.c.persisted = self.c.practice.clone();
+        self.files_named();
         // Nothing unsaved after it, the lines unchanged or not: kept set, an
         // unchanged Save wrote again, and a failing write toasted a failure
         // over text already on disk.

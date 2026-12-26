@@ -387,6 +387,41 @@ fn a_file_gone_before_it_is_first_looked_at_is_missing() {
     assert_eq!(s.toasts, [gone]);
 }
 
+// The song read again for something else had it back already, and it was not
+// told the second time.
+#[test]
+fn a_file_back_with_a_sync_or_a_save_is_said_to_be_gone_again() {
+    let (o, mut s) = Open::new();
+    let gone = "The audio file of the backing track is missing.";
+    let play = |s: &mut Screen| {
+        s.toasts.clear();
+        s.act(|vm| vm.toggle_play());
+        s.settle();
+        s.act(|vm| vm.toggle_play());
+        std::mem::take(&mut s.toasts)
+    };
+    let take = o.take.clone();
+    type Read<'a> = Box<dyn FnOnce(&mut Screen) + 'a>;
+    let sync: Read = Box::new(|s| s.act(|vm| vm.on_remote_applied(&remote(&o.id))));
+    let save: Read = Box::new(|s| s.act(|vm| vm.rename_track(&take, "Renamed")));
+    let failed_save: Read = Box::new(|s| {
+        o.lib.refuse_writes();
+        s.act(|vm| vm.rename_track(&take, "Not saved"));
+    });
+    for read_again in [sync, save, failed_save] {
+        std::fs::remove_file(&o.backing).expect("removed");
+        assert_eq!(play(&mut s), [gone]);
+        assert!(play(&mut s).is_empty(), "once");
+        put(&o.backing, 10);
+        read_again(&mut s);
+        s.settle();
+        let named = s.practice().accompaniment.as_ref().expect("the backing");
+        assert_eq!(named.clips[0].audio_file_path, o.backing, "it is back");
+    }
+    std::fs::remove_file(&o.backing).expect("removed");
+    assert_eq!(play(&mut s), [gone]);
+}
+
 // The change waits for what the user is doing, and is not forgotten.
 #[test]
 fn a_change_found_during_an_edit_is_taken_in_after_it() {
@@ -538,6 +573,19 @@ fn what_a_file_shows_stays_as_the_song_is_read_again_and_as_a_save_fails() {
     s.settle();
     assert_eq!(s.track(&take).display_name, "Take 1", "taken back");
     assert_eq!(o.drawn(&s), wave(250));
+}
+
+// Its waveform was saved, and where nothing can be written the page said that
+// it couldn't save the user's changes, who had made none.
+#[test]
+fn a_file_that_changed_is_no_change_of_the_users() {
+    let (o, mut s) = Open::new();
+    o.lib.refuse_writes();
+    put(&o.voice, 250);
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!(o.drawn(&s), wave(250));
+    assert_eq!(s.toasts, Vec::<String>::new());
 }
 
 // Nothing of it is kept, so it is told as the song is opened: by its length,
