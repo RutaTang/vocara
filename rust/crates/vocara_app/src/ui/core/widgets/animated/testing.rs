@@ -460,6 +460,25 @@ impl Frames {
         Color::from_rgba8(p[0], p[1], p[2], f32::from(p[3]) / 255.0)
     }
 
+    /// The inside of the box filled with one color around `at`, a point of
+    /// it with nothing drawn above, below or, `below_its_top` under the box's
+    /// top, beside it: a field's well, up to its outline.
+    pub fn filled_around(&self, at: Point, below_its_top: f32) -> iced::Rectangle {
+        let filled = self.pixel(at);
+        let edge = |from: Point, dx: f32, dy: f32| {
+            let step = |n: u16| Point::new(from.x + f32::from(n) * dx, from.y + f32::from(n) * dy);
+            let last = (0..u16::MAX).take_while(|n| self.pixel(step(*n)) == filled);
+            step(last.last().expect("filled at the point"))
+        };
+        let (top, bottom) = (edge(at, 0.0, -1.0).y, edge(at, 0.0, 1.0).y);
+        let row = Point::new(at.x, top + below_its_top);
+        let (left, right) = (edge(row, -1.0, 0.0).x, edge(row, 1.0, 0.0).x);
+        iced::Rectangle::new(
+            Point::new(left, top),
+            Size::new(right - left + 1.0, bottom - top + 1.0),
+        )
+    }
+
     /// The brightest channel drawn anywhere in `from`..`to` (a glyph's ink).
     pub fn ink(&self, from: Point, to: Point) -> u8 {
         let mut most = 0;

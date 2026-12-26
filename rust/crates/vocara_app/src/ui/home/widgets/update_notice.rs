@@ -45,12 +45,12 @@ use crate::ui::core::text;
 use iced::alignment::Vertical;
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, Space};
-use iced::{Background, Border, Color, Element, Length, Padding, Pixels, Task, Theme};
+use iced::{Background, Element, Length, Padding, Pixels, Task, Theme};
 use vocara_services::self_update::{Phase, SelfInstall, SelfUpdate};
 use vocara_services::update_check_service::{UpdateCheckService, UpdateInfo};
 
 use crate::ui::core::icons::{self, Icon};
-use crate::ui::core::theme::{self, alpha, font, type_scale, Studio};
+use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::{self, modal, Fade};
 use crate::ui::core::widgets::controls::{
     dialog_button, icon_button, secondary_button, DialogButton, SLIDER_FILL,
@@ -611,19 +611,16 @@ impl UpdateDownloadDialog {
     /// The release page's URL, selectable so the user can copy the address
     /// by hand if the browser cannot be opened (`SelectableText`: no line
     /// limit, no caret), in the text field's well, its text 10 in from its
-    /// sides and 8 from its top and bottom.
+    /// sides and 8 from its top and bottom. The field takes the whole well: a
+    /// drag may begin beside the text.
     fn url_well(&self) -> Element<'_, DialogMessage> {
-        let url = text_editor(&self.url)
+        text_editor(&self.url)
             .read_only(true)
             .size(12)
             .line_height(1.0)
-            .padding(0)
+            .padding([8, 10])
             .wrapping(Wrapping::WordOrGlyph)
-            .style(url_style);
-        container(url)
-            .width(Length::Fill)
-            .padding(Padding::from([8, 10]))
-            .style(theme::field_well(false))
+            .style(url_style)
             .into()
     }
 }
@@ -697,8 +694,8 @@ fn buttons<'a>(
 /// fields' selection colour.
 fn url_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style {
-        background: Background::Color(Color::TRANSPARENT),
-        border: Border::default(),
+        background: Background::Color(Studio::WELL),
+        border: theme::boxed(None, radius::WELL, Some(Studio::BORDER_STRONG)).border,
         placeholder: Studio::TEXT_FAINT,
         value: Studio::TEXT_SECONDARY,
         selection: crate::ui::core::theme::SELECTION,

@@ -636,22 +636,6 @@ pub fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
-/// The well around a field that cannot draw its own (a multi-line editor):
-/// [`field`]'s, focused or not.
-pub fn field_well(focused: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        boxed(
-            Some(Studio::WELL),
-            radius::WELL,
-            Some(if focused {
-                FIELD_FOCUS
-            } else {
-                Studio::BORDER_STRONG
-            }),
-        )
-    }
-}
-
 // ---------------------------------------------------------------- scrollable
 
 /// `color.withOpacity(opacity)`: the alpha replaced by `opacity`, rounded to

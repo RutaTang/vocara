@@ -44,6 +44,8 @@ struct PanelUi {
     renderer: TestRenderer,
     size: Size,
     cursor: mouse::Cursor,
+    /// The pointer the last event left.
+    pointer: mouse::Interaction,
 }
 
 impl PanelUi {
@@ -59,6 +61,7 @@ impl PanelUi {
             renderer,
             size,
             cursor: mouse::Cursor::Unavailable,
+            pointer: mouse::Interaction::None,
         }
     }
 
@@ -87,13 +90,19 @@ impl PanelUi {
             if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
                 self.cursor = mouse::Cursor::Available(position);
             }
-            let _ = ui.update(
+            let (state, _) = ui.update(
                 std::slice::from_ref(&event),
                 self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
+            if let user_interface::State::Updated {
+                mouse_interaction, ..
+            } = state
+            {
+                self.pointer = mouse_interaction;
+            }
         }
         self.cache = Some(ui.into_cache());
         messages
@@ -567,6 +576,128 @@ fn an_unsaved_edit_survives_collapsing_the_panel() {
     vm.open = true;
     sync(&mut ui, &mut state, &vm);
     assert_eq!(editor_text(&state), "user typed draft");
+}
+
+// The editor's well was wider than its field by 5 on the left and the right
+// and 7 at the top and the bottom: a press there, beside the text, did
+// nothing but take the keyboard from it, and the pointer was the arrow.
+#[test]
+fn a_press_anywhere_in_the_editors_well_is_one_in_its_text() {
+    use crate::ui::core::widgets::animated::testing::{move_to, Frames};
+    use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, tick};
+    const LINES: [&str; 3] = ["First line", "Second", "Third"];
+    let mut vm = Vm::reading(vec![LyricLine::new("la", None)]);
+    vm.text = LINES.join("\n");
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    // A tall panel's, and a short one's with less around the text.
+    for (height, above) in [(400.0, 13.0), (110.0, 9.0)] {
+        let size = Size::new(300.0, height);
+        let mut state = LyricsPanelState::new();
+        let mut ui = PanelUi::new(size);
+        sync(&mut ui, &mut state, &vm);
+        let mut frames = Frames::in_software(size);
+        with_data!(vm, data, {
+            frames.frame(right_panel(&state, data), &[], Instant::now());
+        });
+        let well = frames.filled_around(Point::new(250.0, height / 2.0), above - 2.0);
+        // Inside its outline, a pixel wide.
+        let text = Point::new(well.x + 14.0, well.y + above - 1.0);
+
+        let send = |ui: &mut PanelUi, state: &mut LyricsPanelState, events: Vec<Event>| -> usize {
+            let messages = with_data!(vm, data, { ui.run(right_panel(state, data), events) });
+            let actions = messages.into_iter().filter_map(|message| match message {
+                Message::EditorAction(action) => Some(action),
+                _ => None,
+            });
+            actions.map(|action| state.perform(action)).count()
+        };
+        let button = |pressed: bool| {
+            let left = mouse::Button::Left;
+            Event::Mouse(if pressed {
+                mouse::Event::ButtonPressed(left)
+            } else {
+                mouse::Event::ButtonReleased(left)
+            })
+        };
+        let place = |state: &LyricsPanelState| {
+            let at = state.editor.as_ref().expect("open").content.cursor();
+            (at.position.line, at.position.column)
+        };
+        let end_of = |line: usize| (line, LINES[line].len());
+
+        let (width, down) = (well.width as usize, well.height as usize);
+        // Beside the text, where no letter is, and over it.
+        let beside = (0..16).chain(width - 100..width);
+        for x in beside.chain([40]).map(|x| x as f32 + 0.5) {
+            for y in (0..down).step_by(3).chain([down - 1]) {
+                let at = Point::new(well.x + x, well.y + y as f32 + 0.5);
+                let why = format!("{at:?} of {well:?}, {height} high");
+                let editor = state.editor.as_mut().expect("open");
+                editor.content.move_to(text_editor::Cursor {
+                    position: text_editor::Position { line: 1, column: 2 },
+                    selection: None,
+                });
+                // Long after the last press: not a double click.
+                for _ in 0..9 {
+                    tick();
+                }
+                set_event_time(Some(tick()));
+                let moved = send(&mut ui, &mut state, vec![move_to(at)]);
+                assert_eq!((moved, ui.pointer), (0, mouse::Interaction::Text), "{why}");
+                let clicked = send(&mut ui, &mut state, vec![button(true), button(false)]);
+                assert_eq!(clicked, 1, "{why}");
+                // Above the text, its first row; below it, its end. The
+                // short panel shows less than a row, scrolled to the caret.
+                let there = place(&state);
+                let row = if height > 200.0 {
+                    ((at.y - text.y) / 20.0).max(0.0) as usize
+                } else {
+                    there.0
+                };
+                if at.y < well.y + well.height - above {
+                    let line = row.min(LINES.len() - 1);
+                    let past = row >= LINES.len();
+                    if past || at.x > text.x + 90.0 {
+                        assert_eq!(there, end_of(line), "{why}");
+                    } else if at.x < text.x {
+                        assert_eq!(there, (line, 0), "{why}");
+                    } else {
+                        assert_eq!(there.0, line, "{why}");
+                    }
+                }
+                // The keyboard is still the field's.
+                assert_eq!(
+                    send(&mut ui, &mut state, typewrite("x").collect()),
+                    1,
+                    "{why}"
+                );
+                let _ = state.perform(Action::Edit(Edit::Backspace));
+                assert_eq!(editor_text(&state), vm.text, "{why}");
+            }
+        }
+        // A drag from one side to the other marks from the row's start there
+        // to the other's end, either way.
+        if height < 200.0 {
+            continue;
+        }
+        let (left, right) = (well.x + 0.5, well.x + well.width - 0.5);
+        let ends = [
+            Point::new(left, text.y + 10.0),
+            Point::new(right, text.y + 30.0),
+        ];
+        for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+            for _ in 0..9 {
+                tick();
+            }
+            set_event_time(Some(tick()));
+            for event in [move_to(from), button(true), move_to(to), button(false)] {
+                send(&mut ui, &mut state, vec![event]);
+            }
+            let marked = state.editor.as_ref().expect("open").content.selection();
+            assert_eq!(marked.as_deref(), Some("First line\nSecond"), "{from:?}");
+        }
+    }
+    set_event_time(None);
 }
 
 // The editor came back with its caret at the start of the text, scrolled to
