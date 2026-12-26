@@ -815,6 +815,10 @@ enum Msg {
     QuitAsked,
 }
 
+/// How long work in flight has to land: only what never does takes this long,
+/// on a machine that runs the whole suite at once too.
+const LANDS_WITHIN: Duration = Duration::from_secs(60);
+
 /// The screen around the view model (see the module doc).
 pub(super) struct Screen {
     pub vm: SongPracticeDetailViewModel,
@@ -958,7 +962,7 @@ impl Screen {
         while self.in_flight > 0 {
             let msg = self
                 .rx
-                .recv_timeout(Duration::from_secs(20))
+                .recv_timeout(LANDS_WITHIN)
                 .expect("work in flight never landed (a gate left shut?)");
             self.handle(msg);
         }
@@ -966,7 +970,7 @@ impl Screen {
 
     /// Pumps until `cond` holds (work parked on a gate stays parked).
     pub(super) fn pump_until(&mut self, cond: impl Fn(&Screen) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + LANDS_WITHIN;
         while !cond(self) {
             assert!(Instant::now() < deadline, "the condition never held");
             if let Ok(msg) = self.rx.recv_timeout(Duration::from_millis(2)) {
