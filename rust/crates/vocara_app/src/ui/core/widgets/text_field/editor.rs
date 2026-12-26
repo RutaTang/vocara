@@ -37,7 +37,9 @@ use std::ops;
 use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
-use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Buffer, LayoutLine, LineBox};
+use iced::advanced::graphics::text::cosmic_text::{
+    self, Affinity, Buffer, Drawn, LayoutLine, LineBox,
+};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
@@ -533,6 +535,9 @@ impl<'a, Message> TextEditor<'a, Message> {
     /// time after a double or a triple click, the end going to the far
     /// edge of the word or line clicked. `pivot`, a ⇧-drag's, is the
     /// selection its ⇧-click grew, as the drag goes on growing it.
+    /// Past the edge of a word that reads the other way than its row, it
+    /// goes where a drag from the caret, or from in the selection, does
+    /// ([`Buffer::dragged`], [`Buffer::grown`]).
     /// The selection it grew (its ends, in text order), when there is
     /// one: a click on the caret is a click.
     fn expand_selection(
@@ -543,14 +548,6 @@ impl<'a, Message> TextEditor<'a, Message> {
         pivot: Option<(Position, Position)>,
     ) -> Option<(Position, Position)> {
         let mut internal = self.content.0.borrow_mut();
-        let hit = internal
-            .editor
-            .buffer()
-            .hit(text_position.x, text_position.y)?;
-        let tapped = Position {
-            line: hit.line,
-            column: hit.index,
-        };
         let pivot = pivot.unwrap_or_else(|| {
             if focused {
                 // The selection's ends as drawn: after a triple click the
@@ -565,6 +562,40 @@ impl<'a, Message> TextEditor<'a, Message> {
                 (start, start)
             }
         });
+        let buffer = internal.editor.buffer();
+        let Point { x, y } = text_position;
+        let position = |at: cosmic_text::Cursor| Position {
+            line: at.line,
+            column: at.index,
+        };
+        let at = |end: Position| cosmic_text::Cursor::new(end.line, end.column);
+        if pivot.0 == pivot.1 && by == Granularity::Character {
+            let caret = if focused {
+                internal.editor.caret()
+            } else {
+                at(pivot.0)
+            };
+            let (base, tapped) = buffer.dragged(caret, x, y)?;
+            let (base, tapped) = (position(base), position(tapped));
+            if base == tapped {
+                return None;
+            }
+            internal.editor.move_to(Cursor {
+                position: tapped,
+                selection: Some(base),
+            });
+            internal.editor.press(caret);
+            return Some(pivot);
+        }
+        let hit = buffer.hit(x, y)?;
+        // By words, a letter under the pointer is of the one it is in.
+        let past_the_row = hit.drawn == Drawn::RowEnd;
+        let hit = if past_the_row || by == Granularity::Character {
+            buffer.grown((at(pivot.0), at(pivot.1)), x, y)?
+        } else {
+            hit
+        };
+        let tapped = position(hit);
         let (base, extent) = pivot;
         // Offsets into the text, each line break one.
         let offset = |position: Position| -> usize {
@@ -591,7 +622,8 @@ impl<'a, Message> TextEditor<'a, Message> {
             Granularity::Character => tapped,
             Granularity::Word => {
                 let lines: Vec<String> = (0..internal.editor.line_count()).map(text).collect();
-                match word_at(&lines, hit.line, hit.index, false) {
+                let upstream = past_the_row && hit.affinity.before();
+                match word_at(&lines, hit.line, hit.index, upstream) {
                     Some((start, end)) => {
                         if forward {
                             end
@@ -1510,7 +1542,8 @@ impl State {
             return held;
         };
         let mut copy = Content::with_text(&held.text);
-        copy.move_to(held.cursor);
+        let to = &content.0.borrow().editor;
+        copy.0.get_mut().editor.stand_as(to);
         for action in actions {
             if !matches!(action, Action::Edit(_)) {
                 lay_out(&copy);

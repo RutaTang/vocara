@@ -20,7 +20,7 @@ mod editor;
 pub mod scroll;
 
 use iced::advanced::clipboard::{self, Clipboard};
-use iced::advanced::graphics::text::cosmic_text::{Affinity, LayoutRun};
+use iced::advanced::graphics::text::cosmic_text::{self, Affinity, Drawn, LayoutRun};
 use iced::advanced::graphics::text::letters;
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{self, Layout};
@@ -189,12 +189,10 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
 
         let text_bounds = layout.children().next().unwrap().bounds();
 
-        let caret_index = match state.cursor.state(&self.value) {
-            cursor::State::Index(position) => position,
-            cursor::State::Selection { start, end } => start.min(end),
+        let cursor_x = match state.cursor.state(&self.value) {
+            cursor::State::Index(position) => caret_x(state, position, state.cursor.drawn()),
+            cursor::State::Selection { start, end } => glyph_x(state, start.min(end)),
         };
-
-        let cursor_x = glyph_x(state, caret_index);
 
         let x = (text_bounds.x + cursor_x).floor() - state.scroll.pixels();
 
@@ -249,7 +247,7 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
         {
             match state.cursor.state(value) {
                 cursor::State::Index(position) => {
-                    let x = glyph_x(state, position);
+                    let x = caret_x(state, position, state.cursor.drawn());
 
                     // A frame drawn at a time before its key was handled
                     // (two clocks) shows the caret, as the blink starts.
@@ -354,20 +352,31 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
 
     /// The text position under `x` (in the field's coordinates) and
     /// whether it lies after the glyph left of it (Flutter's upstream
-    /// affinity): `getPositionForOffset`.
-    fn position_at(&self, state: &State, text_bounds: Rectangle, x: f32) -> (usize, bool) {
-        let offset = state.scroll.pixels();
+    /// affinity): `getPositionForOffset`. Past the text, where a selection
+    /// of the word `marked` grows to there ([`Buffer::grown`]).
+    ///
+    /// [`Buffer::grown`]: cosmic_text::Buffer::grown
+    fn position_at(
+        &self,
+        state: &State,
+        text_bounds: Rectangle,
+        x: f32,
+        marked: Option<(usize, usize)>,
+    ) -> (usize, bool) {
+        let at = text_point(state, text_bounds, x - text_bounds.x);
+        let buffer = state.value.raw().buffer();
         let content = self.value.to_string();
-        let Some(hit) = state
-            .value
-            .raw()
-            .buffer()
-            .hit(x - text_bounds.x + offset, text_bounds.height / 2.0)
-        else {
+        let hit = buffer.hit(at.x, at.y).and_then(|hit| match marked {
+            Some((start, end)) if hit.drawn == Drawn::RowEnd => {
+                let end_of = |index| cosmic_text::Cursor::new(0, byte_of(&content, index));
+                buffer.grown((end_of(start), end_of(end)), at.x, at.y)
+            }
+            _ => Some(hit),
+        });
+        let Some(hit) = hit else {
             return (0, false);
         };
-        let byte = hit.index.min(content.len());
-        let index = Value::new(&content[..byte]).len();
+        let index = index_of(&content, hit.index);
         (index, hit.affinity == Affinity::Before && index > 0)
     }
 
@@ -381,7 +390,7 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
         clipboard: &mut dyn Clipboard,
     ) {
         let text_bounds = layout.children().next().unwrap().bounds();
-        let (index, upstream) = self.position_at(state, text_bounds, position.x);
+        let (index, upstream) = self.position_at(state, text_bounds, position.x, None);
         let on_selection = match state.cursor.state(&self.value) {
             cursor::State::Index(caret) => caret == index,
             cursor::State::Selection { start, end } => {
@@ -721,23 +730,28 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         click::Kind::Single => {
                             // Left of the text too, which is where a name
                             // read from the right ends.
-                            let text = text_layout.bounds();
-                            let position =
-                                find_cursor_position(text, &self.value, state, target).unwrap_or(0);
-
-                            if state.keyboard_modifiers.shift() {
-                                state
-                                    .cursor
-                                    .select_range(state.cursor.start(&self.value), position);
+                            let at = text_point(state, text_layout.bounds(), target);
+                            let pressed = if state.keyboard_modifiers.shift() {
+                                let pressed = caret_of(state, &self.value);
+                                drag_to(state, &self.value, pressed, at);
+                                pressed
                             } else {
-                                state.cursor.move_to(position);
-                            }
+                                let hit = state.value.raw().buffer().hit(at.x, at.y);
+                                let hit = hit.unwrap_or_default();
+                                let position = index_of(&self.value.to_string(), hit.index);
+                                state.cursor.put(position, hit.drawn);
+                                Some(hit)
+                            };
 
-                            state.is_dragging = Some(Drag::Select);
+                            state.is_dragging = Some(Drag::Select {
+                                pressed,
+                                left: state.cursor,
+                            });
                         }
                         click::Kind::Double => {
+                            let text = text_layout.bounds();
                             let (index, upstream) =
-                                self.position_at(state, text_layout.bounds(), cursor_position.x);
+                                self.position_at(state, text, cursor_position.x, None);
                             let word = double_click_word(&self.value, index, upstream);
 
                             state.cursor.select_range(word.0, word.1);
@@ -809,23 +823,29 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     let target = position.x - text_layout.bounds().x;
 
                     let value = self.value.clone();
-
-                    let position =
-                        find_cursor_position(text_layout.bounds(), &value, state, target)
-                            .unwrap_or(0);
+                    let at = text_point(state, text_layout.bounds(), target);
 
                     let selection_before = state.cursor.selection(&value);
                     let cursor_before = state.cursor;
 
                     match is_dragging {
-                        Drag::Select => {
-                            state
-                                .cursor
-                                .select_range(state.cursor.start(&value), position);
+                        Drag::Select { pressed, left } => {
+                            // A key moved the caret since: from there.
+                            let pressed = if left == state.cursor {
+                                pressed
+                            } else {
+                                caret_of(state, &value)
+                            };
+                            drag_to(state, &value, pressed, at);
+                            state.is_dragging = Some(Drag::Select {
+                                pressed,
+                                left: state.cursor,
+                            });
                         }
                         Drag::SelectWords { anchor } => {
+                            let text = text_layout.bounds();
                             let (index, upstream) =
-                                self.position_at(state, text_layout.bounds(), position_x);
+                                self.position_at(state, text, position_x, Some(anchor));
                             let word = double_click_word(&value, index, upstream);
                             if word.0 < anchor.0 {
                                 state.cursor.select_range(word.0, anchor.1);
@@ -839,10 +859,14 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         focus.updated_at = caret::blink_from();
                     }
 
-                    // A drag shows the selection's moving end at once.
+                    // A drag shows the selection's moving end at once, on
+                    // the side the pointer is of a word it marks whole.
                     if cursor_before != state.cursor {
                         let geometry = geometry(state, layout);
-                        let x = extent_x(state, &value);
+                        let x = match is_dragging {
+                            Drag::Select { .. } => pointed_x(state, &value, at),
+                            Drag::SelectWords { .. } => extent_x(state, &value),
+                        };
                         bring_into_view(state, &geometry, x);
                         shell.request_redraw();
                     }
@@ -1755,11 +1779,14 @@ struct Focus {
 
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    Select,
-    /// Words from a double click, `anchor` the word it selected first.
-    SelectWords {
-        anchor: (usize, usize),
+    /// Letters from where it was `pressed`, or from the base of what a
+    /// ⇧-click grew; `left` is the cursor its last move left.
+    Select {
+        pressed: Option<cosmic_text::Cursor>,
+        left: Cursor,
     },
+    /// Words from a double click, `anchor` the word it selected first.
+    SelectWords { anchor: (usize, usize) },
 }
 
 impl State {
@@ -1912,6 +1939,58 @@ fn glyph_x(state: &State, index: usize) -> f32 {
     letters::edge(run.text, run.glyphs, byte_of(run.text, index))
 }
 
+/// Where a caret at the text position `index`, drawn there as `drawn` has
+/// it, stands ([`glyph_x`]).
+fn caret_x(state: &State, index: usize, drawn: Drawn) -> f32 {
+    let run = state.value.raw().buffer().layout_runs().next();
+    let Some(run) = run.filter(|_| drawn != Drawn::LetterBefore) else {
+        return glyph_x(state, index);
+    };
+    let mut cursor = cosmic_text::Cursor::new(run.line_i, byte_of(run.text, index));
+    cursor.drawn = drawn;
+    letters::caret(run.text, run.glyphs, run.rtl, cursor)
+}
+
+/// The edge between two letters nearest to `at`, a point of the text: where a
+/// click there puts the caret.
+fn pointed_x(state: &State, value: &Value, at: Point) -> f32 {
+    let hit = state.value.raw().buffer().hit(at.x, at.y);
+    let hit = hit.unwrap_or_default();
+    caret_x(state, index_of(&value.to_string(), hit.index), hit.drawn)
+}
+
+/// The caret as the text's layout has it; `None` while letters are marked.
+fn caret_of(state: &State, value: &Value) -> Option<cosmic_text::Cursor> {
+    let cursor::State::Index(index) = state.cursor.state(value) else {
+        return None;
+    };
+    let mut caret = cosmic_text::Cursor::new(0, byte_of(&value.to_string(), index));
+    caret.drawn = state.cursor.drawn();
+    Some(caret)
+}
+
+/// Marks what a drag to `at`, a point of the text, does that was `pressed`
+/// there, or that grows what is marked from its base.
+fn drag_to(state: &mut State, value: &Value, pressed: Option<cosmic_text::Cursor>, at: Point) {
+    let content = value.to_string();
+    let buffer = state.value.raw().buffer();
+    let marked = match pressed {
+        Some(from) => buffer.dragged(from, at.x, at.y),
+        None => {
+            let base = byte_of(&content, state.cursor.start(value));
+            let base = cosmic_text::Cursor::new(0, base);
+            buffer.grown((base, base), at.x, at.y).map(|to| (base, to))
+        }
+    };
+    let Some((from, to)) = marked else { return };
+    let (start, end) = (index_of(&content, from.index), index_of(&content, to.index));
+    if start == end {
+        state.cursor.put(end, to.drawn);
+    } else {
+        state.cursor.select_range(start, end);
+    }
+}
+
 /// The stretches of the line, left and right edge, that the letters from
 /// `start` up to `end` take: one, or several where words of both directions
 /// stand between the two.
@@ -1941,6 +2020,19 @@ fn byte_of(text: &str, index: usize) -> usize {
     text.grapheme_indices(true)
         .nth(index)
         .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// How many letters (graphemes) of `text` start before its byte `byte`, which
+/// may be one of the text it was a frame ago.
+fn index_of(text: &str, byte: usize) -> usize {
+    text.grapheme_indices(true)
+        .take_while(|(at, _)| *at < byte)
+        .count()
+}
+
+/// The point of the text at `x` across its box `bounds`, where its line is.
+fn text_point(state: &State, bounds: Rectangle, x: f32) -> Point {
+    Point::new(x + state.scroll.pixels(), bounds.height / 2.0)
 }
 
 /// The arrow key the other way: ← in a name read from the right goes
@@ -2021,29 +2113,7 @@ fn ask(state: &mut State, rect: Rectangle, animate: bool) {
 
 /// The glyph edge of the selection's moving end (`selection.extent`).
 fn extent_x(state: &State, value: &Value) -> f32 {
-    glyph_x(state, state.cursor.end(value))
-}
-
-fn find_cursor_position(
-    text_bounds: Rectangle,
-    value: &Value,
-    state: &State,
-    x: f32,
-) -> Option<usize> {
-    let offset = state.scroll.pixels();
-    let value = value.to_string();
-
-    let char_offset = state
-        .value
-        .raw()
-        .hit_test(Point::new(x + offset, text_bounds.height / 2.0))
-        .map(text::Hit::cursor)?;
-
-    Some(
-        value[..char_offset.min(value.len())]
-            .graphemes(true)
-            .count(),
-    )
+    caret_x(state, state.cursor.end(value), state.cursor.drawn())
 }
 
 fn replace_paragraph(

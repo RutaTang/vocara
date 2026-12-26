@@ -6,15 +6,17 @@
 //! its room: a caret stood on the wrong side of its letter, or at the left
 //! of a room whose text is at the right, and so did the marked letters.
 //!
-//! It also says which row of a wrapped line a caret stands on, and which
-//! place of a row is the nearest to a point.
+//! It also says which row of a wrapped line a caret stands on, which place
+//! of a row is the nearest to a point, and what a drag marks in a row with
+//! words that read the other way than it ([`dragged`]).
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
+use unicode_bidi::Level;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Affinity, Cursor, LayoutGlyph, LayoutLine};
+use crate::{Affinity, Cursor, Drawn, LayoutGlyph, LayoutLine};
 
 /// Whether the letters of a row of `glyphs` do not just follow each other
 /// from the left end of its room: some are read from the right, or their
@@ -22,6 +24,15 @@ use crate::{Affinity, Cursor, LayoutGlyph, LayoutLine};
 /// alone too.
 pub fn turns(rtl: bool, glyphs: &[LayoutGlyph]) -> bool {
     rtl || glyphs.iter().any(|glyph| glyph.level.is_rtl())
+}
+
+/// Whether a row of `glyphs` has words that read the other way than its line
+/// (`rtl`), or is one: only there has a place of the text more than one in
+/// what is seen ([`Drawn`]).
+pub fn mixed(rtl: bool, glyphs: &[LayoutGlyph]) -> bool {
+    glyphs
+        .iter()
+        .any(|glyph| glyph.level.number() != u8::from(rtl))
 }
 
 /// The bytes of their line that `glyphs` stand for. The first and the last
@@ -33,16 +44,66 @@ pub fn bytes(glyphs: &[LayoutGlyph]) -> Range<usize> {
     start.unwrap_or(0)..end.unwrap_or(0)
 }
 
+/// The left and the right end of `glyphs`, a row.
+fn ends(glyphs: &[LayoutGlyph]) -> (f32, f32) {
+    let left = glyphs.iter().map(|glyph| glyph.x);
+    let right = glyphs.iter().map(|glyph| glyph.x + glyph.w);
+    (
+        left.fold(f32::INFINITY, f32::min),
+        right.fold(f32::NEG_INFINITY, f32::max),
+    )
+}
+
 /// Where a caret at the byte `index` of the line `text` stands among
 /// `glyphs`, a row of it: where the letter before it ends, or where the
 /// row's first starts.
 pub fn edge(text: &str, glyphs: &[LayoutGlyph], index: usize) -> f32 {
     letters(text, glyphs)
-        .take_while(|(at, _)| *at < index)
+        .take_while(|letter| letter.start < index)
         .last()
-        .map(|(_, (_, end))| end)
-        .or_else(|| letters(text, glyphs).next().map(|(_, (start, _))| start))
+        .map(|letter| letter.to)
+        .or_else(|| letters(text, glyphs).next().map(|letter| letter.from))
         .unwrap_or(0.0)
+}
+
+/// Where the caret at `cursor` is drawn among `glyphs`, the row of the line
+/// `text` it is on ([`row`]): at the one of its places it names
+/// ([`Drawn`]), where the row still has it there.
+pub fn caret(text: &str, glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> f32 {
+    let named = match cursor.drawn {
+        Drawn::LetterBefore => None,
+        Drawn::LetterAfter => letters(text, glyphs)
+            .find(|letter| letter.start == cursor.index)
+            .map(|letter| letter.from),
+        Drawn::RowEnd => {
+            let (left, right) = ends(glyphs);
+            row_end(glyphs, rtl, cursor).map(|at_the_right| if at_the_right { right } else { left })
+        }
+    };
+    named.unwrap_or_else(|| edge(text, glyphs, cursor.index))
+}
+
+/// Where the caret of a place at the start or the end of the row `glyphs` is
+/// drawn that was put there past its letters: at that end, which the
+/// letter's side may not be ([`mixed`]).
+pub fn row_end_drawn(rtl: bool, glyphs: &[LayoutGlyph]) -> Drawn {
+    if mixed(rtl, glyphs) {
+        Drawn::RowEnd
+    } else {
+        Drawn::LetterBefore
+    }
+}
+
+/// Whether the end of the row `glyphs` that the caret at `cursor` is at,
+/// the start or the end of its text, is its right one: `None` within it.
+fn row_end(glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> Option<bool> {
+    let Range { start, end } = bytes(glyphs);
+    match cursor.index {
+        _ if glyphs.is_empty() => None,
+        at if at == start => Some(rtl),
+        at if at == end => Some(!rtl),
+        _ => None,
+    }
 }
 
 /// Which of `rows`, those of its line, the caret at `cursor` stands on:
@@ -66,14 +127,7 @@ pub fn row(rows: &[LayoutLine], cursor: Cursor) -> usize {
 /// that reads from the right (`rtl`) or from the left has on that side.
 pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize, Affinity) {
     let Range { start, end } = bytes(glyphs);
-    let left = glyphs
-        .iter()
-        .map(|glyph| glyph.x)
-        .fold(f32::INFINITY, f32::min);
-    let right = glyphs
-        .iter()
-        .map(|glyph| glyph.x + glyph.w)
-        .fold(f32::NEG_INFINITY, f32::max);
+    let (left, right) = ends(glyphs);
 
     if x <= left || x >= right {
         return if (x <= left) == rtl && !glyphs.is_empty() {
@@ -85,12 +139,11 @@ pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize,
 
     let mut place = (start, Affinity::After);
     let mut nearest = (edge(text, glyphs, start) - x).abs();
-    for (at, (_, end)) in letters(text, glyphs) {
-        let away = (end - x).abs();
+    for letter in letters(text, glyphs) {
+        let away = (letter.to - x).abs();
         if away < nearest {
-            let letter = text[at..].graphemes(true).next().map_or(0, str::len);
             nearest = away;
-            place = (at + letter, Affinity::Before);
+            place = (letter.end, Affinity::Before);
         }
     }
     place
@@ -101,8 +154,8 @@ pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize,
 /// where words of both directions stand between the two.
 pub fn selected(text: &str, glyphs: &[LayoutGlyph], range: Range<usize>) -> Vec<(f32, f32)> {
     let mut taken: Vec<(f32, f32)> = letters(text, glyphs)
-        .filter(|(at, _)| range.contains(at))
-        .map(|(_, (from, to))| (from.min(to), from.max(to)))
+        .filter(|letter| range.contains(&letter.start))
+        .map(|Letter { from, to, .. }| (from.min(to), from.max(to)))
         .collect();
 
     taken.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -120,19 +173,246 @@ pub fn selected(text: &str, glyphs: &[LayoutGlyph], range: Range<usize>) -> Vec<
     taken
 }
 
+/// What a drag marks that was pressed where the caret at `from` is drawn
+/// and is where the one at `to` is, both on the row `glyphs` of the line
+/// `text`: its two ends, the pressed one first.
+///
+/// Past the edge of a word that reads the other way than its row, as in the
+/// gap between the two, the pointer is at two places of the text: at that
+/// side of the word's nearest letter, and where the row goes on. An end
+/// takes the first while the other end is in the word, so that a drag from
+/// the middle of the word marks up to its edge; and the second otherwise,
+/// so that one over the whole word marks all of it, as in Chrome. The app
+/// took the row's start or end either way: from the middle of "baby" alone
+/// in a row of a Hebrew paragraph to past its right end, "ba" was marked.
+pub fn dragged(
+    text: &str,
+    glyphs: &[LayoutGlyph],
+    rtl: bool,
+    from: Cursor,
+    to: Cursor,
+) -> (Cursor, Cursor) {
+    if !mixed(rtl, glyphs) {
+        return (from, to);
+    }
+    let row = Seen::new(text, glyphs, rtl);
+    let (began, ended) = (row.gap(from), row.gap(to));
+    if began == ended {
+        return (from, from);
+    }
+    let end = |gap: usize, other: usize| {
+        let places = row.places(gap);
+        let around = |place: &&Place| place.gaps.start < other && other < place.gaps.end;
+        let place = places.iter().rev().find(around).unwrap_or(&places[0]);
+        place.cursor(from.line)
+    };
+    (end(began, ended), end(ended, began))
+}
+
+/// Where a selection of the bytes `marked` of the line `text` goes on to
+/// when it grows to where the caret at `to` is drawn, on the row `glyphs`
+/// ([`dragged`]): to the nearest letter's side in a word it lies in.
+pub fn grown(
+    text: &str,
+    glyphs: &[LayoutGlyph],
+    rtl: bool,
+    marked: Range<usize>,
+    to: Cursor,
+) -> Cursor {
+    if !mixed(rtl, glyphs) {
+        return to;
+    }
+    let row = Seen::new(text, glyphs, rtl);
+    let places = row.places(row.gap(to));
+    let around = |place: &&Place| {
+        place.bytes.start <= marked.start
+            && marked.end <= place.bytes.end
+            // From that very place, up to the word's other end.
+            && !(marked.is_empty() && marked.start == place.index)
+    };
+    let place = places[1..].iter().rev().find(around).unwrap_or(&places[0]);
+    place.cursor(to.line)
+}
+
+/// The place of the text where the row `glyphs` of the line `text` goes on
+/// at the caret at `cursor`, past any word that reads the other way: for an
+/// end of a selection that goes on in another row.
+pub fn outermost(text: &str, glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> Cursor {
+    if !mixed(rtl, glyphs) {
+        return cursor;
+    }
+    let row = Seen::new(text, glyphs, rtl);
+    row.places(row.gap(cursor))[0].cursor(cursor.line)
+}
+
+/// A row as it is seen. Its gaps, between two letters and at its ends, are
+/// numbered from the left: gap `n` is left of its letter `n`.
+struct Seen {
+    /// Its letters from the left.
+    letters: Vec<Letter>,
+    /// The bytes of the line it shows.
+    bytes: Range<usize>,
+    /// Whether the line reads from the right.
+    rtl: bool,
+}
+
+/// One of the places of the text that a gap of a row stands for, and
+/// whether it is after the letter before it there or before the one after.
+struct Place {
+    index: usize,
+    affinity: Affinity,
+    /// The word it is an end of, all that is seen between its letters
+    /// counted in: its gaps, and its bytes of the line.
+    gaps: Range<usize>,
+    bytes: Range<usize>,
+}
+
+impl Seen {
+    fn new(text: &str, glyphs: &[LayoutGlyph], rtl: bool) -> Self {
+        let mut letters: Vec<Letter> = letters(text, glyphs).collect();
+        letters.sort_by(|a, b| (a.from + a.to).total_cmp(&(b.from + b.to)));
+        Self {
+            letters,
+            bytes: bytes(glyphs),
+            rtl,
+        }
+    }
+
+    /// The gap that the caret at `cursor` is drawn in ([`caret`]).
+    fn gap(&self, cursor: Cursor) -> usize {
+        let start = |n: usize| n + usize::from(self.letters[n].level.is_rtl());
+        let end = |n: usize| n + usize::from(!self.letters[n].level.is_rtl());
+        let seen = self.letters.iter().enumerate();
+        let named = match cursor.drawn {
+            Drawn::LetterBefore => None,
+            Drawn::LetterAfter => seen
+                .clone()
+                .find(|(_, letter)| letter.start == cursor.index)
+                .map(|(n, _)| start(n)),
+            Drawn::RowEnd if cursor.index == self.bytes.start => Some(self.row_end(false)),
+            Drawn::RowEnd if cursor.index == self.bytes.end => Some(self.row_end(true)),
+            Drawn::RowEnd => None,
+        };
+        named
+            .or_else(|| {
+                seen.clone()
+                    .filter(|(_, letter)| letter.start < cursor.index)
+                    .max_by_key(|(_, letter)| letter.start)
+                    .map(|(n, _)| end(n))
+            })
+            .or_else(|| {
+                seen.clone()
+                    .min_by_key(|(_, letter)| letter.start)
+                    .map(|(n, _)| start(n))
+            })
+            .unwrap_or(0)
+    }
+
+    /// The gap at the start or the end of the row.
+    fn row_end(&self, end: bool) -> usize {
+        if self.rtl == end {
+            0
+        } else {
+            self.letters.len()
+        }
+    }
+
+    /// The places the gap `gap` stands for: where the row goes on, and then,
+    /// at the edge of a word that reads the other way, the word's end there,
+    /// and that of each word in it (a number in a Hebrew one) which ends
+    /// there too.
+    fn places(&self, gap: usize) -> Vec<Place> {
+        let Self {
+            letters,
+            bytes,
+            rtl,
+        } = self;
+        let left = gap.checked_sub(1).and_then(|n| letters.get(n));
+        let right = letters.get(gap);
+        let level =
+            |letter: Option<&Letter>| letter.map_or(u8::from(*rtl), |letter| letter.level.number());
+        let (left_level, right_level) = (level(left), level(right));
+
+        // By the letter of the word around, or the row's start or end.
+        let (reads_from_here, index) = if left_level <= right_level {
+            match left {
+                Some(letter) if letter.level.is_rtl() => (true, letter.start),
+                Some(letter) => (false, letter.end),
+                None if *rtl => (false, bytes.end),
+                None => (true, bytes.start),
+            }
+        } else {
+            match right {
+                Some(letter) if letter.level.is_rtl() => (false, letter.end),
+                Some(letter) => (true, letter.start),
+                None if *rtl => (true, bytes.start),
+                None => (false, bytes.end),
+            }
+        };
+        let mut places = vec![Place {
+            index,
+            affinity: Affinity::from_after(reads_from_here),
+            gaps: 0..letters.len(),
+            bytes: bytes.clone(),
+        }];
+
+        let to_the_right = left_level < right_level;
+        let least = left_level.min(right_level);
+        for deep in least + 1..=left_level.max(right_level) {
+            let within = |letter: &&Letter| letter.level.number() >= deep;
+            let gaps = if to_the_right {
+                gap..gap + letters[gap..].iter().take_while(within).count()
+            } else {
+                gap - letters[..gap].iter().rev().take_while(within).count()..gap
+            };
+            let word = &letters[gaps.clone()];
+            let start = word.iter().map(|letter| letter.start).min();
+            let end = word.iter().map(|letter| letter.end).max();
+            let bytes = start.unwrap_or(index)..end.unwrap_or(index);
+            let reads_from_here = to_the_right == (deep % 2 == 0);
+            places.push(Place {
+                index: if reads_from_here {
+                    bytes.start
+                } else {
+                    bytes.end
+                },
+                affinity: Affinity::from_after(reads_from_here),
+                gaps,
+                bytes,
+            });
+        }
+        places
+    }
+}
+
+impl Place {
+    /// It as a cursor in the line `line`.
+    fn cursor(&self, line: usize) -> Cursor {
+        Cursor::new_with_affinity(line, self.index, self.affinity)
+    }
+}
+
+/// A letter (grapheme) that a row shows.
+struct Letter {
+    /// The bytes of the line it stands for.
+    start: usize,
+    end: usize,
+    /// The edge it starts at and the one it ends at, its left one in a word
+    /// read from the right.
+    from: f32,
+    to: f32,
+    level: Level,
+}
+
 /// The letters (graphemes) of the line `text` that `glyphs`, a row of it,
-/// show, in the text's order: the byte each starts at, and the edge it
-/// starts at and the one it ends at, its left one in a word read from the
-/// right. Letters drawn as one glyph share its width evenly.
-fn letters<'a>(
-    text: &'a str,
-    glyphs: &'a [LayoutGlyph],
-) -> impl Iterator<Item = (usize, (f32, f32))> + 'a {
+/// show, in the text's order. Letters drawn as one glyph share its width
+/// evenly.
+fn letters<'a>(text: &'a str, glyphs: &'a [LayoutGlyph]) -> impl Iterator<Item = Letter> + 'a {
     let shown = bytes(glyphs);
 
     text[shown.clone()]
         .grapheme_indices(true)
-        .filter_map(move |(at, _)| {
+        .filter_map(move |(at, letter)| {
             let at = shown.start + at;
             let mut drawn = glyphs
                 .iter()
@@ -146,13 +426,17 @@ fn letters<'a>(
             let each = (right - left) / shared.graphemes(true).count().max(1) as f32;
             let before = shared[..at - first.start].graphemes(true).count() as f32 * each;
 
-            Some((
-                at,
-                if first.level.is_rtl() {
-                    (right - before, right - before - each)
-                } else {
-                    (left + before, left + before + each)
-                },
-            ))
+            let (from, to) = if first.level.is_rtl() {
+                (right - before, right - before - each)
+            } else {
+                (left + before, left + before + each)
+            };
+            Some(Letter {
+                start: at,
+                end: at + letter.len(),
+                from,
+                to,
+                level: first.level,
+            })
         })
 }

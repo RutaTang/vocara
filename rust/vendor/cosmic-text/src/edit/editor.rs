@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::Color;
 use crate::{
     Action, Attrs, AttrsList, BorrowedWithFontSystem, BufferLine, BufferRef, Change, ChangeItem,
-    Cursor, Edit, FontSystem, LayoutRun, LineEnding, LineIter, Selection, Shaping,
+    Cursor, Drawn, Edit, FontSystem, LayoutRun, LineEnding, LineIter, Selection, Shaping,
 };
 
 /// A wrapper of [`Buffer`] for easy editing
@@ -28,6 +28,9 @@ pub struct Editor<'buffer> {
     cursor_moved: bool,
     auto_indent: bool,
     change: Option<Change>,
+    /// vocara: where the drag in hand was pressed, and drawn, which what it
+    /// marks is told from at each of its moves ([`Buffer::dragged`]).
+    pressed: Option<Cursor>,
 }
 
 fn cursor_glyph_opt(cursor: &Cursor, run: &LayoutRun) -> Option<(usize, f32)> {
@@ -101,7 +104,47 @@ impl<'buffer> Editor<'buffer> {
             cursor_moved: false,
             auto_indent: false,
             change: None,
+            pressed: None,
         }
+    }
+
+    /// vocara: puts the caret, what is marked, and the drag or the way up or
+    /// down in hand where `other`, of the same text, has them.
+    pub fn stand_as(&mut self, other: &Editor<'_>) {
+        self.cursor = other.cursor;
+        self.cursor_x_opt = other.cursor_x_opt;
+        self.selection = other.selection;
+        self.pressed = other.pressed;
+        self.cursor_moved = true;
+        self.with_buffer_mut(|buffer| buffer.set_redraw(true));
+    }
+
+    /// vocara: the drags that follow go on as from a press at `cursor`,
+    /// which what is marked was made from.
+    pub fn press(&mut self, cursor: Cursor) {
+        self.pressed = Some(cursor);
+    }
+
+    /// vocara: a drag's move to `x` and `y`: from the caret, or from the end
+    /// of a selection already there that is not the cursor.
+    pub fn drag_to(&mut self, x: f32, y: f32) {
+        let base = match self.selection {
+            Selection::None => {
+                self.pressed.get_or_insert(self.cursor);
+                self.cursor
+            }
+            Selection::Normal(base) | Selection::Line(base) | Selection::Word(base) => base,
+        };
+        let marked = self.with_buffer(|buffer| match self.pressed {
+            Some(from) => buffer.dragged(from, x, y),
+            None => buffer.grown((base, base), x, y).map(|to| (base, to)),
+        });
+        let Some((from, to)) = marked else { return };
+        if matches!(self.selection, Selection::None | Selection::Normal(_)) {
+            self.selection = Selection::Normal(from);
+        }
+        self.cursor = to;
+        self.with_buffer_mut(|buffer| buffer.set_redraw(true));
     }
 
     /// Draw the editor
@@ -244,6 +287,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
 
     fn set_cursor(&mut self, cursor: Cursor) {
         self.cursor_x_opt = None;
+        self.pressed = None;
         if self.cursor != cursor {
             self.cursor = cursor;
             self.cursor_moved = true;
@@ -256,6 +300,11 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
     }
 
     fn set_selection(&mut self, selection: Selection) {
+        // vocara: a drag that has come back to where it was pressed, where
+        // iced lets go of what it marked, goes on from there.
+        if selection != Selection::None {
+            self.pressed = None;
+        }
         if self.selection != selection {
             self.selection = selection;
             self.with_buffer_mut(|buffer| buffer.set_redraw(true));
@@ -376,6 +425,9 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
         if remaining_split_len == 0 {
             return cursor;
         }
+
+        // vocara: the place after what is put in.
+        cursor.drawn = Drawn::LetterBefore;
 
         let change_item = self.with_buffer_mut(|buffer| {
             // Save cursor for change tracking
@@ -581,6 +633,18 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
         if !matches!(action, Action::Motion(_) | Action::Scroll { .. }) {
             self.cursor_x_opt = None;
         }
+        if !matches!(action, Action::Drag { .. } | Action::Scroll { .. }) {
+            self.pressed = None;
+        }
+        let edits = matches!(
+            action,
+            Action::Insert(_)
+                | Action::Enter
+                | Action::Backspace
+                | Action::Delete
+                | Action::Indent
+                | Action::Unindent
+        );
 
         match action {
             Action::Motion(motion) => {
@@ -873,20 +937,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     self.with_buffer_mut(|buffer| buffer.set_redraw(true));
                 }
             }
-            Action::Drag { x, y } => {
-                if self.selection == Selection::None {
-                    self.selection = Selection::Normal(self.cursor);
-                    self.with_buffer_mut(|buffer| buffer.set_redraw(true));
-                }
-
-                if let Some(new_cursor) = self.with_buffer(|buffer| buffer.hit(x as f32, y as f32))
-                {
-                    if new_cursor != self.cursor {
-                        self.cursor = new_cursor;
-                        self.with_buffer_mut(|buffer| buffer.set_redraw(true));
-                    }
-                }
-            }
+            Action::Drag { x, y } => self.drag_to(x as f32, y as f32),
             Action::Scroll { pixels } => {
                 self.with_buffer_mut(|buffer| {
                     let mut scroll = buffer.scroll();
@@ -895,6 +946,12 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     buffer.set_scroll(scroll);
                 });
             }
+        }
+
+        // vocara: after what was put in or taken out, where the letter
+        // before it ends.
+        if edits && (old_cursor.line, old_cursor.index) != (self.cursor.line, self.cursor.index) {
+            self.cursor.drawn = Drawn::LetterBefore;
         }
 
         if old_cursor != self.cursor {
