@@ -309,6 +309,7 @@ use crate::ui::core::widgets::text_field;
 
 mod controls {
 
+    use iced::advanced::widget::operation::scrollable::scroll_to;
     use iced::widget::{column, row, Column};
 
     use super::*;
@@ -513,6 +514,36 @@ mod controls {
                 assert!(ring.is_within(&window), "{name} {i}: {ring:?}");
             }
         }
+    }
+
+    /// The lyrics scroll by themselves as the song plays: the Space that was to
+    /// pause it went back to a line long out of sight.
+    #[test]
+    fn what_is_scrolled_out_of_sight_has_no_keys() {
+        // Eight buttons 100 apart down a 100 px view.
+        const LIST: &str = "list";
+        let mut app = window(|| {
+            let line = |i: usize| container(small(i)).height(100).into();
+            let list = Column::with_children((0..8).map(line));
+            page_scope(scrollable(list).id(LIST).width(200).height(100))
+        });
+        app.does(tab(false));
+        app.does(tab(false));
+        assert_eq!(app.does(key(Named::Space)), [Msg::Press(1)]);
+        let scroll = |app: &mut Window<_>, y: f32| {
+            let to = scrollable::AbsoluteOffset { x: 0.0, y };
+            app.operate(&mut scroll_to::<()>(LIST.into(), to.into()));
+        };
+        scroll(&mut app, 400.0);
+        for named in [Named::Space, Named::Enter] {
+            assert_eq!(app.does(key(named)), [], "{named:?}");
+        }
+        scroll(&mut app, 110.0);
+        assert_eq!(app.does(key(Named::Space)), [Msg::Press(1)], "part shows");
+        // Tab goes on from it.
+        scroll(&mut app, 400.0);
+        app.does(tab(false));
+        assert_eq!(app.does(key(Named::Space)), [Msg::Press(2)]);
     }
 
     /// Whether a dialog over the page is up, or the page's first button gone.

@@ -1513,9 +1513,13 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
                     shell.publish(message(within));
                 }
             }
+            // One scrolled out of sight has no keys, though Tab goes on from
+            // it: a line of the lyrics that the song had gone on past took the
+            // Space that was to pause it, and went back there.
             if let Event::Keyboard(key) = event {
                 if !shell.is_event_captured()
                     && state.has_ring()
+                    && viewport.intersects(&layout.bounds())
                     && self.key_down(state, key, shell)
                 {
                     shell.capture_event();

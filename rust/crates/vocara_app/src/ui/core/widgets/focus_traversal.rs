@@ -1511,6 +1511,14 @@ pub(crate) mod testing {
             self.frames.next(self.at) == Some(self.at + Duration::from_millis(16))
         }
 
+        /// Runs `operation` over its widgets.
+        pub fn operate<'a, M: 'a>(&mut self, operation: &mut dyn Operation)
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.frames.operate((self.view)(), operation);
+        }
+
         /// What the ring goes round.
         pub fn ring<'a, M: 'a>(&mut self) -> Option<Rectangle>
         where
