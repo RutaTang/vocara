@@ -743,7 +743,7 @@ fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message
             Studio::TEXT_FAINT,
             Studio::TEXT_SECONDARY,
             false,
-            "No voice at the playhead yet.".to_string(),
+            "No voice at the playhead.".to_string(),
         ),
         Status::Backing => (
             "Backing track",
@@ -757,7 +757,7 @@ fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message
             Studio::TEXT_FAINT,
             Studio::TEXT_SECONDARY,
             false,
-            "Select a recorded take, or switch to Live.".to_string(),
+            "Record or select a take, or switch to Live.".to_string(),
         ),
         // As every tab says of an empty take (one line: the Live hint
         // short).

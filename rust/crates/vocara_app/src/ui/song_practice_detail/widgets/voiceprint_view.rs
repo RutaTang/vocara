@@ -186,8 +186,9 @@ const DATA_LINE: Color = Color::from_rgb8(0xC4, 0xC4, 0xCE);
 /// rounded well's corners show: see [`RoundedCorners`].
 pub const BACKDROP: Color = super::bottom_dock::CONTENT_BACKGROUND;
 
-/// The hint of a take-based tab with no recorded take selected.
-pub const SELECT_TAKE_HINT: &str = "Select a recorded take to analyze.";
+/// The hint of a take-based tab with no take selected: in a new song there
+/// is none to select.
+pub const SELECT_TAKE_HINT: &str = "Record or select a take to analyze it.";
 
 /// The hint (with a spinner) while the half of the analysis a tab reads is
 /// computing.
@@ -204,7 +205,7 @@ pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
 /// (none is made of it); under it, on a tab that shows the mic too
 /// (`live`), that the tab does, as of an empty take. The Summary said "Backing
 /// track has no voice analysis.", the Vocal tract "No take selected", the
-/// others "Select a recorded take to analyze.".
+/// others "Select a recorded take to analyze." ([`SELECT_TAKE_HINT`]).
 pub fn backing_selected(live: bool) -> String {
     if live {
         format!("{BACKING_HINT}\n{LIVE_HINT}")

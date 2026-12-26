@@ -31,7 +31,7 @@ use vocara_services::monitor_service::MonitorService;
 use super::analysis_lanes::{loudness_peak_of, LoudnessLanePainter, DYNAMICS_DBFS};
 use super::voiceprint_view::{
     header_row, nothing_to_show, plot_well, readout, scrolls_when_short, Readout, Swatch,
-    NOTHING_SUNG_HINT, READOUT_GAP, TAB_PADDING,
+    NOTHING_SUNG_HINT, READOUT_GAP, SELECT_TAKE_HINT, TAB_PADDING,
 };
 use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
@@ -43,9 +43,6 @@ use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource
 
 #[cfg(test)]
 mod tests;
-
-/// The hint of a profile tab with no recorded take selected.
-pub const SELECT_TAKE_HINT: &str = "Select a recorded take to analyze.";
 
 /// The hint (with a spinner) while the take's metrics compute.
 pub const ANALYZING_HINT: &str = "Analyzing…";

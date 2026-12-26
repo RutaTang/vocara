@@ -1389,8 +1389,13 @@ fn the_summary_says_why_it_shows_nothing() {
         selected_track: None,
         ..summary(&take)
     };
-    // As every tab says it.
-    assert!(summary_texts(none).contains(&voiceprint_view::SELECT_TAKE_HINT.to_string()));
+    // As every tab says it. "Select a recorded take to analyze." told the
+    // singer of a new song to select what is not there.
+    assert_eq!(
+        voiceprint_view::SELECT_TAKE_HINT,
+        "Record or select a take to analyze it."
+    );
+    assert_eq!(summary_texts(none), [voiceprint_view::SELECT_TAKE_HINT]);
     let mut backing = vocal("b");
     backing.kind = AudioTrackKind::Reference;
     assert!(summary_texts(summary(&backing)).contains(&voiceprint_view::BACKING_HINT.to_string()));

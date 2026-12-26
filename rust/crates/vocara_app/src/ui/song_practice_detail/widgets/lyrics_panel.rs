@@ -2119,7 +2119,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     }
     items = items.push(notes_header("All notes", None, "Add note at playhead"));
     if data.all_notes.is_empty() {
-        items = items.push(hint("Select a take and pin notes on the timeline."));
+        items = items.push(hint("Record or select a take to pin notes to it."));
     } else {
         let of = |r: &NoteRef| (r.note.position_ms, r.note.end_ms);
         let times = MarkTimes::of(data.all_notes.iter().map(of));
@@ -2326,7 +2326,7 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
 fn all_techniques<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     let mut items = column![notes_header("All techniques", None, "")];
     if data.all_techniques.is_empty() {
-        items = items.push(hint("Select a take and pin techniques on the timeline."));
+        items = items.push(hint("Record or select a take to pin techniques to it."));
     }
     let of = |r: &TechniqueRef| (r.marker.position_ms, r.marker.end_ms);
     let times = MarkTimes::of(data.all_techniques.iter().map(of));

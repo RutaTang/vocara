@@ -2256,7 +2256,7 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
         &mut ui,
         &state,
         &vm,
-        "Select a take and pin notes on the timeline."
+        "Record or select a take to pin notes to it."
     )
     .is_some());
     vm.tab = RightTab::Techniques;
@@ -2265,7 +2265,7 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
         &mut ui,
         &state,
         &vm,
-        "Select a take and pin techniques on the timeline."
+        "Record or select a take to pin techniques to it."
     )
     .is_some());
 }
