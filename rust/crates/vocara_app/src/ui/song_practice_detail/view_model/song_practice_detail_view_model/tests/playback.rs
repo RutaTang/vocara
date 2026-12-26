@@ -104,6 +104,69 @@ fn an_interpretation_switched_to_while_playing_says_what_is_missing_of_it() {
     assert_eq!(s.toasts, [two]);
 }
 
+// It was said at the next Play, and the user looked for the fault in the mix.
+#[test]
+fn what_is_missing_of_a_lane_brought_in_while_playing_is_said_then() {
+    let mut muted = take("muted", "Take 1", &missing("a"));
+    muted.muted = true;
+    let mut p = seed_practice(Some(vec![
+        muted,
+        take("there", "Take 2", "/pool/there.wav"),
+    ]));
+    p.accompaniment = backing("acc", AudioTrackKind::Accompaniment, "/pool/acc.wav");
+    p.reference = backing("ref", AudioTrackKind::Reference, &missing("b"));
+    let one = "The audio file of the take \u{201c}Take 1\u{201d} is missing.";
+    let original = "The audio file of the original is missing.";
+    type Change = fn(&mut SongPracticeDetailViewModel) -> Vec<Effect>;
+    let changes: [(Change, &str); 3] = [
+        (|vm| vm.mixer_do(|m, h| m.toggle_mute(h, "muted")), one),
+        (|vm| vm.set_play_reference(true), original),
+        (
+            |vm| {
+                let mut fx = vm.mixer_do(|m, h| m.toggle_solo(h, "there"));
+                fx.extend(vm.mixer_do(|m, h| m.toggle_mute(h, "muted")));
+                fx.extend(vm.mixer_do(|m, h| m.toggle_solo(h, "muted")));
+                fx
+            },
+            one,
+        ),
+    ];
+    for (i, (change, said)) in changes.into_iter().enumerate() {
+        let (_f, mut s) = open(p.clone());
+        // Stopped, nothing is.
+        s.act(change);
+        s.settle();
+        assert!(s.toasts.is_empty(), "{i}: {:?}", s.toasts);
+
+        let (_f, mut s) = open(p.clone());
+        s.act(|vm| vm.toggle_play());
+        assert!(s.toasts.is_empty(), "{i}: it isn\u{2019}t heard yet");
+        s.act(change);
+        s.settle();
+        assert_eq!(s.toasts, [said], "{i}");
+        s.act(|vm| vm.toggle_play());
+        s.act(|vm| vm.toggle_play());
+        assert_eq!(s.toasts, [said], "{i}: once");
+    }
+}
+
+// Soloed over by another lane, a take without its file isn't heard, unmuted
+// or not.
+#[test]
+fn a_lane_the_mix_keeps_quiet_is_not_said_to_be_missing_its_file() {
+    let mut muted = take("muted", "Take 1", &missing("a"));
+    muted.muted = true;
+    let (_f, mut s) = open(seed_practice(Some(vec![
+        muted,
+        take("there", "Take 2", "/pool/there.wav"),
+    ])));
+    s.act(|vm| vm.toggle_play());
+    s.act(|vm| vm.mixer_do(|m, h| m.toggle_solo(h, "there")));
+    s.act(|vm| vm.mixer_do(|m, h| m.toggle_mute(h, "muted")));
+    s.settle();
+    assert_eq!(s.toasts, Vec::<String>::new());
+}
+
 #[test]
 fn play_says_nothing_of_a_song_whose_audio_files_are_there() {
     let mut p = seed_practice(None);

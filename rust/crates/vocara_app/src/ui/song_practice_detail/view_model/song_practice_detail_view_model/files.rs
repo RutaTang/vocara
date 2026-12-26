@@ -235,9 +235,7 @@ impl SongPracticeDetailViewModel {
         };
         self.missing_told
             .retain(|id| self.c.track_by_id(id).as_ref().is_some_and(missing));
-        if self.c.engine.transport().is_playing() {
-            self.tell_missing_audio(0);
-        }
+        self.tell_missing_as_it_plays();
         // One put back can be another than was there.
         self.look();
     }

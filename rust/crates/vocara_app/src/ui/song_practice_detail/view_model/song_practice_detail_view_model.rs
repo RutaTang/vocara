@@ -2310,6 +2310,21 @@ impl SongPracticeDetailViewModel {
         self.finish()
     }
 
+    /// [`SongPracticeDetailViewModel::tell_missing_audio`] of what is heard
+    /// now, if the song is playing: the mix was changed, or its files were
+    /// looked at.
+    fn tell_missing_as_it_plays(&mut self) {
+        if !self.c.engine.transport().is_playing() {
+            return;
+        }
+        // A take plays along from where it began, and once.
+        let from_ms = match self.recording.is_recording() {
+            true => self.recording.recording_start_ms(),
+            false => 0,
+        };
+        self.tell_missing_audio(from_ms);
+    }
+
     /// Says which of the lanes heard past [from_ms] are silent as their audio
     /// file is missing, each once: the playhead ran along their waveforms,
     /// and nothing told why there was no sound. It hides nothing else that is
@@ -2393,6 +2408,8 @@ impl SongPracticeDetailViewModel {
         if save.is_some() {
             self.save(SaveThen::Nothing);
         }
+        // Unmuted, or soloed, a lane can be one that has no file to be heard.
+        self.tell_missing_as_it_plays();
         self.finish()
     }
 
@@ -2968,6 +2985,7 @@ impl SongPracticeDetailViewModel {
         // The song ends where the backing in use does, and a default loop
         // with it.
         self.ensure_loop_range();
+        self.tell_missing_as_it_plays();
         let shown = self.active_backing().map(|b| b.id.clone());
         // Still where the detour left it (any pick of the user's own ends
         // it).
