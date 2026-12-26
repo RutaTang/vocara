@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use iced::advanced::widget::operation::{black_box, Outcome};
 use iced::advanced::widget::Operation;
 use iced::mouse::{self, Button};
-use iced::{window, Event, Point, Rectangle, Vector};
+use iced::{window, Color, Event, Point, Rectangle, Vector};
 use iced_test::selector::{Candidate, Selector};
 use iced_test::Simulator;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
@@ -28,7 +28,7 @@ use vocara_services::audio_dsp::write_wav_mono;
 use super::*;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::font;
-use crate::ui::core::widgets::animated::testing::{move_to, Frames, MS};
+use crate::ui::core::widgets::animated::testing::{move_to, near, Frames, MS};
 use crate::ui::core::widgets::last_press::{self, pressed, RUN_PAUSE};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::home::testing::{run_task, run_task_on};
@@ -288,6 +288,23 @@ impl Screen {
 
     pub(super) fn click(&mut self, to: Point, at: Instant) {
         self.click_with(Button::Left, to, at);
+    }
+
+    /// How many pixels in `on` are of `color`, a frame on.
+    pub(super) fn painted(&mut self, on: Rectangle, color: Color) -> usize {
+        self.now += 16 * MS;
+        self.window.record(self.app.view(), self.now);
+        self.window.shoot();
+        let on = on.intersection(&Rectangle::with_size(self.size));
+        let Some(on) = on else {
+            return 0;
+        };
+        let across = on.x as usize..(on.x + on.width) as usize;
+        let down = on.y as usize..(on.y + on.height) as usize;
+        let points = down.flat_map(|y| across.clone().map(move |x| (x, y)));
+        points
+            .filter(|&(x, y)| near(self.window.pixel(Point::new(x as f32, y as f32)), color))
+            .count()
     }
 
     /// The points of a grid over the window, `step` apart, where the pointer

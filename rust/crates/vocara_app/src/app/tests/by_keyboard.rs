@@ -467,7 +467,12 @@ impl User {
     /// Which of all the stops the keys go to, from the first that Tab lands on
     /// round to it again, and how many of them Tab does: the arrow keys go on
     /// from there where more lie in line with it.
-    fn walk(&mut self) -> (Vec<usize>, usize) {
+    pub(super) fn walk(&mut self) -> (Vec<usize>, usize) {
+        self.walk_and(|_, _| ())
+    }
+
+    /// [`User::walk`], and `on` each of them, while it has the ring.
+    pub(super) fn walk_and(&mut self, mut on: impl FnMut(&mut Self, usize)) -> (Vec<usize>, usize) {
         let mut walked = Vec::new();
         let mut tabs = 0;
         loop {
@@ -477,6 +482,7 @@ impl User {
             }
             assert!(!walked.contains(&has_it), "round to the first");
             walked.push(has_it);
+            on(self, has_it);
             tabs += 1;
             let group = self.stops()[has_it].group;
             let Some((_, along)) = group else {
@@ -499,6 +505,7 @@ impl User {
                 }
                 assert!(!walked.contains(&next), "to the end");
                 walked.push(next);
+                on(self, next);
             }
         }
     }
