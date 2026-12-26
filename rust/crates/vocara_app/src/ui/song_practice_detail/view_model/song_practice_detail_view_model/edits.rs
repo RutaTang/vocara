@@ -2123,6 +2123,11 @@ impl SongPracticeDetailViewModel {
         });
         if listed && self.c.user_selections == picks {
             self.select_track_inner(copy_id);
+            // It can be below what the lanes show, as the last take's is.
+            self.c.out.push(Effect::TakeAdded {
+                id: copy_id.to_string(),
+                imported: false,
+            });
         }
     }
 
@@ -2575,6 +2580,11 @@ impl SongPracticeDetailViewModel {
         self.c.set_practice(SongPractice {
             vocal_tracks: list,
             ..(*cur).clone()
+        });
+        // Out of view, its audio seemed to be gone from the take that is not.
+        self.c.out.push(Effect::TakeAdded {
+            id: second_id.clone(),
+            imported: false,
         });
         // A selected clip stays selected: a cut one as its first part, one
         // that went to the new take there.

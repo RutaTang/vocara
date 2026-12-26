@@ -834,8 +834,8 @@ pub enum Effect {
     },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
-    /// A take, by its id, that was not there before: the user's own or REC's,
-    /// or a file's (`imported`).
+    /// A take, by its id, that was not there before: the user's own, a copy
+    /// or a half of one, REC's, or a file's (`imported`).
     TakeAdded {
         id: String,
         imported: bool,
