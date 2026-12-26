@@ -1428,3 +1428,77 @@ fn a_separation_stored_ahead_of_a_reverted_save_stays() {
     assert_eq!(backing(s.practice()), backing(&f.repo.stored()));
     assert_eq!(s.toasts.len(), 1, "{:?}", s.toasts);
 }
+
+/// Saves by number, the first of them running: of the rest, those of `fail`
+/// fail. `queued` are asked for behind the first; `later` is an edit made
+/// while the third runs, `queued`'s last.
+fn while_the_third_save_runs<R>(
+    f: &Fixture,
+    s: &mut Screen,
+    fail: &[usize],
+    queued: impl FnOnce(&mut Screen) -> R,
+    later: impl FnOnce(&mut Screen),
+) -> R {
+    let gates = [Gate::new(), Gate::new(), Gate::new()];
+    let started = {
+        let mut repo = f.repo.s();
+        repo.save_gate = Some(Arc::clone(&gates[0]));
+        repo.fail_at = fail.iter().map(|n| repo.save_no + n).collect();
+        repo.saves_started
+    };
+    s.act(|vm| vm.rename_practice("Renamed"));
+    let r = queued(s);
+    for n in 1..gates.len() {
+        s.pump_until(|_| f.repo.s().saves_started == started + n);
+        f.repo.s().save_gate = Some(Arc::clone(&gates[n]));
+        gates[n - 1].open();
+    }
+    s.pump_until(|_| f.repo.s().saves_started == started + gates.len());
+    f.repo.s().save_gate = None;
+    later(s);
+    gates[2].open();
+    s.settle();
+    r
+}
+
+// Its own save then failed too, with another edit's behind it, which was
+// taken to send the text as well: a save of the note as it was before landed,
+// and the editor closed on a text that was nowhere.
+#[test]
+fn a_notes_text_reverted_before_its_own_save_failed_did_not_land() {
+    let (f, mut s) = Fixture::open_in_song();
+    s.call(|vm| vm.add_note("single", 100, None, "flat"));
+    s.settle();
+    let id = s.track("single").notes[0].id.clone();
+    let call = while_the_third_save_runs(
+        &f,
+        &mut s,
+        &[2, 3],
+        |s| {
+            s.act(|vm| vm.rename_track("multi", "Second"));
+            s.call(|vm| vm.update_note_content("single", &id, "sharp"))
+        },
+        |s| s.act(|vm| vm.rename_track("multi", "Third")),
+    );
+    assert_eq!(note_saved(&mut s, call), (false, true));
+    assert_eq!(f.repo.stored().vocal_tracks[0].notes[0].content, "flat");
+}
+
+// The other way round: stored by the save ahead, its own failed, and so did
+// the one behind, whose revert leaves it.
+#[test]
+fn a_note_stored_before_its_own_save_failed_landed() {
+    let (f, mut s) = Fixture::open_in_song();
+    let call = while_the_third_save_runs(
+        &f,
+        &mut s,
+        &[3, 4],
+        |s| {
+            s.act(|vm| vm.rename_track("multi", "Second"));
+            s.call(|vm| vm.add_note("single", 200, None, "breathe"))
+        },
+        |s| s.act(|vm| vm.rename_track("multi", "Third")),
+    );
+    assert_eq!(note_saved(&mut s, call), (true, true));
+    assert_eq!(f.repo.stored().vocal_tracks[0].notes.len(), 1);
+}

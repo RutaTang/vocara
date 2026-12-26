@@ -1402,7 +1402,9 @@ impl SongPracticeDetailViewModel {
                 self.c.set_practice(next);
             }
         }
-        let carried = running.carried;
+        // Not one whose fate is known: asked for again, the save of a note's
+        // text that was reverted stored the note without it, and said it did.
+        let carried = running.carried && running.fate.is_none();
         drop(running.hold);
         drop(running.landing);
         // The next queued save starts before this one's caller resumes, as

@@ -290,8 +290,8 @@ impl SafeMigrator {
     /// writes, and the live file (or its .bak) is then left torn with nothing
     /// to redo it from. The migration COPY needs no such connection: it is
     /// disposable until the swap and is flushed whole with F_FULLFSYNC
-    /// before it is renamed in. [`SafeMigrator::read_user_version`] opens
-    /// read-only and never writes.
+    /// before it is renamed in, and [`SafeMigrator::read_user_version`]
+    /// only undoes a write that a kill cut short, which can be undone again.
     pub fn open_live(db_path: &Path) -> Result<Connection> {
         let db = Connection::open(db_path)?;
         db.execute_batch("PRAGMA fullfsync = ON")?;

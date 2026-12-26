@@ -784,7 +784,7 @@ impl Persistence {
         // this build cannot understand (let alone migrate) a higher schema,
         // so nothing may touch it — not the store, not the sweeps. A
         // downgrade path does not exist by design; the on-disk file is left
-        // byte-for-byte untouched.
+        // as it is, but for a write of its own that a kill cut short.
         if db_path.is_file() {
             let on_disk = migrator.read_user_version(&db_path)?;
             if on_disk > CURRENT_SCHEMA_VERSION {
