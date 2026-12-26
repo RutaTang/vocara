@@ -10,3 +10,4 @@ import VocaraVerify.Lru
 import VocaraVerify.Oplog
 import VocaraVerify.Align
 import VocaraVerify.Lrc
+import VocaraVerify.Sweep

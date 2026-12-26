@@ -473,6 +473,167 @@ def alignJson : String :=
     jobj [("prev", strsJson prev), ("next", strsJson next), ("cell_limit", toString limit),
       ("out", jarr (out.map optJson))])
 
+/-! # Nothing is lost: recordings and files -/
+
+/-- The [i]th draw of a case, from the high bits of its number. -/
+def draw (seed i below : Nat) : Nat :=
+  ((List.range (i + 1)).foldl (fun s _ => lcg s) (seed + i)) / 2 ^ 33 % below
+
+def pick (l : List α) (n : Nat) (or : α) : α := l.getD (n % l.length) or
+
+def jbool (b : Bool) : String := if b then "true" else "false"
+def jint (o : Option Int) : String := match o with | some i => toString i | none => "null"
+def jnats (l : List Nat) : String := jarr (l.map toString)
+
+/-! ## The sweep -/
+
+namespace SweepVectors
+open Vocara.Sweep
+
+def hour : Int := 3600000
+def minute : Int := 60000
+
+/-- How long ago things were made, about the grace window of a day and the
+slack that a clock set ahead gets. The present is 0. -/
+def ages : List Int := [-40 * day 1, -25 * hour, -day 1 - 10 * minute, -day 1 + 10 * minute,
+  -minute, 23 * hour, 25 * hour, day 10]
+
+def deletedFor (created : Int) (n : Nat) : Option Int :=
+  pick [none, none, none, none, none, none, none, some created, some (created + 1),
+    some (created - 1), some (created - 1)] n none
+
+def assetOf (x i : Nat) : Asset :=
+  let created := if draw x (20 * i + 1) 4 ≠ 0 then -40 * day 1
+    else pick ages (draw x (20 * i + 2) 97) 0
+  { id := i + 1
+    content := 1 + draw x (20 * i + 3) 3
+    created := created
+    updated := if draw x (20 * i + 4) 6 = 0 then max created (-25 * hour) else created
+    deleted := deletedFor created (draw x (20 * i + 5) 97)
+    recordSynced := draw x (20 * i + 6) 15 = 0
+    bytesSynced := draw x (20 * i + 7) 15 = 0
+    pending := draw x (20 * i + 8) 2 = 0 }
+
+def rowOf (x n i : Nat) : Sweep.Row :=
+  let created := -30 * day 1
+  { names := if i < n ∧ draw x (20 * i + 11) 3 ≠ 0 then i + 1 else 1 + draw x (20 * i + 9) n
+    created := created
+    deleted := pick [none, some (created - 1), some created, some (created + 1),
+      some (created + 9000), some (created + 9000), some (created + 9000), some (created + 9000)]
+      (draw x (20 * i + 10) 97) none }
+
+/-- What another writer does between the look and the deletion. -/
+def write (x : Nat) (lib : Library) (k : Nat) : Library :=
+  let i := draw x (300 + 3 * k) (max 1 lib.assets.length)
+  let on (f : Asset → Asset) : Library := { lib with assets := lib.assets.modify i f }
+  match draw x (301 + 3 * k) 9 with
+  | 0 => { lib with transport := true }
+  | 1 => on fun a => { a with recordSynced := true }
+  | 2 => on fun a => { a with bytesSynced := true }
+  | 3 => on fun a => { a with pending := true }
+  | 4 => on fun a => { a with deleted := some (a.created + 2) }
+  | 5 => { lib with rows := lib.rows.modify (i % max 1 lib.rows.length) fun r =>
+      { r with deleted := none } }
+  | 6 => { lib with rows := lib.rows ++ [⟨i + 1, -minute, none⟩] }
+  | 7 => { lib with rows := lib.rows ++ [⟨i + 1, -minute, some (-minute - 1)⟩] }
+  | _ => { lib with parked := lib.parked ++ [i + 1] }
+
+/-- The files of the content [c]: `<hash>.wav`, `<hash>.mp3`, and the mark of
+an import of one that is not done. -/
+def filesOf (x c : Nat) : List File :=
+  let some' (k : Nat) := draw x (400 + 10 * c + k)
+  let wav := some' 1 10
+  let mp3 := some' 2 4
+  let cut := some' 3 6 = 0
+  (if wav < 9 then [⟨10 * c, some c, cut, false⟩] else []) ++
+  (if mp3 = 0 then [⟨10 * c + 1, some c, false, false⟩] else []) ++
+  (if cut then [⟨1000 + 10 * c, none, false, true⟩] else [])
+
+structure Case where
+  scan : Library
+  meanwhile : Library
+  asked : Bool
+  minAge : Int
+  files : List File
+  /-- Bit [n] is whether the [n]th file was moved before the sweep was cut. -/
+  done : Nat
+
+def caseOf (x : Nat) : Case :=
+  let n := if draw x 212 20 = 0 then 0 else 1 + draw x 200 4
+  let rows := if n = 0 then 0 else draw x 201 (n + 3)
+  -- Now and then a row names an asset there isn't.
+  let lost := if draw x 202 12 = 0 then [⟨n + 1, -30 * day 1, none⟩] else []
+  let scan : Library := {
+    assets := (List.range n).map (assetOf x)
+    rows := (List.range rows).map (rowOf x n) ++ lost
+    parked := if n ≠ 0 ∧ draw x 203 5 = 0 then [1 + draw x 204 n] else []
+    transport := draw x 205 3 = 0 }
+  { scan := scan
+    meanwhile := (List.range (if draw x 206 2 = 0 then 0 else 1 + draw x 207 3)).foldl
+      (write x) scan
+    asked := draw x 208 4 = 0
+    minAge := pick [day 1, day 1, 0, hour] (draw x 209 97) 0
+    files := (List.range 4).flatMap (fun c => filesOf x (c + 1)) ++
+      (if draw x 210 6 = 0 then [⟨2000, none, false, false⟩] else [])
+    done := draw x 211 256 }
+
+/-- [lib] of the module's examples, as of the day [d]. -/
+def asOf (d : Int) (lib : Library) : Library :=
+  { lib with
+    assets := lib.assets.map fun a => { a with
+      created := a.created - day d, updated := a.updated - day d
+      deleted := a.deleted.map (· - day d) }
+    rows := lib.rows.map fun r => { r with
+      created := r.created - day d, deleted := r.deleted.map (· - day d) } }
+
+def cases : List Case :=
+  let of (d : Int) (scan meanwhile : Library) (asked := false) : Case :=
+    ⟨asOf d scan, asOf d meanwhile, asked, day 1,
+      [⟨10 * 7, some 7, false, false⟩, ⟨10 * 8, some 8, false, false⟩], 0⟩
+  [of 10 twoSongs twoSongs, of 13 bothDeleted bothDeleted, of 10 oneDeleted oneDeleted,
+   of 10 twiceImported twiceImported, of 10 twiceImported twiceImported true,
+   of 10 oneDeleted undone, of 10 oneDeleted pushing, of 10 ⟨[], [], [], false⟩ ⟨[], [], [], false⟩] ++
+  (nums 41 320).map caseOf
+
+/-- The clock's part of a record's stamp: as it was made, but for the one of
+[ages] that no clock ever told. -/
+def wall (a : Asset) : Int := if a.created > day 5 then 0 else a.created
+
+def libJson (lib : Library) : String :=
+  jobj [("assets", jarr (lib.assets.map fun a =>
+      jarr [toString a.id, toString a.content, toString a.created, toString a.updated,
+        jint a.deleted, jbool a.recordSynced, jbool a.bytesSynced, jbool a.pending,
+        toString (wall a)])),
+    ("rows", jarr (lib.rows.map fun r =>
+      jarr [toString r.names, toString r.created, jint r.deleted])),
+    ("parked", jnats lib.parked), ("transport", jbool lib.transport)]
+
+def names (l : List File) : String := jnats (l.map (·.name))
+def count (n : Option Nat) : String := match n with | some n => toString n | none => "null"
+
+def json : String :=
+  jarr (cases.map fun c =>
+    let d : Disk := ⟨c.meanwhile, c.files, []⟩
+    let stamp (id : Nat) : Int :=
+      ((c.meanwhile.assets.find? (·.id = id)).map fun a => max 0 (wall a)).getD 0
+    let (after, swept) := sweep c.scan d 0 c.minAge c.asked stamp
+    let (last, orphans) := orphanSweep after c.asked
+    let moved (f : File) : Bool :=
+      ((c.files.findIdx? (· = f)).map fun i => c.done.testBit i).getD false
+    let cut := (sweepUpTo moved c.scan d 0 c.minAge c.asked stamp).1
+    jobj [("scan", libJson c.scan),
+      ("meanwhile", if c.meanwhile = c.scan then "null" else libJson c.meanwhile),
+      ("asked", jbool c.asked), ("min_age", toString c.minAge),
+      ("files", jarr (c.files.map fun f =>
+        jarr [toString f.name, jint (f.content.map Int.ofNat), jbool f.mark])),
+      ("swept", count swept),
+      ("deleted", jnats (after.lib.assets.filterMap fun a =>
+        if a.deleted.isSome then some a.id else none)),
+      ("pool", names after.pool), ("orphans", count orphans), ("last", names last.pool),
+      ("cut", names cut.pool), ("after_cut", names (orphanSweep cut c.asked).1.pool)])
+
+end SweepVectors
+
 def main (args : List String) : IO Unit := do
   let dir := args.headD "vectors"
   IO.FS.createDirAll dir
@@ -483,7 +644,8 @@ def main (args : List String) : IO Unit := do
     ("canonical.json", canonicalJson), ("reconcile.json", reconcileJson),
     ("lru.json", lruJson), ("oplog.json", oplogJson),
     ("lrc_roundtrip.json", lrcRoundtripJson), ("lrc_parse.json", lrcParseJson),
-    ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson)]
+    ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson),
+    ("sweep.json", SweepVectors.json)]
   for (name, body) in files do
     IO.FS.writeFile (dir ++ "/" ++ name) (body ++ "\n")
     IO.println s!"wrote {dir}/{name}"

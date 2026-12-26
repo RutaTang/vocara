@@ -516,6 +516,9 @@ the proofs are about the code that ships, not a lookalike. Targets:
   second save changes nothing; `align_lines` matches only equal lines, in
   order, and within its cell limit as many as their longest common
   subsequence.
+- The sweep of audio: nothing that a row in use, a parked one or one in doubt
+  names leaves the pool, whatever is written meanwhile and wherever the sweep
+  is cut short, and the next one finishes it.
 
 `verification/README.md` lists each module, its theorems and its replay.
 
