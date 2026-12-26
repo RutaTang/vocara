@@ -35,7 +35,7 @@ use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, Take
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_tract::anatomy::BodyMix;
 
-use super::finished::{file_at, FileStamp, FinishedAnalyses};
+use super::finished::{as_it_stays, file_at, FileStamp, FinishedAnalyses};
 use super::left_behind::Asked;
 use crate::util::panic_message;
 
@@ -308,8 +308,10 @@ impl AnalysisJob {
                 if !finished.analyzing(&path, file, &asked.practice) {
                     return JobDone::not_begun(id, kind, vec![(path, file)]);
                 }
+                let settling = asked.wanted.clone();
+                let settle = || finished.let_settle(&settling);
                 let read = |wanted: &dyn Fn() -> bool| {
-                    compute(id, kind, service.as_ref(), &path, params, wanted)
+                    compute(id, kind, service.as_ref(), &path, params, wanted, &settle)
                 };
                 return match kind {
                     JobKind::EqSpectrogram => read(&|| asked.wanted.is_wanted()),
@@ -385,7 +387,9 @@ impl AnalysisJob {
     }
 }
 
-/// Job `id`: analyzes the file at `path`, for as long as it is `wanted`.
+/// Job `id`: analyzes the file at `path`, for as long as it is `wanted`. One
+/// that looks damaged is given time to be all there, a [`STILL_WRITTEN`] with
+/// each `settle`.
 fn compute(
     id: u64,
     kind: JobKind,
@@ -393,6 +397,7 @@ fn compute(
     path: &str,
     params: AnalysisParams,
     wanted: &dyn Fn() -> bool,
+    settle: &dyn Fn(),
 ) -> JobDone {
     let mut why_none = None;
     let panicked = Cell::new(false);
@@ -422,12 +427,19 @@ fn compute(
             false => service.why_none(path),
         });
     }
+    let mut file = file_at(path);
+    if why_none == Some(NoAnalysis::Damaged) {
+        file = as_it_stays(path, file, || {
+            settle();
+            predicate()
+        });
+    }
     JobDone {
         id,
         outcome,
         why_none,
         stopped: stopped.get(),
-        file: file_at(path),
+        file,
         changed: Vec::new(),
     }
 }

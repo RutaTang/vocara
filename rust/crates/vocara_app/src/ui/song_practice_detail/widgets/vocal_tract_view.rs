@@ -321,6 +321,14 @@ impl VocalTractState {
         self.why_none = Some(Status::NoAudio);
     }
 
+    /// Takes in that the take has no voice in it anywhere, and what every tab
+    /// says of it: "No voice at the playhead" had a singer look for one
+    /// elsewhere in it. The figure rests.
+    pub fn feed_no_voice(&mut self, said: &'static str, clock: f64, now: Instant) {
+        self.feed(None, clock, now);
+        self.why_none = Some(Status::NoVoice(said));
+    }
+
     /// Takes in whose voice the estimates are from now on: Live's, or the
     /// selected take's (the screen, as it feeds). Another voice than the
     /// last carries nothing over from it ([`VocalTractState::feed`]): not
@@ -564,8 +572,8 @@ pub fn vocal_tract_view(v: VocalTract<'_>) -> Element<'_, Message> {
     let state = v.state;
     let header = header(v.live, v.source, state.view());
     let readouts = state.readouts();
-    // A take with no audio, the backing track or no take: said as every tab
-    // says it, in the middle of the tab, under the header and its Take and
+    // A take with no audio or no voice, the backing track or no take: said as
+    // every tab says it, in the middle of the tab, under the header and its Take and
     // Live switch. In the readouts' column it sat low and, on a short dock,
     // out of view.
     let nothing = match readouts.status {
@@ -574,6 +582,7 @@ pub fn vocal_tract_view(v: VocalTract<'_>) -> Element<'_, Message> {
             super::analysis_lanes::NO_AUDIO_HINT,
             super::voiceprint_view::LIVE_HINT
         )),
+        Status::NoVoice(said) => Some(super::voiceprint_view::or_live(said)),
         Status::Backing => Some(super::voiceprint_view::backing_selected(true)),
         Status::NoTake if !v.live => Some(super::voiceprint_view::SELECT_TAKE_HINT.to_string()),
         _ => None,

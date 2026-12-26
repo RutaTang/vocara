@@ -14,12 +14,13 @@
 //! the results for held paths or kinds, and the merges while they are held.
 //! The gate itself is exercised on threads with a private gate.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
 use vocara_model::models::spectrogram::Spectrogram;
@@ -154,6 +155,10 @@ impl SpectrogramAnalyses for Stub {
     fn why_none(&self, path: &str) -> NoAnalysis {
         let s = self.s();
         *s.why_by_path.get(path).unwrap_or(&NoAnalysis::Unsupported)
+    }
+
+    fn can_be_read(&self, path: &str) -> bool {
+        !self.s().unread.contains(path)
     }
 }
 
@@ -2716,6 +2721,47 @@ fn a_file_changed_under_an_open_page_is_analyzed_whole_again() {
     assert_eq!(stub.decodes(), decodes + 2, "neither half twice");
 }
 
+// It was merged with a hole for the clip that can't be read.
+#[test]
+fn a_take_is_merged_again_once_all_of_it_can_be_read() {
+    let clip = |path: &str, start_ms| AudioClip {
+        start_ms,
+        ..AudioClip::new(path, path, 1000)
+    };
+    let host = Host::selecting(&lane(vec![clip("one", 0), clip("two", 1000)]));
+    let stub = Stub::new(&["one", "two"], 10);
+    {
+        let mut s = stub.s();
+        s.unread.insert("one".to_string());
+        s.why_by_path
+            .insert("one".to_string(), NoAnalysis::Unreadable);
+    }
+    let mut cache = page_of("song", &stub, &store_of(1 << 30));
+    let mut d = Driver::default();
+    let mut show = |cache: &mut AnalysisCache| {
+        let effects = cache.ensure_selected_spectrogram(&host);
+        d.go(cache, &host, effects);
+    };
+    show(&mut cache);
+    let holds = |cache: &AnalysisCache| {
+        let m = cache.selected_metrics(&host).expect("merged");
+        m.active.iter().filter(|active| **active == 1).count()
+    };
+    let without = holds(&cache);
+    assert_eq!(cache.readable_again()(), Vec::<String>::new());
+
+    stub.s().unread.clear();
+    // There are no such files here, which it was to say too.
+    cache.take_file_change();
+    show(&mut cache);
+    assert!(cache.take_file_change(), "it is looked at as it is shown");
+    assert_eq!(cache.readable_again()(), ["one"]);
+    cache.file_is_back("one");
+    show(&mut cache);
+    assert!(holds(&cache) > without);
+    assert_eq!(cache.readable_again()(), Vec::<String>::new());
+}
+
 // They were looked at on the UI thread, as an analysis was asked for: on a disk
 // that sleeps the window stood still until it had spun up.
 #[test]
@@ -3220,4 +3266,38 @@ fn the_live_vocal_tract_runs_on_the_monitor() {
     assert!(!s.estimate.fitted);
     cache.set_live_vocal_tract(false);
     assert!(cache.live_vocal_tract().is_none());
+}
+
+#[test]
+fn a_file_is_waited_for_as_long_as_it_can_be_on_its_way() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("take").to_string_lossy().into_owned();
+    std::fs::write(&path, "1").expect("written");
+    let waits = Cell::new(0);
+    let waited_for = |wait: &dyn Fn() -> bool| {
+        waits.set(0);
+        let file = file_at(&path);
+        let then = super::finished::as_it_stays(&path, file, || {
+            waits.set(waits.get() + 1);
+            wait()
+        });
+        (then != file, waits.get())
+    };
+    // Written an hour ago, or, as far as this clock tells, not yet.
+    for at in [
+        SystemTime::now() - Duration::from_secs(3600),
+        SystemTime::now() + Duration::from_secs(3600),
+    ] {
+        let file = std::fs::File::options().write(true).open(&path);
+        file.expect("the file").set_modified(at).expect("its time");
+        assert_eq!(waited_for(&|| true), (false, 0));
+    }
+    // Just now, and more of it came meanwhile, or nobody waits for it.
+    std::fs::write(&path, "1").expect("written");
+    let more = || {
+        std::fs::write(&path, "10").expect("written");
+        true
+    };
+    assert_eq!(waited_for(&more), (true, 1));
+    assert_eq!(waited_for(&|| false), (false, 1));
 }

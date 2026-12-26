@@ -1200,6 +1200,14 @@ impl SongPracticeDetailScreen {
         }
         let fx = self.vm.analysis_do(|a, h| a.ensure_vocal_tract(h));
         self.absorb(fx, step);
+        let voiceless = self
+            .vm
+            .with_analysis(|a, h| a.selected_metrics(h))
+            .and_then(|m| voiceprint::no_voice_in(&m));
+        if let Some(said) = voiceless {
+            self.vocal_tract.feed_no_voice(said, clock, now);
+            return;
+        }
         let position = self.vm.position();
         let (track, state, note, unavailable, why) = self.vm.with_analysis(|a, h| {
             let (start, duration) = (a.analysis_start_ms(h), a.analysis_duration_ms(h));

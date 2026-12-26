@@ -2231,6 +2231,9 @@ impl AnalysisCache {
                 self.metrics_unavailable.contains(path),
             ),
         };
+        if unavailable {
+            self.look_if_unread(path);
+        }
         if self.disposed || path.is_empty() || held || unavailable {
             self.complete(then, TakeAnalysis::default());
             return;
@@ -2416,6 +2419,9 @@ impl AnalysisCache {
         host: &dyn AnalysisHost,
     ) {
         let key = Self::aggregate_key_for(&track);
+        for clip in &track.clips {
+            self.look_if_unread(&clip.audio_file_path);
+        }
         if self.disposed
             || self.finished.lanes.contains_key(&key)
             || self.agg_loading.contains(&key)
@@ -3284,10 +3290,33 @@ impl AnalysisCache {
     }
 
     /// Whether a file was seen since this was last asked to have changed, or
-    /// to have gone, as it was read: the page looks at the others of the song
-    /// then, and at what it shows of them besides their analyses.
+    /// to have gone, as it was read, or one that couldn't be read is shown
+    /// again: the page looks at the files of the song then, and at what it
+    /// shows of them besides their analyses.
     pub(super) fn take_file_change(&mut self) -> bool {
         std::mem::take(&mut self.saw_file_change)
+    }
+
+    /// A view asks for the analysis of the file at `path` again: one that
+    /// couldn't be read is looked at, as it may be readable by now.
+    fn look_if_unread(&mut self, path: &str) {
+        self.saw_file_change |= self.no_analysis.get(path) == Some(&NoAnalysis::Unreadable);
+    }
+
+    /// Tells, on a worker, which of the files that couldn't be read can be
+    /// now. Neither their length nor their time says so: a permission that is
+    /// given back changes neither.
+    pub(super) fn readable_again(&self) -> impl FnOnce() -> Vec<String> + Send + 'static {
+        let service = Arc::clone(&self.spectrograms);
+        let unread = self.no_analysis.iter();
+        let mut unread: Vec<String> = unread
+            .filter(|(_, why)| **why == NoAnalysis::Unreadable)
+            .map(|(path, _)| path.clone())
+            .collect();
+        move || {
+            unread.retain(|path| service.can_be_read(path));
+            unread
+        }
     }
 
     /// Drops what is kept of the file at `path` if that was another than
@@ -3308,7 +3337,10 @@ impl AnalysisCache {
         self.spectrogram_unavailable.remove(path);
         self.metrics_unavailable.remove(path);
         self.eq_spectro_unavailable.remove(path);
-        self.no_analysis.remove(path);
+        if self.no_analysis.remove(path).is_some() {
+            // Merged with a hole for it.
+            self.finished.forget_lanes(path);
+        }
         self.evict_aggregates_folding(path);
     }
 

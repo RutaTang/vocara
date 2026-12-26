@@ -2181,3 +2181,19 @@ mod verified {
         }
     }
 }
+
+#[test]
+fn a_vibrato_is_judged_by_what_it_reads() {
+    for (hz, usual) in [
+        (4.94, false),
+        (4.95, true),
+        (4.99, true),
+        (5.01, true),
+        (7.04, true),
+        (7.06, false),
+    ] {
+        assert_eq!(is_usual_vibrato_rate(hz), usual, "{hz}");
+    }
+    assert!(is_even(0.1) && is_even(0.104), "10%");
+    assert!(!is_even(0.106), "11%");
+}

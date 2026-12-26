@@ -7,6 +7,7 @@ use vocara_store::db::hold::Mended;
 use vocara_store::error::Unwritable;
 use vocara_store::Error;
 
+use crate::ui::core::widgets::confirm_dialog::LIST_ITEM;
 use crate::ui::core::widgets::trouble_notice::{reason, remedy};
 use crate::ui::home::widgets::update_notice::human_size;
 use crate::util::finder::{selected_in_finder, SHOW_IN_FINDER};
@@ -336,14 +337,17 @@ pub fn mended_words(mended: &Mended) -> String {
     said
 }
 
-/// What the repair did, in plain sentences with the report's numbers.
+/// What the repair did, in plain sentences with the report's numbers: a
+/// paragraph for each matter, with the items of its list, if it has one, on
+/// lines of their own that begin with [`LIST_ITEM`]. It was one paragraph of
+/// up to eleven lines, with every song in it.
 ///
 /// Its own function, and tested on its own, because what it counts is
 /// checked INDEPENDENTLY — the index, integrity, the asset sweep, and the
 /// pool's byte-level verification — so combinations the screen tests cannot
 /// easily stage (a clean database holding a bit-rotted audio file) still have
 /// to read as one coherent text.
-pub fn repair_summary(report: &RepairReport) -> String {
+pub fn repair_summary(report: &RepairReport) -> Vec<String> {
     let mut said = Vec::new();
     said.extend(report.mended.as_ref().map(mended_words));
     let repairs = &report.repairs;
@@ -422,9 +426,16 @@ pub fn repair_summary(report: &RepairReport) -> String {
         said.push(format!("{problems} couldn\u{2019}t be repaired."));
     }
     if !report.lyrics_unread.is_empty() {
-        let songs = first_few(&report.lyrics_unread, report.lyrics_unread.len());
-        said.push(format!(
-            "The lyrics of {songs} can\u{2019}t be read. Paste them again to replace them."
+        let unread = &report.lyrics_unread;
+        let (songs, items) = match &unread[..] {
+            [song] => (song.clone(), &[][..]),
+            songs => (count(songs.len(), "song", "songs"), songs),
+        };
+        said.push(with_items(
+            format!(
+                "The lyrics of {songs} can\u{2019}t be read. Paste them again to replace them."
+            ),
+            items,
         ));
     }
     // A file that isn't there, can't be read or is damaged is no all-clear,
@@ -450,23 +461,25 @@ pub fn repair_summary(report: &RepairReport) -> String {
                 .to_string(),
         );
     }
-    if let Some((files, one)) = files_of(&report.missing, 0) {
+    if let Some((files, one, items)) = files_of(&report.missing, 0) {
         let (is, them) = if one { ("is", "it") } else { ("are", "them") };
-        said.push(format!(
+        let text = format!(
             "{files} {is} missing from the library folder. Put {them} back, for example from a \
              backup, or add {them} again."
-        ));
+        );
+        said.push(with_items(text, &items));
     }
-    if let Some((files, one)) = files_of(&report.unreadable, 0) {
+    if let Some((files, one, items)) = files_of(&report.unreadable, 0) {
         let (them, was, may, is) = match one {
             true => ("it", "wasn\u{2019}t", "It won\u{2019}t", "it is"),
             false => ("them", "weren\u{2019}t", "They won\u{2019}t", "they are"),
         };
-        said.push(format!(
+        let text = format!(
             "{files} can\u{2019}t be read, and {was} checked for damage. {may} play until Vocara \
              can open {them}. Check that the disk {is} on is connected, and in Finder, under \
              File > Get Info, that you can read the library folder and what is in it."
-        ));
+        );
+        said.push(with_items(text, &items));
     }
     // Damaged audio is named on its own, never folded into a count of things
     // that were fixed: nothing was done about those files, and the sentence
@@ -476,17 +489,17 @@ pub fn repair_summary(report: &RepairReport) -> String {
         let others = report
             .corrupt_pool_files
             .saturating_sub(report.corrupt.files);
-        let (files, one) = files_of(&report.corrupt, others).unwrap_or_else(|| {
+        let (files, one, items) = files_of(&report.corrupt, others).unwrap_or_else(|| {
             let n = report.corrupt_pool_files;
-            (count(n, "audio file", "audio files"), n == 1)
+            (count(n, "audio file", "audio files"), n == 1, Vec::new())
         });
         let (look, they) = match one {
             true => ("looks", "It was"),
             false => ("look", "They were"),
         };
-        said.push(format!(
-            "{files} {look} damaged and may not play correctly. {they} left as before."
-        ));
+        let text =
+            format!("{files} {look} damaged and may not play correctly. {they} left as before.");
+        said.push(with_items(text, &items));
     }
     if report.unverified {
         let not_every = match report.unreadable.files {
@@ -505,7 +518,18 @@ pub fn repair_summary(report: &RepairReport) -> String {
             copy.to_string_lossy()
         ));
     }
-    said.join(" ")
+    said
+}
+
+/// [text] with the list of [items] under it.
+fn with_items(text: String, items: &[String]) -> String {
+    let mut lines = vec![text];
+    lines.extend(items.iter().map(|item| {
+        let mut item = item.chars();
+        let first = item.next().into_iter().flat_map(char::to_uppercase);
+        format!("{LIST_ITEM}{}", first.chain(item).collect::<String>())
+    }));
+    lines.join("\n")
 }
 
 /// Whether [report] names files that something is wrong with, by what they are
@@ -513,7 +537,7 @@ pub fn repair_summary(report: &RepairReport) -> String {
 fn names_files(report: &RepairReport) -> bool {
     [&report.missing, &report.unreadable, &report.corrupt]
         .iter()
-        .any(|of| !of.named.is_empty())
+        .any(|of| !of.of.is_empty())
 }
 
 /// Whether what [`repair_summary`] says of [report] is more than a toast's time
@@ -529,29 +553,70 @@ pub fn is_to_be_read(report: &RepairReport) -> bool {
         || report.backup.is_some()
 }
 
-/// The files that [of] is about, by what they are of, with so many [others]
-/// beside them that are of nothing in use, and whether that is one file. None
-/// if there are none to name.
-fn files_of(of: &FilesOf, others: usize) -> Option<(String, bool)> {
-    if of.named.is_empty() {
+/// The files that [of] is about, with so many [others] beside them that are of
+/// nothing in use, whether that is one file, and what they are of, for a list,
+/// where that is more than one thing. None if there are none to name.
+fn files_of(of: &FilesOf, others: usize) -> Option<(String, bool, Vec<String>)> {
+    if let ([only], 0) = (&of.of[..], others) {
+        if let [what] = &only.named[..] {
+            let named = format!("{what} of {}", only.owner);
+            let (files, one) = files_named(&named, of.files, of.video);
+            return Some((files, one, Vec::new()));
+        }
+    }
+    if of.of.is_empty() {
         return None;
     }
-    let named = first_few(&of.named, of.named.len() + of.more + others);
-    Some(files_named(&named, of.files + others, of.video))
+    let files = of.files + others;
+    let of_each = of.of.iter();
+    let mut items: Vec<String> = of_each
+        .map(|page| format!("{}: {}", page.owner, in_a_row(&takes_as_one(&page.named))))
+        .collect();
+    if others > 0 {
+        items.push(count(
+            others,
+            "file that isn\u{2019}t in use",
+            "files that aren\u{2019}t in use",
+        ));
+    }
+    let what = file_noun(files == 1, of.video);
+    Some((format!("{files} {what}"), files == 1, items))
+}
+
+/// [named] with its takes, if there are several, told as "the takes “A” and
+/// “B”".
+fn takes_as_one(named: &[String]) -> Vec<String> {
+    let name_of = |what: &String| what.strip_prefix("the take ").map(str::to_string);
+    let takes: Vec<String> = named.iter().filter_map(name_of).collect();
+    if takes.len() < 2 {
+        return named.to_vec();
+    }
+    let mut takes = Some(format!("the takes {}", in_a_row(&takes)));
+    let told = named.iter().filter_map(|what| match name_of(what) {
+        // All of them where the first one is.
+        Some(_) => takes.take(),
+        None => Some(what.clone()),
+    });
+    told.collect()
 }
 
 /// "The audio file of the take \u{201c}Take 1\u{201d}", with so many [files] of what is
 /// [named], a [video] among them or not, and whether that is one file.
 pub fn files_named(named: &str, files: usize, video: bool) -> (String, bool) {
     let one = files == 1;
-    let what = match (video, one) {
+    let what = file_noun(one, video);
+    (format!("The {what} of {named}"), one)
+}
+
+/// What [one] file is called, or several, with a [video] among them or not.
+fn file_noun(one: bool, video: bool) -> &'static str {
+    match (video, one) {
         (true, true) => "video file",
         // Some of them can be audio.
         (true, false) => "files",
         (false, true) => "audio file",
         (false, false) => "audio files",
-    };
-    (format!("The {what} of {named}"), one)
+    }
 }
 
 /// What [repairs] removes, each with how many: "31 clips, 4 notes and 6
@@ -598,6 +663,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use vocara_services::persistence::FilesIn;
     use vocara_store::db::LooseFiles;
 
     use super::*;
@@ -609,6 +675,11 @@ mod tests {
             bereft,
             ..Repairs::default()
         }
+    }
+
+    /// What a repair did, as a toast has it.
+    fn in_a_line(report: &RepairReport) -> String {
+        repair_summary(report).join(" ")
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -671,7 +742,7 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(
-            repair_summary(&report),
+            in_a_line(&report),
             "Removed 31 clips, 4 notes and 6 markers that belonged to something that was deleted. \
              A copy of the library from before the repair is in the folder \u{201c}backups\u{201d} \
              in the library folder: vocara-1.db. To go back to it, quit Vocara, take vocara.db out \
@@ -770,7 +841,7 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(
-            repair_summary(&report),
+            in_a_line(&report),
             "Cleared 4 settings that couldn\u{2019}t be read. Their songs or techniques can be \
              opened again."
         );
@@ -779,7 +850,7 @@ mod tests {
     #[test]
     fn a_number_put_back_is_told_and_not_asked_about_alone() {
         let report = |put_back| {
-            repair_summary(&RepairReport {
+            in_a_line(&RepairReport {
                 repairs: Repairs {
                     put_back,
                     ..Repairs::default()
@@ -803,14 +874,23 @@ mod tests {
 
     #[test]
     fn lyrics_that_cant_be_read_are_no_all_clear() {
-        let report = RepairReport {
-            lyrics_unread: names(&["the song \u{201c}A\u{201d}", "the song \u{201c}B\u{201d}"]),
-            ..RepairReport::default()
+        let said = |songs: &[&str]| {
+            in_a_line(&RepairReport {
+                lyrics_unread: names(songs),
+                ..RepairReport::default()
+            })
         };
+        let (a, b) = ("the song \u{201c}A\u{201d}", "the song \u{201c}B\u{201d}");
         assert_eq!(
-            repair_summary(&report),
-            "The lyrics of the song \u{201c}A\u{201d} and the song \u{201c}B\u{201d} can\u{2019}t \
-             be read. Paste them again to replace them."
+            said(&[a]),
+            "The lyrics of the song \u{201c}A\u{201d} can\u{2019}t be read. Paste them again to \
+             replace them."
+        );
+        assert_eq!(
+            said(&[a, b]),
+            "The lyrics of 2 songs can\u{2019}t be read. Paste them again to replace them.\n\
+             \u{2022} The song \u{201c}A\u{201d}\n\
+             \u{2022} The song \u{201c}B\u{201d}"
         );
     }
 
@@ -849,7 +929,7 @@ mod tests {
             mended: Some(plain.clone()),
             ..RepairReport::default()
         };
-        assert_eq!(repair_summary(&report), list);
+        assert_eq!(in_a_line(&report), list);
     }
 
     // Cancel in "Mend the library?" said that nothing was removed.
@@ -891,7 +971,7 @@ mod tests {
     #[test]
     fn a_damaged_file_is_not_reported_as_an_all_clear() {
         let with = |corrupt_pool_files| {
-            repair_summary(&RepairReport {
+            in_a_line(&RepairReport {
                 corrupt_pool_files,
                 ..RepairReport::default()
             })
@@ -907,49 +987,75 @@ mod tests {
         );
     }
 
-    fn files_of_each(files: usize, named: &[&str], more: usize) -> FilesOf {
+    /// So many files, of these things of these songs and techniques.
+    fn files_of_each(files: usize, of: &[(&str, &[&str])]) -> FilesOf {
+        let of = of.iter().map(|(owner, named)| FilesIn {
+            owner: owner.to_string(),
+            named: names(named),
+        });
         FilesOf {
             files,
-            named: names(named),
-            more,
+            of: of.collect(),
             video: false,
         }
     }
+
+    const SONG: &str = "\u{201c}Song\u{201d}";
 
     // It said "Everything looks consistent." of a take whose file was gone.
     #[test]
     fn a_missing_audio_file_is_named_and_is_no_all_clear() {
         let said = |missing| {
-            repair_summary(&RepairReport {
+            in_a_line(&RepairReport {
                 missing,
                 ..RepairReport::default()
             })
         };
-        let take = "the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}";
-        let backing = "the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}";
+        let take = "the take \u{201c}Take 1\u{201d}";
+        let backing = "the backing track \u{201c}Piano\u{201d}";
         assert_eq!(
-            said(files_of_each(1, &[take], 0)),
+            said(files_of_each(1, &[(SONG, &[take])])),
             "The audio file of the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d} is missing \
              from the library folder. Put it back, for example from a backup, or add it again."
         );
+        // A line for each song and technique, all of them.
+        let twang = "the technique \u{201c}Twang\u{201d}";
+        let another = "\u{201c}Another\u{201d}";
+        let (a, b) = ("the take \u{201c}A\u{201d}", "the take \u{201c}B\u{201d}");
+        let original = "the original of the backing track";
         let many = files_of_each(
-            7,
-            &[backing, take, "2 examples of \u{201c}Twang\u{201d}"],
-            3,
+            8,
+            &[
+                (SONG, &[backing, take]),
+                (another, &[a, b, take, original]),
+                (twang, &["2 examples"]),
+            ],
         );
         assert_eq!(
             said(many.clone()),
-            "The audio files of the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}, \
-             the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}, 2 examples of \
-             \u{201c}Twang\u{201d} and 3 more are missing from the library folder. Put them back, \
-             for example from a backup, or add them again."
+            "8 audio files are missing from the library folder. Put them back, for example from a \
+             backup, or add them again.\n\
+             \u{2022} \u{201c}Song\u{201d}: the backing track \u{201c}Piano\u{201d} and the take \
+             \u{201c}Take 1\u{201d}\n\
+             \u{2022} \u{201c}Another\u{201d}: the takes \u{201c}A\u{201d}, \u{201c}B\u{201d} and \
+             \u{201c}Take 1\u{201d} and the original of the backing track\n\
+             \u{2022} The technique \u{201c}Twang\u{201d}: 2 examples"
         );
+        // Two takes of one file.
+        let shared = said(files_of_each(
+            1,
+            &[(SONG, &[take, "the take \u{201c}B\u{201d}"])],
+        ));
+        assert!(shared.starts_with("1 audio file is missing"), "{shared}");
+        assert!(shared.contains("Put it back"), "{shared}");
         // With a video among them.
         let video = |of| FilesOf { video: true, ..of };
-        assert!(said(video(many)).starts_with("The files of the backing track"));
-        let one = files_of_each(1, &["an example of \u{201c}Twang\u{201d}"], 0);
+        assert!(said(video(many)).starts_with("8 files are missing"));
+        let one = files_of_each(1, &[(twang, &["an example"])]);
         let one = said(video(one));
-        assert!(one.starts_with("The video file of an example of \u{201c}Twang\u{201d} is missing"));
+        assert!(one.starts_with(
+            "The video file of an example of the technique \u{201c}Twang\u{201d} is missing"
+        ));
     }
 
     // With all of them gone, it said that nothing needed fixing.
@@ -960,7 +1066,7 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(
-            repair_summary(&report),
+            in_a_line(&report),
             "The folder \u{201c}assets\u{201d} in the library folder, which has the \
              library\u{2019}s audio files, is missing. Put it back, for example from a backup, \
              or, if it is on another disk, connect that disk."
@@ -971,24 +1077,24 @@ mod tests {
     #[test]
     fn a_damaged_audio_file_is_named() {
         let said = |corrupt_pool_files, corrupt| {
-            repair_summary(&RepairReport {
+            in_a_line(&RepairReport {
                 corrupt_pool_files,
                 corrupt,
                 ..RepairReport::default()
             })
         };
-        let of = ["the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}"];
+        let of: [(&str, &[&str]); 1] = [(SONG, &["the take \u{201c}A\u{201d}"])];
         assert_eq!(
-            said(1, files_of_each(1, &of, 0)),
+            said(1, files_of_each(1, &of)),
             "The audio file of the take \u{201c}A\u{201d} of \
              \u{201c}Song\u{201d} looks damaged and may not play correctly. It was left as before."
         );
         // Another is of nothing in use.
         assert_eq!(
-            said(2, files_of_each(1, &of, 0)),
-            "The audio files of the take \u{201c}A\u{201d} of \
-             \u{201c}Song\u{201d} and 1 more look damaged and may not play correctly. They were \
-             left as before."
+            said(2, files_of_each(1, &of)),
+            "2 audio files look damaged and may not play correctly. They were left as before.\n\
+             \u{2022} \u{201c}Song\u{201d}: the take \u{201c}A\u{201d}\n\
+             \u{2022} 1 file that isn\u{2019}t in use"
         );
     }
 
@@ -996,25 +1102,26 @@ mod tests {
     #[test]
     fn a_file_that_can_not_be_read_is_named_with_what_to_look_at() {
         let said = |unreadable| {
-            repair_summary(&RepairReport {
+            in_a_line(&RepairReport {
                 unreadable,
                 ..RepairReport::default()
             })
         };
-        let take = "the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}";
+        let take = "the take \u{201c}A\u{201d}";
         assert_eq!(
-            said(files_of_each(1, &[take], 0)),
+            said(files_of_each(1, &[(SONG, &[take])])),
             "The audio file of the take \u{201c}A\u{201d} of \u{201c}Song\u{201d} can\u{2019}t be \
              read, and wasn\u{2019}t checked for damage. It won\u{2019}t play until Vocara can open \
              it. Check that the disk it is on is connected, and in Finder, under File > Get Info, \
              that you can read the library folder and what is in it."
         );
         assert_eq!(
-            said(files_of_each(9, &[take, "b", "c"], 6)),
-            "The audio files of the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}, b, c and 6 more \
-             can\u{2019}t be read, and weren\u{2019}t checked for damage. They won\u{2019}t play \
-             until Vocara can open them. Check that the disk they are on is connected, and in \
-             Finder, under File > Get Info, that you can read the library folder and what is in it."
+            said(files_of_each(3, &[(SONG, &[take, "b", "c"])])),
+            "3 audio files can\u{2019}t be read, and weren\u{2019}t checked for damage. They \
+             won\u{2019}t play until Vocara can open them. Check that the disk they are on is \
+             connected, and in Finder, under File > Get Info, that you can read the library folder \
+             and what is in it.\n\
+             \u{2022} \u{201c}Song\u{201d}: the take \u{201c}A\u{201d}, b and c"
         );
     }
 
@@ -1027,7 +1134,7 @@ mod tests {
         for mix in 0..64 {
             let has = |bit: usize| mix & (1 << bit) != 0;
             let of = |bit: usize, name: &str| match has(bit) {
-                true => files_of_each(1, &[name], 0),
+                true => files_of_each(1, &[(SONG, &[name])]),
                 false => FilesOf::default(),
             };
             let report = RepairReport {
@@ -1039,7 +1146,15 @@ mod tests {
                 assets_swept: usize::from(has(5)),
                 ..RepairReport::default()
             };
-            let said = repair_summary(&report);
+            // Each on its own, as it is told in the dialog.
+            let matters = [has(0), has(1), has(2) || has(3), has(4), has(5)];
+            let matters = matters.iter().filter(|has| **has).count();
+            let none_fixed = !(has(0) || has(1) || has(2) || has(5));
+            assert_eq!(
+                repair_summary(&report).len(),
+                matters + usize::from(none_fixed)
+            );
+            let said = in_a_line(&report);
             let names = has(0) || has(1) || has(2);
             assert_eq!(is_to_be_read(&report), names, "{said}");
             assert_eq!(said.contains(all_clear), mix == 0, "{said}");
@@ -1048,9 +1163,18 @@ mod tests {
             assert_eq!(said.matches(no_fix).count(), usize::from(bare), "{said}");
             let places: Vec<usize> = [
                 (5, "Moved 1 unused file"),
-                (0, "The audio file of m is missing"),
-                (1, "The audio file of u can\u{2019}t be read"),
-                (2, " of d "),
+                (0, "The audio file of m of \u{201c}Song\u{201d} is missing"),
+                (
+                    1,
+                    "The audio file of u of \u{201c}Song\u{201d} can\u{2019}t be read",
+                ),
+                (
+                    2,
+                    match has(3) {
+                        true => "\u{201c}Song\u{201d}: d\n",
+                        false => "The audio file of d of \u{201c}Song\u{201d} looks damaged",
+                    },
+                ),
                 (
                     4,
                     match has(1) {
@@ -1113,7 +1237,7 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(
-            repair_summary(&report),
+            in_a_line(&report),
             "Cleared 1 setting that named something that is gone, such as a take\u{2019}s bus. \
              Moved 4 unused files to the library\u{2019}s trash, which keeps them for 30 days. 1 \
              problem couldn\u{2019}t be repaired. 1 audio file looks \
@@ -1133,7 +1257,7 @@ mod tests {
             ..RepairReport::default()
         };
         assert_eq!(
-            repair_summary(&report),
+            in_a_line(&report),
             "Removed 2 notes that belonged to something that was deleted. Some unused audio files \
              couldn\u{2019}t be moved to the trash, and are still in the library folder. Not every \
              step could be done, so Vocara deletes none of the library\u{2019}s audio files until \

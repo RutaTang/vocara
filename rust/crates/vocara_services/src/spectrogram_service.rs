@@ -69,10 +69,14 @@ pub enum NoAnalysis {
     TooLong,
     /// A WAV of a sample rate outside [`ANALYZED_RATES`].
     SampleRate,
-    /// Not an uncompressed WAV the analysis reads, or one with nothing in it.
+    /// Not an uncompressed WAV the analysis reads.
     Unsupported,
-    /// The file could not be read, or holds less than its header says.
+    /// The file could not be read.
     Unreadable,
+    /// The file is empty, or was a WAV, as every take that is recorded is,
+    /// and no audio can be told in it: it ends ahead of any, or isn't put
+    /// together as one.
+    Damaged,
     /// The analysis of audio that was read gave nothing.
     Failed,
 }
@@ -97,6 +101,18 @@ fn analysis_rate(sample_rate: u32) -> u32 {
 
 /// File bytes per decode chunk of [`read_wav_mono_chunked`] (4 MiB).
 const CHUNK_BUDGET: usize = 4 << 20;
+
+/// How many samples are analyzed before it is asked again whether anyone wants
+/// the result: those of three quarters of a second at 44.1 kHz. A chunk of a
+/// mono take holds 48 s, and a take that was deleted meanwhile was worked on to
+/// the end of it.
+const PIECE: usize = 1 << 15;
+
+/// [samples] in pieces of a [`PIECE`], one of them at least.
+fn in_pieces(samples: &[f32]) -> impl Iterator<Item = &[f32]> {
+    let (first, rest) = samples.split_at(samples.len().min(PIECE));
+    std::iter::once(first).chain(rest.chunks(PIECE))
+}
 
 /// What the song screens need from the spectrogram service (Dart tests faked
 /// this class by overriding these methods). Every method blocks: run it on a
@@ -130,6 +146,13 @@ pub trait SpectrogramAnalyses: Send + Sync {
     fn why_none(&self, path: &str) -> NoAnalysis {
         let _ = path;
         NoAnalysis::Unsupported
+    }
+
+    /// Whether the file at [path], which couldn't be read
+    /// ([`NoAnalysis::Unreadable`]), can be now, to its end.
+    fn can_be_read(&self, path: &str) -> bool {
+        let _ = path;
+        false
     }
 }
 
@@ -199,13 +222,18 @@ pub fn why_not_admitted(path: &Path) -> NoAnalysis {
 
 fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
     const UNSUPPORTED: Result<WavAdmission, NoAnalysis> = Err(NoAnalysis::Unsupported);
+    const DAMAGED: Result<WavAdmission, NoAnalysis> = Err(NoAnalysis::Damaged);
     let mut raf = File::open(path)?;
     let head = read_up_to(&mut raf, 12)?;
+    // Whatever it is named, no audio file is as short.
     if head.len() < 12 {
-        return Ok(UNSUPPORTED);
+        return Ok(DAMAGED);
     }
     if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
-        return Ok(UNSUPPORTED);
+        return Ok(match is_named_wav(path) && !is_of_another_kind(&head) {
+            true => DAMAGED,
+            false => UNSUPPORTED,
+        });
     }
     let mut offset: u64 = 12;
     let (mut sample_rate, mut block_align, mut channels, mut bits, mut format) =
@@ -217,14 +245,14 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
         raf.seek(SeekFrom::Start(offset))?;
         let ch = read_up_to(&mut raf, 8)?;
         if ch.len() < 8 {
-            return Ok(UNSUPPORTED); // ran out before a data chunk
+            return Ok(DAMAGED); // ran out before a data chunk
         }
         let id = &ch[0..4];
         let size = u32_at(&ch, 4);
         if id == b"fmt " {
             let body = read_up_to(&mut raf, size.min(40) as usize)?;
             if body.len() < 16 {
-                return Ok(UNSUPPORTED);
+                return Ok(DAMAGED);
             }
             sample_rate = u32_at(&body, 4);
             block_align = u16_at(&body, 12);
@@ -245,6 +273,9 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
             } else {
                 tag
             };
+            if format == 0 || channels == 0 || sample_rate == 0 {
+                return Ok(DAMAGED);
+            }
             // Integer PCM64 does not exist in the wild and the reference
             // decoder has no branch for it — admitting it would decode a
             // whole track of silence (the reviewed regression). Float is
@@ -265,7 +296,7 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
             }
         } else if id == b"data" {
             if sample_rate == 0 || block_align == 0 || format == 0 {
-                return Ok(UNSUPPORTED);
+                return Ok(DAMAGED);
             }
             // 0xFFFFFFFF declares no size: a WAV written as a stream (to a
             // pipe, or by a recorder that never came back to patch its
@@ -293,19 +324,19 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
                 let held = file_len.saturating_sub(data_start) / u64::from(block_align);
                 return Ok(Err(match held > longest {
                     true => NoAnalysis::TooLong,
-                    false => NoAnalysis::Unreadable,
+                    false => NoAnalysis::Damaged,
                 }));
             }
             // Only THEN clamp to what the file physically holds (a
             // hard-killed or lying header must not make the reader wait on
             // missing bytes).
             if file_len <= data_start {
-                return Ok(UNSUPPORTED);
+                return Ok(DAMAGED);
             }
             let data_len = size.min(file_len - data_start);
             let frames = data_len / u64::from(block_align);
             if frames == 0 {
-                return Ok(UNSUPPORTED);
+                return Ok(DAMAGED);
             }
             return Ok(Ok(WavAdmission {
                 data_start,
@@ -319,7 +350,41 @@ fn admit(path: &Path) -> io::Result<Result<WavAdmission, NoAnalysis>> {
         let size = u64::from(size);
         offset += 8 + size + (size & 1); // chunks are word-aligned
     }
-    Ok(UNSUPPORTED)
+    Ok(DAMAGED)
+}
+
+/// Whether [path] is named as a WAV, as every take that is recorded is.
+fn is_named_wav(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default();
+    ["wav", "wave"]
+        .iter()
+        .any(|wav| extension.eq_ignore_ascii_case(wav))
+}
+
+/// Whether a file that starts with [head] is audio of another kind than the
+/// WAVs that are analyzed, whatever its name says: it plays, and nothing is
+/// wrong with it.
+fn is_of_another_kind(head: &[u8]) -> bool {
+    match head {
+        // Big WAVs and big-endian ones, AIFF, CAF, FLAC, Ogg, WavPack,
+        // Monkey's Audio, and MP3 with a tag.
+        [b'R', b'F', b'6', b'4', ..]
+        | [b'B', b'W', b'6', b'4', ..]
+        | [b'r', b'i', b'f', b'f', ..]
+        | [b'R', b'I', b'F', b'X', ..]
+        | [b'F', b'O', b'R', b'M', ..]
+        | [b'c', b'a', b'f', b'f', ..]
+        | [b'f', b'L', b'a', b'C', ..]
+        | [b'O', b'g', b'g', b'S', ..]
+        | [b'w', b'v', b'p', b'k', ..]
+        | [b'M', b'A', b'C', b' ', ..]
+        | [b'I', b'D', b'3', ..] => true,
+        // MP4 and M4A.
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => true,
+        // A frame of MP3 or AAC. A disk's empty blocks can be all ones.
+        [0xff, second, ..] => *second >= 0xe0 && *second != 0xff,
+        _ => false,
+    }
 }
 
 /// `v`, or 0 when it is NaN or infinite.
@@ -564,8 +629,8 @@ fn read_wav_mono_halved(
 /// Whether a caller that waited its turn at the gate no longer wants the
 /// result (its screen closed, or its file changed): the queued analyses of a
 /// song left with several lanes open each still ran a full-take compute,
-/// holding up the next screen's behind them. Asked again at every chunk of the
-/// file: an hour's take works for the best part of a minute, and one left
+/// holding up the next screen's behind them. Asked again at every [`PIECE`] of
+/// the file: an hour's take works for the best part of a minute, and one left
 /// meanwhile kept its slot from the next screen all that time.
 fn unwanted(wanted: Option<&dyn Fn() -> bool>) -> bool {
     wanted.is_some_and(|w| !w())
@@ -699,11 +764,13 @@ fn spectrogram_of(
     );
     let mut any = false;
     read_wav_mono_halved(path, admission, halvings, |chunk, _| {
-        any = !unwanted(wanted);
-        if !any {
-            return ControlFlow::Break(());
+        for piece in in_pieces(chunk) {
+            any = !unwanted(wanted);
+            if !any {
+                return ControlFlow::Break(());
+            }
+            builder.add(piece);
         }
-        builder.add(chunk);
         ControlFlow::Continue(())
     })?;
     Ok(any.then(|| builder.finish()))
@@ -730,12 +797,15 @@ fn take_analysis_of(
         spectrogram,
     );
     let mut any = false;
-    read_wav_mono_halved(path, admission, halvings, |chunk, loudest| {
-        any = !unwanted(wanted);
-        if !any {
-            return ControlFlow::Break(());
+    read_wav_mono_halved(path, admission, halvings, |chunk, mut loudest| {
+        for piece in in_pieces(chunk) {
+            any = !unwanted(wanted);
+            if !any {
+                return ControlFlow::Break(());
+            }
+            // Only looked through for its peak, so all of it with the first.
+            analyzer.add(piece, Some(std::mem::take(&mut loudest)));
         }
-        analyzer.add(chunk, Some(loudest));
         ControlFlow::Continue(())
     })?;
     Ok(any.then(|| analyzer.finish()))
@@ -771,6 +841,10 @@ impl SpectrogramAnalyses for SpectrogramService {
 
     fn why_none(&self, path: &str) -> NoAnalysis {
         why_not_admitted(Path::new(path))
+    }
+
+    fn can_be_read(&self, path: &str) -> bool {
+        File::open(path).is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())
     }
 }
 
@@ -1183,6 +1257,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_can_be_read_that_reads_to_its_end() {
+        let can = |path: &Path| SpectrogramService.can_be_read(&path.to_string_lossy());
+        let (dir, wav) = write(&wav_header(44100, 2, 9_000, false, false));
+        assert!(can(&wav));
+        assert!(!can(&dir.path().join("gone.wav")));
+        // It opens, and nothing is to be read at its start.
+        #[cfg(target_os = "linux")]
+        assert!(!can(Path::new("/proc/self/mem")));
+    }
+
     /// An empty panel says why there is no analysis, so what was refused is
     /// told apart.
     #[test]
@@ -1198,7 +1283,7 @@ mod tests {
         // Only its header says so.
         let (_dir, cut_off) = sparse(&header(44100, OVER_CAP), UNDER_CAP);
         assert_eq!(admit_for_analysis(&cut_off), None);
-        assert_eq!(why_not_admitted(&cut_off), NoAnalysis::Unreadable);
+        assert_eq!(why_not_admitted(&cut_off), NoAnalysis::Damaged);
         for rate in [384_001, 768_000, 7_999] {
             let (_dir, f) = sparse(&header(rate, 9_000), 9_000);
             assert_eq!(why_not_admitted(&f), NoAnalysis::SampleRate, "{rate}");
@@ -1207,14 +1292,67 @@ mod tests {
         let (_dir, failed) = sparse(&header(44100, 9_000), 9_000);
         assert!(admit_for_analysis(&failed).is_some());
         assert_eq!(why_not_admitted(&failed), NoAnalysis::Unreadable);
-        let (_dir, other) = write(&[7; 4096]);
-        assert_eq!(why_not_admitted(&other), NoAnalysis::Unsupported);
-        let (_dir, empty) = write(&wav_header(44100, 2, 0, false, false));
-        assert_eq!(why_not_admitted(&empty), NoAnalysis::Unsupported);
         assert_eq!(
             SpectrogramAnalyses::why_none(&SpectrogramService, &long.to_string_lossy()),
             NoAnalysis::TooLong
         );
+    }
+
+    // A recording that was emptied, cut off or written over read "Analysis is
+    // available for recorded takes (WAV).", which it is.
+    #[test]
+    fn a_damaged_wav_is_told_from_audio_of_another_kind() {
+        let whole = cat(&wav_header(44100, 2, 9_000, false, false), &zeros(9_000));
+        let with = |at: usize, bytes: &[u8]| {
+            let mut wav = whole.clone();
+            wav[at..at + bytes.len()].copy_from_slice(bytes);
+            wav
+        };
+        let another = |head: &[u8]| cat(head, &zeros(9_000));
+        for (what, bytes, why) in [
+            ("nothing", Vec::new(), NoAnalysis::Damaged),
+            (
+                "a part of its header",
+                whole[..30].to_vec(),
+                NoAnalysis::Damaged,
+            ),
+            ("its header", whole[..44].to_vec(), NoAnalysis::Damaged),
+            ("half a sample", whole[..45].to_vec(), NoAnalysis::Damaged),
+            ("no size", with(40, &[0; 4]), NoAnalysis::Damaged),
+            ("other bytes", vec![7; 4096], NoAnalysis::Damaged),
+            ("empty blocks", vec![0; 4096], NoAnalysis::Damaged),
+            ("blocks of ones", vec![0xff; 4096], NoAnalysis::Damaged),
+            ("no format", with(20, &[0; 16]), NoAnalysis::Damaged),
+            ("ADPCM", with(20, &[2, 0]), NoAnalysis::Unsupported),
+            ("an MP3", another(b"ID3\x04"), NoAnalysis::Unsupported),
+            (
+                "MP3 frames",
+                another(&[0xff, 0xfb]),
+                NoAnalysis::Unsupported,
+            ),
+            (
+                "an M4A",
+                another(b"\0\0\0\x20ftypM4A "),
+                NoAnalysis::Unsupported,
+            ),
+            ("an AIFF", another(b"FORM"), NoAnalysis::Unsupported),
+            ("a FLAC", another(b"fLaC"), NoAnalysis::Unsupported),
+            ("a WAV over 4 GB", another(b"RF64"), NoAnalysis::Unsupported),
+        ] {
+            let (_dir, wav) = write(&bytes);
+            assert_eq!(admit_for_analysis(&wav), None, "{what}");
+            assert_eq!(why_not_admitted(&wav), why, "{what}");
+        }
+        // Of a kind that was never analyzed, unless there is nothing in it.
+        for (bytes, why) in [
+            (vec![7; 4096], NoAnalysis::Unsupported),
+            (Vec::new(), NoAnalysis::Damaged),
+        ] {
+            let (dir, wav) = write(&bytes);
+            let mp3 = dir.path().join("probe.mp3");
+            fs::rename(wav, &mp3).unwrap();
+            assert_eq!(why_not_admitted(&mp3), why);
+        }
     }
 
     #[test]
@@ -1713,6 +1851,49 @@ mod tests {
             };
             assert!(none, "compute {compute}");
             assert_eq!(asked.get(), 3, "compute {compute}: read on");
+        }
+    }
+
+    // It was asked for with each 4 MiB of the file, 48 s of a mono take: one
+    // that was deleted meanwhile kept a core at work for as long as those took.
+    #[test]
+    fn whether_a_take_is_still_wanted_is_asked_with_each_second_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (rate, channels) in [(44_100, 1), (96_000, 2)] {
+            let seconds = 6;
+            let frame = 2 * u32::from(channels);
+            let path = dir.path().join(format!("{rate}.wav"));
+            let silence = zeros((seconds * rate * frame) as usize);
+            fs::write(&path, wav(1, channels, rate, 16, &silence)).unwrap();
+            assert!(silence.len() < CHUNK_BUDGET, "one chunk");
+            let path = path.to_string_lossy().into_owned();
+            let asked = Cell::new(0);
+            let wanted = || {
+                asked.set(asked.get() + 1);
+                true
+            };
+            let (s, params) = (SpectrogramService, AnalysisParams::default());
+            let mut each = Vec::new();
+            for compute in 0..3 {
+                asked.set(0);
+                let done = match compute {
+                    0 => s
+                        .compute_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                    1 => s
+                        .compute_metrics_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                    _ => s
+                        .compute_both_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                };
+                assert!(done);
+                each.push(asked.get());
+            }
+            assert!(each.iter().all(|asked| *asked >= seconds), "{each:?}");
         }
     }
 

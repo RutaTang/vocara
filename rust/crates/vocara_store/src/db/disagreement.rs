@@ -615,9 +615,27 @@ pub fn describe(conn: &Connection, table: &str, id: &str) -> Result<String> {
     said_of(conn, table, conn.query_row(&sql, [id], |r| r.get(0))?)
 }
 
+/// What the row [id] of [table] is, for the user, apart from what it is of:
+/// "the take “Take 2”", "“Song”".
+pub fn describe_apart(
+    conn: &Connection,
+    table: &str,
+    id: &str,
+) -> Result<(String, Option<String>)> {
+    let sql = format!("SELECT rowid FROM \"{table}\" WHERE id = ?");
+    said_apart(conn, table, conn.query_row(&sql, [id], |r| r.get(0))?)
+}
+
 /// What the row [rowid] of [table] is, and of what, for the user: "the take
 /// “Take 2” of “Song”".
 pub(super) fn said_of(conn: &Connection, table: &str, rowid: i64) -> Result<String> {
+    Ok(match said_apart(conn, table, rowid)? {
+        (what, Some(of)) => format!("{what} of {of}"),
+        (what, None) => what,
+    })
+}
+
+fn said_apart(conn: &Connection, table: &str, rowid: i64) -> Result<(String, Option<String>)> {
     let song = "SELECT title FROM practices NOT INDEXED WHERE +id = r.practice_id";
     let take = "SELECT t.display_name, p.title FROM tracks t NOT INDEXED LEFT JOIN \
                 practices p NOT INDEXED ON +p.id = +t.practice_id WHERE +t.id = r.track_id";
@@ -635,7 +653,7 @@ pub(super) fn said_of(conn: &Connection, table: &str, rowid: i64) -> Result<Stri
         "practice_notes" => ("a note", none, take_name.as_str(), take_song.as_str()),
         "technique_markers" => ("a marker", none, take_name.as_str(), take_song.as_str()),
         "technique_media" => ("an example", none, technique, none),
-        _ => return Ok("an audio file".to_string()),
+        _ => return Ok(("an audio file".to_string(), None)),
     };
     let names = format!(
         "SELECT {name} AS name, ({owner}) AS owner, ({its_owner}) AS its_owner \
@@ -665,11 +683,7 @@ pub(super) fn said_of(conn: &Connection, table: &str, rowid: i64) -> Result<Stri
     if let Some(name) = name {
         said.push_str(&format!(" \u{201c}{name}\u{201d}"));
     }
-    if let Some(owner) = owner {
-        said.push_str(&format!(" of \u{201c}{owner}\u{201d}"));
-    }
-    if let Some(its_owner) = its_owner {
-        said.push_str(&format!(" of \u{201c}{its_owner}\u{201d}"));
-    }
-    Ok(said)
+    let owners = [owner, its_owner].into_iter().flatten();
+    let owners: Vec<String> = owners.map(|o| format!("\u{201c}{o}\u{201d}")).collect();
+    Ok((said, (!owners.is_empty()).then(|| owners.join(" of "))))
 }

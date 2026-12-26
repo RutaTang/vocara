@@ -153,6 +153,9 @@ pub enum Status {
     NoTake,
     /// Take mode with a take that has no audio in it yet.
     NoAudio,
+    /// Take mode with a take that has no voice in it anywhere, and what every
+    /// tab says of it.
+    NoVoice(&'static str),
     /// No estimate yet, being worked out: on Live (`live`) the engine
     /// getting ready for the voice, on Take the take's shapes computing.
     Preparing { live: bool },
@@ -767,6 +770,13 @@ fn status_column<'a>(status: &Status, gap: f32, top: f32) -> Element<'a, Message
             Studio::TEXT_SECONDARY,
             false,
             "Record or select a take, or switch to Live.".to_string(),
+        ),
+        Status::NoVoice(said) => (
+            "No voice",
+            Studio::TEXT_FAINT,
+            Studio::TEXT_SECONDARY,
+            false,
+            said.to_string(),
         ),
         // As every tab says of an empty take (one line: the Live hint
         // short).

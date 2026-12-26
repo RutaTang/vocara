@@ -1698,7 +1698,7 @@ fn the_vibrato_is_read_off_the_longest_note() {
         format!("{} Hz", to_string_as_fixed(v.rate_hz, 1))
     );
     assert_eq!(cells[1].sub, format!("±{}¢", round_to_i64(v.extent_cents)));
-    let expected = if (5.0..=7.0).contains(&v.rate_hz) {
+    let expected = if voiceprint_view::is_usual_vibrato_rate(v.rate_hz) {
         GOOD
     } else {
         WARN
@@ -1707,6 +1707,42 @@ fn the_vibrato_is_read_off_the_longest_note() {
     // No LTAS: the ring and brightness have no reading.
     assert_eq!(cells[3].value, "—");
     assert_eq!(cells[5].value, "—");
+}
+
+// "5.0 Hz" stood beside a yellow dot for one take and a green one for the
+// next, and "85%" too.
+#[test]
+fn what_reads_the_same_has_the_same_dot() {
+    let mut rates = std::collections::BTreeMap::new();
+    for hz in (480..=520).map(|hundredths| f64::from(hundredths) / 100.0) {
+        let m = metrics_with(400, |i| {
+            let at = i as f64 * HOP as f64 / SR as f64;
+            220.0 * 2f64.powf(0.5 / 12.0 * (2.0 * PI * hz * at).sin())
+        });
+        let [_, vibrato, ..] = summary_cells(&m, &profile(), None);
+        let of_it = rates.entry(vibrato.value).or_insert(vibrato.dot);
+        assert_eq!(*of_it, vibrato.dot, "{hz}");
+    }
+    assert_eq!(rates.get("5.0 Hz"), Some(&Some(GOOD)), "{rates:?}");
+    assert_eq!(rates.get("4.9 Hz"), Some(&Some(WARN)), "{rates:?}");
+
+    // A note in tune, and one that isn't.
+    let mut shares = std::collections::BTreeMap::new();
+    let mut close_to_85 = false;
+    for good in 840..=860 {
+        let m = metrics_with(1000, |i| match i {
+            i if i < good => 220.0,
+            _ => 220.0 * 2f64.powf(4.4 / 12.0),
+        });
+        let share = pitch_in_tune_percent(&pitch_notes_of(&m));
+        close_to_85 |= (84.5..85.0).contains(&share);
+        let [in_tune, ..] = summary_cells(&m, &profile(), None);
+        let of_it = shares.entry(in_tune.value).or_insert(in_tune.dot);
+        assert_eq!(*of_it, in_tune.dot, "{share}");
+    }
+    assert!(close_to_85, "one that reads more than it is");
+    assert_eq!(shares.get("85%"), Some(&Some(GOOD)), "{shares:?}");
+    assert_eq!(shares.get("84%"), Some(&Some(WARN)), "{shares:?}");
 }
 
 #[test]

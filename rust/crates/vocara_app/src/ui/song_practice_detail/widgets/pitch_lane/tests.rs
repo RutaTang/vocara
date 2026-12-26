@@ -90,6 +90,23 @@ fn the_sung_line_is_in_tune_green_and_out_of_tune_orange() {
 }
 
 #[test]
+fn a_note_is_judged_by_the_cents_it_reads() {
+    let off = |median_cents: f64| PitchNote {
+        start_frame: 0,
+        end_frame: 10,
+        semitone: 60,
+        median_cents,
+    };
+    for sign in [1.0, -1.0] {
+        assert!(off(sign * 25.0).in_tune() && off(sign * 25.4).in_tune());
+        assert!(!off(sign * 25.6).in_tune(), "26");
+        let notes = [off(sign * 30.4), off(sign * 30.6)];
+        assert_eq!(cents_str(notes[0].median_cents.abs()), "+30¢");
+        assert_eq!(worst_notes(&notes), BTreeSet::from([1]), "beyond 30");
+    }
+}
+
+#[test]
 fn the_header_sums_up_the_range_and_the_average_deviation() {
     let note = |start_frame, end_frame, semitone, median_cents| PitchNote {
         start_frame,
@@ -409,7 +426,7 @@ fn the_memoized_flagged_notes_are_the_up_to_3_most_off_pitch_ones() {
     });
     let want: BTreeSet<usize> = by_cents
         .into_iter()
-        .filter(|&i| notes[i].median_cents.abs() > 30.0)
+        .filter(|&i| notes[i].median_cents.abs().round() > 30.0)
         .take(3)
         .collect();
     assert!(!want.is_empty(), "the detuned notes should be flagged");
@@ -528,18 +545,6 @@ fn whole_take_plan(p: &PitchLanePainter, size: Size) -> PitchLanePlan {
             bottom: yc + block_h / 2.0,
             fill: TARGET_NOTE,
         });
-        if p.worst.contains(&i) {
-            let mut ly = yc - block_h / 2.0 - 11.0;
-            if ly < 1.0 {
-                ly = yc + block_h / 2.0 + 2.0;
-            }
-            notes.push(PitchOp::Label {
-                text: cents_str(n.median_cents),
-                x: x0 + 2.0,
-                y: ly + 5.0,
-                color: Studio::OUT_OF_TUNE,
-            });
-        }
     }
     let mut contour = Vec::new();
     for n in p.notes.iter() {
@@ -564,6 +569,7 @@ fn whole_take_plan(p: &PitchLanePainter, size: Size) -> PitchLanePlan {
         grid: p.grid_ops(size),
         notes,
         contour,
+        labels: p.labels(&a).iter().flat_map(|l| p.ops_of(l)).collect(),
     }
 }
 
@@ -595,7 +601,13 @@ fn plan_view(plan: PitchLanePlan) -> Element<'static, ()> {
                 .height(Length::Fill),
         )
     };
-    stack![layer(plan.grid), layer(plan.notes), layer(plan.contour)].into()
+    stack![
+        layer(plan.grid),
+        layer(plan.notes),
+        layer(plan.contour),
+        layer(plan.labels)
+    ]
+    .into()
 }
 
 /// A rendered frame: its physical size and RGBA bytes.
@@ -694,7 +706,11 @@ fn the_windowed_pitch_lane_keeps_exactly_the_whole_take_ops_that_reach_the_box()
         // line between the lowest and the highest of them.)
         let whole = dur == WINDOWS[0].0;
         assert!(!whole || got.contour.len() * 2 < want.contour.len());
-        for (got, want) in [(&got.notes, &want.notes), (&got.contour, &want.contour)] {
+        for (got, want) in [
+            (&got.notes, &want.notes),
+            (&got.contour, &want.contour),
+            (&got.labels, &want.labels),
+        ] {
             let mut rest = want.iter();
             for op in got {
                 assert!(
@@ -705,6 +721,155 @@ fn the_windowed_pitch_lane_keeps_exactly_the_whole_take_ops_that_reach_the_box()
         }
         assert!(got.contour.len() <= want.contour.len());
     }
+}
+
+/// A painter of `m` with all its notes flagged, `ms` of it across the lane,
+/// from `lo` to `hi`.
+fn all_flagged(m: VoiceMetrics, ms: i64, lo: i64, hi: i64) -> PitchLanePainter {
+    let notes: Arc<[PitchNote]> = segment_pitch_notes(&m, MIN_NOTE_FRAMES, MAX_NOTE_GAP).into();
+    PitchLanePainter {
+        worst: Arc::new((0..notes.len()).collect()),
+        metrics: Arc::new(m),
+        notes,
+        timeline_duration_ms: ms,
+        start_ms: 0,
+        view_start_ms: 0,
+        lo_semi: lo,
+        hi_semi: hi,
+    }
+}
+
+/// How far each label's middle is above its note's bar, `None` of one that
+/// stands on a plate; the others are clear of the sung line, the bars, the
+/// edges and one another.
+fn labels_above_their_bars(p: &PitchLanePainter) -> Vec<Option<f64>> {
+    let a = p.axes(LANE).expect("a timeline");
+    let labels = p.labels(&a);
+    let plan = p.plan(LANE);
+    let drawn = plan.notes.iter().chain(&plan.contour).map(|op| match op {
+        PitchOp::Block {
+            left,
+            top,
+            right,
+            bottom,
+            ..
+        } => [*left, *top, *right, *bottom],
+        PitchOp::Contour { from, to, .. } => {
+            [from.0, from.1.min(to.1) - 0.8, to.0, from.1.max(to.1) + 0.8]
+        }
+        op => panic!("{op:?}"),
+    });
+    // The digits are 6.5 px tall.
+    let ink = |l: &CentsLabel| [l.left, l.y - 3.3, l.right, l.y + 3.3];
+    let mut things: Vec<[f64; 4]> = drawn.collect();
+    things.extend(labels.iter().map(ink));
+    let clear = labels.iter().filter(|l| l.is_clear);
+    for (l, of) in clear.map(|l| (l, ink(l))) {
+        let on = |b: &&[f64; 4]| b[0] < of[2] && of[0] < b[2] && b[1] < of[3] && of[1] < b[3];
+        assert_eq!(things.iter().filter(on).count(), 1, "only itself: {l:?}");
+        assert!(of[1] > 0.0 && of[3] < a.height, "{l:?}");
+    }
+    let above = |l: &CentsLabel| a.y_of(p.notes[l.index].semitone as f64) - l.y;
+    let each = labels.iter();
+    each.map(|l| l.is_clear.then(|| above(l))).collect()
+}
+
+// "+40¢" stood where a note sung 40 cents sharp is drawn, and under it.
+#[test]
+fn the_cents_of_a_note_are_clear_of_its_line() {
+    // A lane's 12 semitones are 8 px each.
+    let above = |midi: &[f64], ms: i64| {
+        let p = all_flagged(singing(midi), ms, 54, 66);
+        labels_above_their_bars(&p)
+    };
+    let held = |midi: f64| vec![midi; 200];
+    for midi in [60.4, 59.6, 60.49] {
+        for (sung, ms) in [
+            (held(midi), 2_500),
+            (held(midi), 250),
+            (with_vibrato(&held(midi), 0.56, 5.0), 2_500),
+            // Short: narrower than its label.
+            (vec![midi; 12], 4_000),
+        ] {
+            let up = above(&sung, ms);
+            let [Some(up)] = up[..] else {
+                panic!("{midi}: {up:?}")
+            };
+            assert!((8.0..20.0).contains(&up), "just above: {midi} {up}");
+        }
+    }
+    // Slid into from below, it is as near.
+    let slid: Vec<f64> = (0..200)
+        .map(|i| 60.4 - 2.0 * (-f64::from(i) / 6.0).exp())
+        .collect();
+    let up = above(&slid, 2_500);
+    assert!(up.iter().all(Option::is_some), "{up:?}");
+}
+
+#[test]
+fn the_cents_of_a_note_keep_to_the_lane_and_off_the_next_notes() {
+    // At the top and at the bottom of the view.
+    for (lo, hi, above) in [(48, 60, false), (60, 72, true)] {
+        let p = all_flagged(singing(&[60.0; 200]), 2_500, lo, hi);
+        let up = labels_above_their_bars(&p);
+        let [Some(up)] = up[..] else { panic!("{up:?}") };
+        assert_eq!(up > 0.0, above, "{up}");
+    }
+    // Of a C at the left edge, where the grid's own "C4" is.
+    let p = all_flagged(singing(&[60.4; 200]), 2_500, 54, 66);
+    let grid = |p: &PitchLanePainter| {
+        let ops = p.grid_ops(LANE).into_iter();
+        ops.filter(|op| matches!(op, PitchOp::Label { .. })).count()
+    };
+    assert_eq!(grid(&p), 0);
+    let later = PitchLanePainter {
+        start_ms: 500,
+        ..p.clone()
+    };
+    assert_eq!(grid(&later), 1);
+    // A short one with the next one just above it: where it was put, that
+    // one is.
+    let next_to = [vec![60.4; 14], vec![61.4; 200]].concat();
+    let p = all_flagged(singing(&next_to), 6_000, 54, 66);
+    assert_eq!(p.notes.len(), 2);
+    let up = labels_above_their_bars(&p);
+    assert!(up.iter().all(Option::is_some), "{up:?}");
+    // One where the line is all over the view: on a plate, by its bar.
+    let all_over = with_vibrato(&[60.4; 400], 5.5, 5.0);
+    let mut p = all_flagged(singing(&all_over), 20_000, 54, 66);
+    p.notes = [PitchNote {
+        start_frame: 10,
+        end_frame: 409,
+        semitone: 60,
+        median_cents: 40.0,
+    }]
+    .into();
+    p.worst = Arc::new(BTreeSet::from([0]));
+    assert_eq!(labels_above_their_bars(&p), [None]);
+    let [PitchOp::Block { top, bottom, .. }, PitchOp::Label { y, .. }] = p.label_ops(LANE)[..]
+    else {
+        panic!("a plate and the label on it");
+    };
+    assert!(top < y - 3.3 && y + 3.3 < bottom);
+    // It is drawn over the line.
+    let plan = p.plan(LANE);
+    assert_eq!(plan.ops().last(), plan.labels.last());
+}
+
+#[test]
+fn a_label_stays_where_it_is_as_the_lane_is_scrolled() {
+    let at = |view_start_ms: i64| {
+        let p = window_painter(2_000, view_start_ms, 0);
+        let a = p.axes(LANE).expect("a timeline");
+        p.labels(&a)
+    };
+    let (here, there) = (at(30_000), at(30_500));
+    assert!(here.len() > 20);
+    for (here, there) in here.iter().zip(&there) {
+        assert!((here.left - there.left - 75.0).abs() < 1e-6);
+        assert!((here.y - there.y).abs() < 1e-6 && here.is_clear == there.is_clear);
+    }
+    labels_above_their_bars(&window_painter(2_000, 30_000, 0));
 }
 
 // An hour of quick notes on one screen drew each of its bars, by the ten

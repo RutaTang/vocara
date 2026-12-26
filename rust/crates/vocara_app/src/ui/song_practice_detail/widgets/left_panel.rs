@@ -655,25 +655,26 @@ pub fn summary_cells(
     ltas: Option<&Ltas>,
 ) -> [SummaryCell; 6] {
     let notes = pitch_notes_of(m);
-    let in_tune = (!notes.is_empty()).then(|| pitch_in_tune_percent(&notes));
+    // Whole, as it reads: 84.6 read 85% with the dot of less.
+    let in_tune = (!notes.is_empty()).then(|| round_to_i64(pitch_in_tune_percent(&notes)));
     let held = longest_note_vibrato(m);
     let vib = held.as_ref().filter(|v| v.present);
     let ltas = ltas.filter(|l| l.has_data());
     [
         SummaryCell {
             label: "In tune",
-            value: in_tune.map_or_else(|| "—".to_string(), |p| format!("{}%", round_to_i64(p))),
+            value: in_tune.map_or_else(|| "—".to_string(), |p| format!("{p}%")),
             sub: "of notes".to_string(),
             dot: in_tune.map(|p| {
-                if p >= 85.0 {
+                if p >= 85 {
                     GOOD
-                } else if p >= 70.0 {
+                } else if p >= 70 {
                     WARN
                 } else {
                     FLAG
                 }
             }),
-            level: in_tune.and_then(|p| metric_level(p, METRIC_RANGES[0])),
+            level: in_tune.and_then(|p| metric_level(p as f64, METRIC_RANGES[0])),
             tab: DockTab::Pitch,
             tip: None,
         },
@@ -691,7 +692,7 @@ pub fn summary_cells(
                 (None, None) => voiceprint_view::NO_HELD_NOTE.to_string(),
             },
             dot: vib.map(|v| {
-                if (5.0..=7.0).contains(&v.rate_hz) {
+                if voiceprint_view::is_usual_vibrato_rate(v.rate_hz) {
                     GOOD
                 } else {
                     WARN

@@ -236,6 +236,7 @@ pub fn no_analysis_hint(why: Option<NoAnalysis>, recorded_only: &str) -> String 
             format!("Only takes of {from} to {to} kHz are analyzed.")
         }
         Some(NoAnalysis::Unreadable) => UNREADABLE_AUDIO_HINT.to_string(),
+        Some(NoAnalysis::Damaged) => DAMAGED_AUDIO_HINT.to_string(),
         Some(NoAnalysis::Failed) => "This take couldn\u{2019}t be analyzed.".to_string(),
         Some(NoAnalysis::Unsupported) | None => recorded_only.to_string(),
     }
@@ -246,6 +247,9 @@ pub const MISSING_AUDIO_HINT: &str = "This take\u{2019}s audio file is missing."
 
 /// What every view says of a take whose audio file can't be read to its end.
 pub const UNREADABLE_AUDIO_HINT: &str = "This take\u{2019}s audio file can\u{2019}t be read.";
+
+/// What every view says of a take whose audio file holds no audio any more.
+pub const DAMAGED_AUDIO_HINT: &str = "This take\u{2019}s audio file is damaged.";
 
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze, and
@@ -285,9 +289,16 @@ pub fn nothing_sung_in(m: &Arc<VoiceMetrics>) -> &'static str {
     }
 }
 
+/// What every tab about the voice says of a take, whose analysis is `m`, that
+/// has none in it anywhere; `None` of one that has.
+pub fn no_voice_in(m: &Arc<VoiceMetrics>) -> Option<&'static str> {
+    let is_voiceless = m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr));
+    is_voiceless.then(|| nothing_sung_in(m))
+}
+
 /// What `said` says of a take ([`nothing_sung_in`]) on a tab that shows the
 /// mic too, and that it does.
-fn or_live(said: &str) -> String {
+pub fn or_live(said: &str) -> String {
     format!("{said}\n{LIVE_HINT}")
 }
 
@@ -558,10 +569,10 @@ fn with_metrics<'a>(
     }
     match src.selected_metrics() {
         // Every tab of a silent take was an empty plot and a row of dashes.
-        Some(m) if m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr)) => {
-            studio_hint(or_live(nothing_sung_in(&m))).into()
-        }
-        Some(m) if m.frames > 0 => build(m, track),
+        Some(m) if m.frames > 0 => match no_voice_in(&m) {
+            Some(said) => studio_hint(or_live(said)).into(),
+            None => build(m, track),
+        },
         _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
     }
 }
@@ -955,6 +966,19 @@ fn vibrato_body<'a>(v: Option<Arc<Vibrato>>, live: bool, empty_hint: &str) -> El
 /// What the vibrato reads as where nobody held a note long enough to have one.
 pub const NO_HELD_NOTE: &str = "no held note";
 
+/// Whether a vibrato of `rate_hz` is as quick as a vibrato mostly is, 5 to
+/// 7 Hz, by what it reads: 4.99 and 5.01 both read 5.0 Hz.
+pub fn is_usual_vibrato_rate(rate_hz: f64) -> bool {
+    let read = to_string_as_fixed(rate_hz, 1).parse().unwrap_or(rate_hz);
+    (5.0..=7.0).contains(&read)
+}
+
+/// Whether a vibrato with this `jitter`, a share of its period, is even: up to
+/// 10%, as it reads.
+fn is_even(jitter: f64) -> bool {
+    round_to_i64(jitter * 100.0) <= 10
+}
+
 fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
     let v = match v.filter(|v| v.measured()) {
         Some(v) if v.present => v,
@@ -969,12 +993,15 @@ fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
             return readout(Readout::new("Detected", "None".to_string()).sub("straight tone"));
         }
     };
-    let healthy = v.rate_hz >= 5.0 && v.rate_hz <= 7.0;
     let mut stats = Row::new().spacing(READOUT_GAP).align_y(Vertical::Top);
     stats = stats
         .push(readout(
-            Readout::new("Rate", format!("{} Hz", to_string_as_fixed(v.rate_hz, 1)))
-                .status(if healthy { TUNER_GREEN } else { TUNER_OFF }),
+            Readout::new("Rate", format!("{} Hz", to_string_as_fixed(v.rate_hz, 1))).status(
+                match is_usual_vibrato_rate(v.rate_hz) {
+                    true => TUNER_GREEN,
+                    false => TUNER_OFF,
+                },
+            ),
         ))
         .push(readout(Readout::new(
             "Extent",
@@ -987,7 +1014,7 @@ fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
     if !v.jitter.is_nan() {
         stats = stats.push(readout(
             Readout::new("Jitter", format!("{}%", round_to_i64(v.jitter * 100.0))).status(
-                if v.jitter <= 0.1 {
+                if is_even(v.jitter) {
                     TUNER_GREEN
                 } else {
                     TUNER_OFF

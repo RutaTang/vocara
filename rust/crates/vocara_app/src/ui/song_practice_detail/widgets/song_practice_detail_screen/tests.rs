@@ -2288,8 +2288,8 @@ fn play_says_that_the_backings_audio_file_is_missing() {
 /// A take whose audio file is gone, or one too long to analyze, read
 /// "Analysis is available for recorded takes (WAV)." in every tab and "Pitch
 /// is available for recorded WAV takes." in its lane, though it is a recorded
-/// WAV take, and so did one of a high sample rate or whose file broke off in
-/// the reading. Each says why there is none.
+/// WAV take, and so did one of a high sample rate, one whose file broke off in
+/// the reading and one with nothing in it. Each says why there is none.
 #[test]
 fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
     for (why, said) in [
@@ -2308,6 +2308,10 @@ fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
         (
             NoAnalysis::Unreadable,
             "This take\u{2019}s audio file can\u{2019}t be read.",
+        ),
+        (
+            NoAnalysis::Damaged,
+            "This take\u{2019}s audio file is damaged.",
         ),
         (NoAnalysis::Failed, "This take couldn\u{2019}t be analyzed."),
     ] {
@@ -2383,6 +2387,87 @@ fn the_vocal_tract_tab_says_an_empty_take_has_no_audio_yet() {
     )));
     assert!(!h.shows("No take selected"));
     assert!(!h.shows("No audio"), "nothing in the readouts' column");
+}
+
+/// Every file as [`SmallAnalyses`], but for these metrics.
+struct Measured(Arc<VoiceMetrics>);
+
+impl SpectrogramAnalyses for Measured {
+    fn compute_from_file(
+        &self,
+        path: &str,
+        params: AnalysisParams,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<Arc<Spectrogram>>> {
+        SmallAnalyses.compute_from_file(path, params, wanted)
+    }
+
+    fn compute_metrics_from_file(
+        &self,
+        _: &str,
+        _: AnalysisParams,
+        _: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<Arc<VoiceMetrics>>> {
+        Ok(Some(Arc::clone(&self.0)))
+    }
+
+    fn compute_both_from_file(
+        &self,
+        path: &str,
+        params: AnalysisParams,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> std::io::Result<Option<TakeAnalysisBundle>> {
+        let both = SmallAnalyses.compute_both_from_file(path, params, wanted)?;
+        Ok(both.map(|both| TakeAnalysisBundle {
+            metrics: Some(Arc::clone(&self.0)),
+            ..both
+        }))
+    }
+}
+
+/// Of a silent take the Vocal tract tab said "Resting. No voice at the
+/// playhead.", as if there were one elsewhere in it; the others that it is
+/// silent.
+#[test]
+fn the_vocal_tract_tab_says_what_the_others_say_of_a_take_with_no_voice() {
+    let quiet = |loudness: f32| {
+        let mut m = (*small_metrics()).clone();
+        m.f0.fill(f32::NAN);
+        m.active.fill(0);
+        m.loudness.fill(loudness);
+        m
+    };
+    // One frame of it sung, which is not at the playhead.
+    let mut sung = quiet(-20.0);
+    (sung.f0[7], sung.active[7]) = (220.0, 1);
+    for (metrics, said) in [
+        (quiet(-180.0), Some("This recording is silent.")),
+        (quiet(-20.0), Some("No singing found in this recording.")),
+        (sung, None),
+    ] {
+        let mut h = Harness::open(Setup {
+            analyzer: Some(Arc::new(Measured(Arc::new(metrics)))),
+            ..Setup::default()
+        });
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message: track_row::Message::Select,
+        });
+        h.click("Vocal tract");
+        h.settle();
+        h.send(Message::Dock(bottom_dock::Message::VocalTract(
+            vocal_tract_view::Message::SetView(vocal_tract_view::TractView::TwoD),
+        )));
+        let elsewhere = "No voice at the playhead.";
+        assert_eq!(h.shows(elsewhere), said.is_none(), "{said:?}");
+        let Some(said) = said else { continue };
+        let said = format!("{said}\n{}", voiceprint_view::LIVE_HINT);
+        for tab in [DockTab::VocalTract, DockTab::Vibrato] {
+            h.send(Message::Dock(bottom_dock::Message::ShowDockTab(tab)));
+            h.settle();
+            assert!(h.shows(&said), "{said} in {tab:?}");
+        }
+    }
 }
 
 // playhead_repaint_test: 'a dock taller than the window leaves the timeline

@@ -241,8 +241,15 @@ impl PitchNote {
         self.end_frame - self.start_frame + 1
     }
 
+    /// By the whole cents its deviation reads in: two notes of +25¢ were
+    /// green and orange.
     pub fn in_tune(&self) -> bool {
-        self.median_cents.abs() <= IN_TUNE_CENTS
+        self.whole_cents_off() <= IN_TUNE_CENTS
+    }
+
+    /// How many whole cents it is off, as [`cents_str`] has it.
+    fn whole_cents_off(&self) -> f64 {
+        round_to_i64(self.median_cents).unsigned_abs() as f64
     }
 
     /// Its pitch: its semitone's, off by its deviation.
@@ -440,7 +447,7 @@ fn worst_notes(notes: &[PitchNote]) -> BTreeSet<usize> {
     let mut idx: Vec<usize> = (0..notes.len()).collect();
     idx.sort_by(|&a, &b| compare_f64(notes[b].median_cents.abs(), notes[a].median_cents.abs()));
     idx.into_iter()
-        .filter(|&i| notes[i].median_cents.abs() > 30.0)
+        .filter(|&i| notes[i].whole_cents_off() > 30.0)
         .take(3)
         .collect()
 }
@@ -594,6 +601,19 @@ const LABEL_REACH_PX: f64 = 80.0;
 /// The labels' text size.
 const LABEL_SIZE: f32 = 9.0;
 
+/// What a character of a cents label is wide at the most.
+const LABEL_CHAR_WIDTH: f64 = 6.0;
+
+/// What a cents label's characters reach above and below their middle.
+const LABEL_HALF_HEIGHT: f64 = 4.0;
+
+/// How far a cents label stays off the sung line, the bars and the edges.
+const LABEL_GAP: f64 = 1.5;
+
+/// The farthest from its note's bar that a cents label is still seen to be
+/// the note's.
+const LABEL_FARTHEST: f64 = 28.0;
+
 /// One thing [`PitchLanePainter`] draws, in lane coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PitchOp {
@@ -607,7 +627,8 @@ pub enum PitchOp {
         color: Color,
     },
     /// Note `index`'s target bar, with those after it on its semitone that no
-    /// gap is to be seen before: a radius-1 rectangle in `fill`.
+    /// gap is to be seen before, or what its label stands on where the sung
+    /// line leaves it no room: a radius-1 rectangle in `fill`.
     Block {
         index: usize,
         left: f64,
@@ -626,20 +647,62 @@ pub enum PitchOp {
 }
 
 /// Everything [`PitchLanePainter`] draws in a box, in paint order: the
-/// semitone grid (with its octave labels), the note blocks (with the flagged
-/// notes' cents labels), then the contour.
+/// semitone grid (with its octave labels), the note blocks, the contour, then
+/// the flagged notes' cents labels.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PitchLanePlan {
     pub grid: Vec<PitchOp>,
     pub notes: Vec<PitchOp>,
     pub contour: Vec<PitchOp>,
+    pub labels: Vec<PitchOp>,
 }
 
 impl PitchLanePlan {
     /// Every op, in paint order.
     pub fn ops(&self) -> impl Iterator<Item = &PitchOp> {
-        self.grid.iter().chain(&self.notes).chain(&self.contour)
+        let below = self.grid.iter().chain(&self.notes);
+        below.chain(&self.contour).chain(&self.labels)
     }
+}
+
+/// A flagged note's cents label, placed.
+#[derive(Debug, Clone, PartialEq)]
+struct CentsLabel {
+    /// Of which note it is.
+    index: usize,
+    left: f64,
+    right: f64,
+    /// Its middle.
+    y: f64,
+    /// Whether the sung line and the bars are clear of it there.
+    is_clear: bool,
+}
+
+/// Where the middle of a cents label goes that is of a note with its bar at
+/// `bar`, in a box of `height`, to be clear of what is `taken` (from, to):
+/// as near to the bar as it can be, and above it unless that is a label's
+/// height farther. `None` if there is no room for it near the bar.
+fn clear_label_y(bar: f64, height: f64, mut taken: Vec<(f64, f64)>) -> Option<f64> {
+    const REACH: f64 = LABEL_HALF_HEIGHT + LABEL_GAP;
+    taken.push((height, height));
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let distance = |y: f64| match y <= bar {
+        true => bar - y,
+        false => y - bar + 2.0 * REACH,
+    };
+    let mut nearest: Option<f64> = None;
+    let mut free_from = 0.0;
+    for (from, to) in taken {
+        let (top, bottom) = (free_from + REACH, from - REACH);
+        if top <= bottom {
+            let y = bar.clamp(top, bottom);
+            if nearest.is_none_or(|than| distance(y) < distance(than)) {
+                nearest = Some(y);
+            }
+        }
+        free_from = to.max(free_from);
+    }
+    nearest.filter(|y| (y - bar).abs() <= LABEL_FARTHEST)
 }
 
 /// `PitchLanePainter`: the semitone grid, the detected note blocks (tinted by
@@ -724,13 +787,23 @@ impl PitchLanePainter {
             grid: self.grid_ops(size),
             notes: self.note_ops(size),
             contour: self.contour_ops(size),
+            labels: self.label_ops(size),
         }
     }
 
-    /// The semitone grid, the octaves' C labelled just above its line.
+    /// The semitone grid, the octaves' C labelled just above its line, but
+    /// where a note's cents stand: those would be on the letter.
     pub fn grid_ops(&self, size: Size) -> Vec<PitchOp> {
         let Some(a) = self.axes(size) else {
             return Vec::new();
+        };
+        const LEFT: f64 = 6.0;
+        let cents = self.labels(&a);
+        let has_room = |octave: &str, y: f64| {
+            let right = LEFT + octave.chars().count() as f64 * LABEL_CHAR_WIDTH;
+            !cents.iter().any(|l| {
+                l.left < right && LEFT < l.right && (l.y - y).abs() < 2.0 * LABEL_HALF_HEIGHT
+            })
         };
         let mut ops = Vec::new();
         for s in self.lo_semi..=self.hi_semi {
@@ -739,11 +812,13 @@ impl PitchLanePainter {
                 y,
                 color: Studio::GRID,
             });
-            if s.rem_euclid(12) == 0 {
+            let octave = format!("C{}", s / 12 - 1);
+            let y = (y - 7.0).max(7.0);
+            if s.rem_euclid(12) == 0 && has_room(&octave, y) {
                 ops.push(PitchOp::Label {
-                    text: format!("C{}", s / 12 - 1),
-                    x: 6.0,
-                    y: (y - 7.0).max(7.0),
+                    text: octave,
+                    x: LEFT,
+                    y,
                     color: Studio::TEXT_DISABLED,
                 });
             }
@@ -751,32 +826,22 @@ impl PitchLanePainter {
         ops
     }
 
-    /// The note blocks, and the flagged notes' cents labels.
+    /// The note blocks.
     pub fn note_ops(&self, size: Size) -> Vec<PitchOp> {
         let Some(a) = self.axes(size) else {
             return Vec::new();
         };
         let block_h = TARGET_NOTE_HEIGHT;
-        // Only the notes that can reach the box are drawn (it is clipped): a
-        // block with its stroke, and for the flagged ones the cents label
-        // right of its start. Zoomed in on a long take that is a handful of
-        // the notes.
-        let off_box = |i: usize, x0: f64, x1: f64| {
-            if x0 - 2.0 > a.width {
-                return true;
-            }
-            if x1 + 2.0 >= 0.0 {
-                return false;
-            }
-            !self.worst.contains(&i) || x0 + 2.0 + LABEL_REACH_PX < 0.0
-        };
+        // Only the notes that can reach the box are drawn (it is clipped).
+        // Zoomed in on a long take that is a handful of the notes.
+        let off_box = |x0: f64, x1: f64| x0 - 2.0 > a.width || x1 + 2.0 < 0.0;
         let mut ops = Vec::new();
         // Where in `ops` each semitone's last block is.
         let mut last: HashMap<i64, usize> = HashMap::new();
         for (i, n) in self.notes.iter().enumerate() {
             let x0 = a.x_of_frame(n.start_frame);
             let x1 = a.x_of_frame(n.end_frame).max(x0 + 2.0);
-            if off_box(i, x0, x1) {
+            if off_box(x0, x1) {
                 continue;
             }
             let yc = a.y_of(n.semitone as f64);
@@ -798,20 +863,104 @@ impl PitchLanePainter {
                     });
                 }
             }
-            if self.worst.contains(&i) {
-                let mut ly = yc - block_h / 2.0 - 11.0;
-                if ly < 1.0 {
-                    ly = yc + block_h / 2.0 + 2.0;
-                }
-                ops.push(PitchOp::Label {
-                    text: cents_str(n.median_cents),
-                    x: x0 + 2.0,
-                    y: ly + 5.0,
-                    color: Studio::OUT_OF_TUNE,
-                });
-            }
         }
         ops
+    }
+
+    /// The flagged notes' cents labels, over everything else: under the sung
+    /// line, where most of a sharp note's label was, none could be read. One
+    /// that the line leaves no room for stands on a plate.
+    pub fn label_ops(&self, size: Size) -> Vec<PitchOp> {
+        let Some(a) = self.axes(size) else {
+            return Vec::new();
+        };
+        let mut labels = self.labels(&a);
+        labels.retain(|l| l.left - 2.0 <= a.width && l.left + LABEL_REACH_PX >= 0.0);
+        labels.iter().flat_map(|l| self.ops_of(l)).collect()
+    }
+
+    fn ops_of(&self, label: &CentsLabel) -> impl Iterator<Item = PitchOp> {
+        let plate = (!label.is_clear).then(|| PitchOp::Block {
+            index: label.index,
+            left: label.left - 2.0,
+            top: label.y - LABEL_HALF_HEIGHT - LABEL_GAP,
+            right: label.right,
+            bottom: label.y + LABEL_HALF_HEIGHT + LABEL_GAP,
+            fill: alpha(Studio::WELL, 0.85),
+        });
+        plate.into_iter().chain([PitchOp::Label {
+            text: cents_str(self.notes[label.index].median_cents),
+            x: label.left,
+            y: label.y,
+            color: Studio::OUT_OF_TUNE,
+        }])
+    }
+
+    /// Every flagged note's label, in the box or not: a label is where it is
+    /// however far the lane is scrolled.
+    fn labels(&self, a: &Axes<'_>) -> Vec<CentsLabel> {
+        const REACH: f64 = TARGET_NOTE_HEIGHT / 2.0 + LABEL_GAP + LABEL_HALF_HEIGHT;
+        let mut labels: Vec<CentsLabel> = Vec::new();
+        for &index in self.worst.iter().filter(|&&i| i < self.notes.len()) {
+            let n = &self.notes[index];
+            let left = a.x_of_frame(n.start_frame) + 2.0;
+            let characters = cents_str(n.median_cents).chars().count();
+            let right = left + characters as f64 * LABEL_CHAR_WIDTH;
+            let mut taken = self.drawn_up_to(a, index, right);
+            taken.extend(
+                labels
+                    .iter()
+                    .filter(|other| other.left < right && left < other.right)
+                    .map(|other| (other.y - LABEL_HALF_HEIGHT, other.y + LABEL_HALF_HEIGHT)),
+            );
+            let bar = a.y_of(n.semitone as f64);
+            let clear = clear_label_y(bar, a.height, taken);
+            labels.push(CentsLabel {
+                index,
+                left,
+                right,
+                y: clear.unwrap_or(match bar < REACH {
+                    true => bar + REACH,
+                    false => bar - REACH,
+                }),
+                is_clear: clear.is_some(),
+            });
+        }
+        labels
+    }
+
+    /// The heights, from and to, that the bars and the sung line of note
+    /// `first` and those after it take up, as far right as `right`.
+    fn drawn_up_to(&self, a: &Axes<'_>, first: usize, right: f64) -> Vec<(f64, f64)> {
+        let mut drawn = Vec::new();
+        for n in &self.notes[first..] {
+            if a.x_of_frame(n.start_frame) > right {
+                break;
+            }
+            let bar = a.y_of(n.semitone as f64);
+            drawn.push((
+                bar - TARGET_NOTE_HEIGHT / 2.0,
+                bar + TARGET_NOTE_HEIGHT / 2.0,
+            ));
+            // A line with no gap in it is everywhere between its highest
+            // point and its lowest.
+            let mut line: Option<(f64, f64)> = None;
+            for fr in n.start_frame..=n.end_frame {
+                match voiced_hz(f0_at(&self.metrics, fr)) {
+                    Some(hz) => {
+                        let y = a.y_of(hz_to_midi(hz));
+                        let (top, bottom) = line.unwrap_or((y, y));
+                        line = Some((top.min(y), bottom.max(y)));
+                    }
+                    None => drawn.extend(line.take()),
+                }
+                if a.x_of_frame(fr) > right {
+                    break;
+                }
+            }
+            drawn.extend(line);
+        }
+        drawn
     }
 
     /// The fine F0 contour, drawn only inside notes (so octave glitches and
@@ -862,8 +1011,8 @@ impl PitchLanePainter {
         ops
     }
 
-    /// The painter as three stacked canvases filling the parent — the grid,
-    /// the notes, the contour — so each draws over the text of the one below
+    /// The painter as four stacked canvases filling the parent — the grid,
+    /// the notes, the contour, the labels — so each draws over the text of the one below
     /// as Flutter's single canvas did (iced draws a canvas's text above its
     /// shapes). Each keeps a cache cleared only when what it shows changes
     /// (`shouldRepaint`).
@@ -882,7 +1031,8 @@ impl PitchLanePainter {
         stack![
             layer(Layer::Grid),
             layer(Layer::Notes),
-            layer(Layer::Contour)
+            layer(Layer::Contour),
+            layer(Layer::Labels)
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -976,6 +1126,7 @@ enum Layer {
     Grid,
     Notes,
     Contour,
+    Labels,
 }
 
 struct PitchLayer {
@@ -1025,6 +1176,7 @@ impl<M> canvas::Program<M> for PitchLayer {
                 Layer::Grid => p.grid_ops(size),
                 Layer::Notes => p.note_ops(size),
                 Layer::Contour => p.contour_ops(size),
+                Layer::Labels => p.label_ops(size),
             };
             draw_ops(frame, size, &ops);
         })]
