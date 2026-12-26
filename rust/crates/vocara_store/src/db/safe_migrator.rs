@@ -384,19 +384,34 @@ impl SafeMigrator {
     }
 
     /// Reads the schema `user_version` of the SQLite file at [db_path]
-    /// without ever creating or modifying it (read-only open). Fails if the
-    /// file is not a readable SQLite database.
+    /// without ever creating it, nor modifying it (read-only open) but to
+    /// undo what a killed process had half written. Fails if the file is not
+    /// a readable SQLite database.
     ///
     /// Public because Persistence uses it to REFUSE a library written by a
     /// newer app (user_version above the code's schema) before building the
     /// store, and the diagnostics exporter includes it in bug-report
     /// bundles.
     pub fn read_user_version(&self, db_path: &Path) -> Result<i64> {
-        let raw = Connection::open_with_flags(
-            db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        Ok(raw.pragma_query_value(None, "user_version", |r| r.get(0))?)
+        let read = |access| -> rusqlite::Result<i64> {
+            let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let raw = Connection::open_with_flags(db_path, flags)?;
+            raw.pragma_query_value(None, "user_version", |r| r.get(0))
+        };
+        match read(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            // The process was killed while it made a new library, or before
+            // it switched one to WAL: the journal it left has to be rolled
+            // back first, which a read-only open can't. Refused here, the
+            // library was refused at every start after it.
+            Err(e)
+                if e.sqlite_error().is_some_and(|e| {
+                    e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+                }) =>
+            {
+                Ok(read(OpenFlags::SQLITE_OPEN_READ_WRITE)?)
+            }
+            read => Ok(read?),
+        }
     }
 
     /// Called at startup BEFORE opening the live db. If a crash left a
@@ -1037,6 +1052,36 @@ mod tests {
         assert!(m.discard_backup(&f.db_path).unwrap());
         assert!(!f.path(SafeMigrator::BAK_NAME).exists());
         assert!(!m.discard_backup(&f.db_path).unwrap(), "nothing left");
+    }
+
+    #[test]
+    fn a_library_whose_making_was_cut_short_opens() {
+        let f = fixture();
+        // What a kill leaves: the files as they are in the middle of it, some
+        // of the pages written, the journal beside them.
+        let made = f.path("made.db");
+        let raw = Connection::open(&made).unwrap();
+        raw.execute_batch("PRAGMA cache_size = 1; BEGIN; CREATE TABLE half (x);")
+            .unwrap();
+        for _ in 0..100 {
+            raw.execute("INSERT INTO half VALUES (randomblob(4000))", [])
+                .unwrap();
+        }
+        std::fs::copy(&made, &f.db_path).unwrap();
+        std::fs::copy(f.path("made.db-journal"), f.path("vocara.db-journal")).unwrap();
+        drop(raw);
+        assert!(std::fs::metadata(&f.db_path).unwrap().len() > 0);
+
+        assert_eq!(
+            SafeMigrator::new().read_user_version(&f.db_path).unwrap(),
+            0
+        );
+        let db = AppDatabase::open(&f.db_path).unwrap();
+        db.close().unwrap();
+        assert_eq!(
+            SafeMigrator::new().read_user_version(&f.db_path).unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
     }
 
     #[test]
