@@ -38,7 +38,7 @@ use iced::{
 };
 
 use super::animated::{animated_container, Decoration};
-use super::controls::{ring_tip, with_reset_hint};
+use super::controls::{ring_tip, with_reset_and_keys, with_reset_hint, KEYS_HINT};
 use super::each::each;
 use super::focus_ring::{even, stop, Step, Steps};
 use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
@@ -363,6 +363,7 @@ pub fn studio_fader<'a, M>(
         on_changed: Box::new(on_changed),
         on_change_end,
         types: None,
+        keys: KEYS_HINT,
     }
 }
 
@@ -372,9 +373,17 @@ pub struct StudioFader<'a, M> {
     on_changed: Box<dyn Fn(f64) -> M + 'a>,
     on_change_end: M,
     types: Option<Ask>,
+    keys: &'static str,
 }
 
 impl<M> StudioFader<'_, M> {
+    /// Its tooltip says `keys` of how the arrow keys come to set it, not that
+    /// Tab goes to it.
+    pub fn keys(mut self, keys: &'static str) -> Self {
+        self.keys = keys;
+        self
+    }
+
     /// Return asks for the field of the number beside it (`typed_value`), not
     /// for one over the fader.
     pub fn types(mut self, field: Ask) -> Self {
@@ -400,7 +409,7 @@ impl<'a, M: Clone + 'a> From<StudioFader<'a, M>> for Element<'a, M> {
         let beside = f.types.is_some();
         let typed = f.types.unwrap_or_default();
         let fader = stop(each(fader)).steps(steps).types(typed.clone());
-        let fader = material_tooltip(fader, with_reset_hint(FADER_TIP), 6.0);
+        let fader = material_tooltip(fader, with_reset_and_keys(FADER_TIP, f.keys), 6.0);
         if beside {
             return fader.for_pointer().into();
         }

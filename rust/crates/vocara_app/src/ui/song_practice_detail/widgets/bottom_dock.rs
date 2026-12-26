@@ -61,6 +61,7 @@ use super::voice_profile_view::{dynamics_view, range_view};
 use super::voiceprint_view::{self as voiceprint, VoiceprintState};
 use crate::ui::core::theme::{boxed, fill, Studio};
 use crate::ui::core::widgets::controls::{icon_button, tab, tab_strip, view_toggle, Tab, TabSize};
+use crate::ui::core::widgets::focus_traversal::PANELS_HINT;
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -399,7 +400,8 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
             )
             .panel()
             .icon_size(12.0)
-            .tooltip(toggle_label(open, tab)),
+            .tooltip(toggle_label(open, tab))
+            .hint(PANELS_HINT),
         );
     bar.into()
 }

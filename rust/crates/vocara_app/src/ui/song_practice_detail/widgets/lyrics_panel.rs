@@ -101,7 +101,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_ring::{control, stop};
-use crate::ui::core::widgets::focus_traversal::gives_back;
+use crate::ui::core::widgets::focus_traversal::{gives_back, PANELS_HINT};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
@@ -1256,11 +1256,12 @@ fn tab_bar<'a>(active: RightTab, notes: usize, techniques: usize) -> Element<'a,
                 Message::SetRightTab,
             ),
             Space::new().width(Length::Fill),
-            control(panel_button(
-                glyphs::PANEL_RIGHT,
-                HIDE_TIP,
-                Message::ToggleLyricsPanel
-            ))
+            control(
+                icon_button(glyphs::PANEL_RIGHT, Message::ToggleLyricsPanel)
+                    .panel()
+                    .tooltip(HIDE_TIP)
+                    .hint(PANELS_HINT)
+            )
             .named(FOLD),
         ]
         .align_y(Vertical::Center)

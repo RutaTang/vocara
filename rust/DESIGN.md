@@ -290,8 +290,14 @@ Line height 16 px for 11–12 px text unless noted.
   one, Home and End to its ends; Return turns its number into a field, or
   comes up as one over a knob or a fader that has none. What only a tooltip
   names (an icon) or reads (a pan) has it once the ring has rested on it for
-  half a second. A new control is made from `controls` and
-  `widgets::button`, or wrapped in `focus_ring::stop`.
+  half a second. A row or a column of controls that comes many times (a
+  track's header, what lies in its lane, an effect) is one Tab stop
+  (`focus_traversal::row_of`, `column_of`): the arrow keys along it go from
+  one control to the next, those across a row to the row over or under it,
+  and a slider in it keeps the other two. F6 and Shift+F6 go from panel to
+  panel (the toolbar, the inspector, the timeline, the side panel, the dock),
+  back to where the ring was in each. A new control is made from `controls`
+  and `widgets::button`, or wrapped in `focus_ring::stop`.
 - **Lyrics**: rows of a 34 px time column (10 px tabular) and 13 px text
   with a 20 px line; the current line `#24242A` background radius 6, text
   white medium, its time `ACCENT_BRIGHT`; sung lines `TEXT_FAINT`, upcoming

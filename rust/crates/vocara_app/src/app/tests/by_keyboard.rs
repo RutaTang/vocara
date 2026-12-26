@@ -18,8 +18,8 @@ use super::click_runs::{day, home, id, opened, techniques, Opened, Screen, WIDTH
 use super::keyboard_back::User;
 use super::*;
 use crate::ui::core::widgets::animated::testing::MS;
-use crate::ui::core::widgets::focus_ring::{self, testing as keys};
-use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, Stop};
+use crate::ui::core::widgets::focus_ring::{self, testing as keys, Along};
+use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, toward, Stop};
 use crate::ui::core::widgets::slide;
 use crate::ui::home::home_screen;
 use crate::ui::settings::settings_screen;
@@ -431,20 +431,50 @@ impl User {
         stops(|operation| self.screen.operate(operation))
     }
 
-    /// Which of all the stops Tab goes to, from the first it lands on round
-    /// to it again.
-    fn walk(&mut self) -> Vec<usize> {
+    /// Which of all the stops `key` goes to.
+    fn goes(&mut self, key: Named) -> usize {
+        let at = self.screen.now + 16 * MS;
+        self.screen.feed_in(&[keys::key(key)], at);
+        let has_it = self.stops().iter().position(|stop| stop.focused);
+        has_it.unwrap_or_else(|| panic!("{key:?} lands on something"))
+    }
+
+    /// Which of all the stops the keys go to, from the first that Tab lands on
+    /// round to it again, and how many of them Tab does: the arrow keys go on
+    /// from there where more lie in line with it.
+    fn walk(&mut self) -> (Vec<usize>, usize) {
         let mut walked = Vec::new();
+        let mut tabs = 0;
         loop {
-            let at = self.screen.now + 16 * MS;
-            self.screen.feed_in(&[keys::key(Named::Tab)], at);
-            let has_it = self.stops().iter().position(|stop| stop.focused);
-            let has_it = has_it.expect("Tab lands on something");
+            let has_it = self.goes(Named::Tab);
             if walked.first() == Some(&has_it) {
-                return walked;
+                return (walked, tabs);
             }
             assert!(!walked.contains(&has_it), "round to the first");
             walked.push(has_it);
+            tabs += 1;
+            let group = self.stops()[has_it].group;
+            let Some((_, along)) = group else {
+                continue;
+            };
+            let key = match along {
+                Along::Row => Named::ArrowRight,
+                Along::Column => Named::ArrowDown,
+            };
+            loop {
+                let next = self.goes(key);
+                if walked.last() == Some(&next) {
+                    break;
+                }
+                if self.stops()[next].group != group {
+                    // On to the one after, and back.
+                    let back = self.goes(Named::ArrowUp);
+                    assert_eq!(walked.last(), Some(&back));
+                    break;
+                }
+                assert!(!walked.contains(&next), "to the end");
+                walked.push(next);
+            }
         }
     }
 }
@@ -465,7 +495,7 @@ fn tab_reaches_all(states: &[State]) {
         let mut user = state.user();
         let clicks = state.clicks;
         let before = user.stops();
-        let mut walked = user.walk();
+        let mut walked = user.walk().0;
         // It began where the dialog put the focus.
         walked.sort_unstable();
         let inside = |stop: &Stop| {
@@ -512,14 +542,15 @@ fn tab_reaches_all_that_a_click_presses_in_menus_and_dialogs_and_nothing_under_t
     tab_reaches_all(&OPEN_OVER);
     for state in OPEN_OVER {
         let mut user = state.user();
-        assert!(user.walk().len() < 20, "{:?}: its own", state.clicks);
+        assert!(user.walk().1 < 20, "{:?}: its own", state.clicks);
     }
 }
 
 // ------------------------------------------------------ menus and dialogs
 
 impl User {
-    /// Tab, until the ring is round `label`, the last that shows: the
+    /// Tab, and the arrow keys, until the ring is round `label`, the last that
+    /// shows: the
     /// smallest control it lies on, not the card or the row round that.
     fn tabs_to(&mut self, label: &str) {
         let on = *self.screen.all(label).last().expect(label);
@@ -529,8 +560,8 @@ impl User {
     fn tabs_into(&mut self, on: Rectangle) {
         let target = stop_at(&self.stops(), on.center());
         while !self.stops()[target].focused {
-            let at = self.screen.now + 16 * MS;
-            self.screen.feed_in(&[keys::key(Named::Tab)], at);
+            let key = toward(&self.stops(), target);
+            self.goes(key);
         }
         self.at = self.at.max(self.screen.now);
     }
@@ -842,4 +873,51 @@ fn tab_goes_on_from_where_escape_took_the_ring() {
     user.clicks_at(Point::new(700.0, 20.0));
     user.tap(Named::Tab);
     assert_eq!(at(&mut user), Some(0));
+}
+
+/// Each take was a stop of Tab's for every button of its header, no key went
+/// from one take to the next, and the panel under 24 of them was the 270th
+/// stop.
+#[test]
+fn a_takes_header_is_one_stop_of_tabs_and_f6_goes_past_them_all() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    let menus = user.screen.all("Track menu");
+    let [first, second, bus] = menus[..] else {
+        panic!("a menu for each take and the bus: {menus:?}");
+    };
+    user.tabs_into(first);
+    for (key, on) in [(Named::ArrowDown, second), (Named::ArrowDown, bus)] {
+        user.tap(key);
+        assert!(user.stays(&on), "{key:?}");
+    }
+    user.tap(Named::ArrowUp);
+    assert!(user.stays(&second));
+    // Its menu opens there, and gives the ring back.
+    user.tap(Named::Space);
+    assert!(!user.screen.all("Rename\u{2026}").is_empty(), "its menu");
+    user.tap(Named::Escape);
+    user.settles();
+    assert!(user.stays(&second));
+
+    // To each panel once, and back to it.
+    let f6 = iced::keyboard::Key::Named(Named::F6);
+    let mut at = Vec::new();
+    for _ in 0..5 {
+        user.press(f6.clone(), false);
+        at.push(user.ring().expect("a ring"));
+    }
+    assert!(user.stays(&second), "{at:?}");
+    for (n, ring) in at.iter().enumerate() {
+        assert!(!at[..n].contains(ring), "{at:?}");
+    }
+    user.press(f6, true);
+    assert_eq!(user.ring(), at.get(3).copied(), "back");
+
+    // One of Tab's each: the header, and what lies in the lane.
+    user.tabs_into(first);
+    user.tap(Named::Tab);
+    assert!(user.ring().is_some_and(|ring| ring.x > first.x), "the clip");
+    user.tap(Named::Tab);
+    let header = user.ring().expect("a ring");
+    assert!(header.contains(second.center()) && header.width > 150.0);
 }

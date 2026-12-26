@@ -2028,7 +2028,7 @@ fn an_effects_power_button_takes_both_clicks_of_a_double_click() {
 // nothing said so.
 #[test]
 fn a_parameter_slider_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::with_reset_hint;
+    use crate::ui::core::widgets::controls::with_reset_and_keys;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let row = |reset: bool| -> Element<'static, Message> {
         let slider = fx_slider("Threshold", -20.0, -60.0, 0.0, "dB", |_| Message::CommitFx);
@@ -2042,7 +2042,7 @@ fn a_parameter_slider_says_a_double_click_resets_it() {
     let size = Size::new(320.0, 120.0);
     // On the slider, right of the 62 px label.
     let at = Point::new(130.0, 10.0 + SLIDER_HEIGHT / 2.0);
-    let tip = with_reset_hint("Threshold");
+    let tip = with_reset_and_keys("Threshold", EFFECT_SLIDER_KEYS);
     assert!(tip_reads(size, at, row(true), &tip));
     assert!(!tip_reads(size, at, row(false), &tip));
 }
@@ -2086,7 +2086,8 @@ fn a_key_moves_each_slider_by_what_its_readout_shows_and_a_run_is_saved_once() {
             assert_eq!(track_edits(&sent).last().map(sliders), expected);
             to
         };
-        for (event, toward) in [(Named::ArrowRight, 1.0), (Named::ArrowDown, -1.0)] {
+        // (↑ and ↓ go on to the one over or under it.)
+        for (event, toward) in [(Named::ArrowRight, 1.0), (Named::ArrowLeft, -1.0)] {
             let end = if toward > 0.0 { max } else { min };
             let to = moved(key(event));
             if value == end {

@@ -154,6 +154,7 @@ pub fn material_tooltip<'a, M: 'a>(
         cut_tip: None,
         ring_tip: None,
         for_pointer: false,
+        for_ring: false,
         prefer_below: true,
     }
 }
@@ -170,6 +171,7 @@ pub struct MaterialTooltip<'a, M> {
     cut_tip: Option<String>,
     ring_tip: Option<String>,
     for_pointer: bool,
+    for_ring: bool,
     prefer_below: bool,
 }
 
@@ -186,6 +188,13 @@ impl<M> MaterialTooltip<'_, M> {
     /// over what is under it.
     pub fn for_pointer(mut self) -> Self {
         self.for_pointer = true;
+        self
+    }
+
+    /// Comes for the ring alone: what the keys do there, which is no news to
+    /// the pointer.
+    pub fn for_ring(mut self) -> Self {
+        self.for_ring = true;
         self
     }
 
@@ -269,6 +278,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             cut_tip: tooltip.cut_tip.map(&tip),
             ring_tip: tooltip.ring_tip.map(tip),
             for_pointer: tooltip.for_pointer,
+            for_ring: tooltip.for_ring,
             gap: tooltip.gap,
             wait: tooltip.wait,
             when_cut: tooltip.when_cut,
@@ -285,6 +295,7 @@ struct Tooltip<'a, M> {
     /// What it reads instead while the target has the ring.
     ring_tip: Option<Element<'a, M>>,
     for_pointer: bool,
+    for_ring: bool,
     gap: f32,
     /// How long the pointer rests on the target before the tip comes.
     wait: Duration,
@@ -525,7 +536,7 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                 }
             }
             Event::Mouse(event) => {
-                let hovered = cursor.is_over(layout.bounds());
+                let hovered = !self.for_ring && cursor.is_over(layout.bounds());
                 let pointer = cursor.position().filter(|_| hovered);
                 if hovered != state.hovered {
                     state.hovered = hovered;
@@ -1041,6 +1052,26 @@ mod tests {
         window.does::<()>(key(Named::Escape));
         window.wait::<()>(FADE_OUT + MS);
         assert!(!window.reads::<()>("Loop"));
+    }
+
+    #[test]
+    fn what_it_says_of_the_keys_comes_for_the_ring_alone() {
+        use crate::ui::core::widgets::focus_ring::stop;
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        let mut window = Window::new(Size::new(200.0, 100.0), || {
+            let control = stop(Space::new().width(40).height(20)).press(vec![()]);
+            page_scope(material_tooltip(control, "Keys", 6.0).for_ring())
+        });
+        window.frames.point_at(Point::new(20.0, 10.0));
+        window.wait::<()>(MS);
+        window.wait::<()>(200 * MS);
+        assert!(!window.reads::<()>("Keys"));
+        window.does::<()>(key(Named::Tab));
+        window.wait::<()>(RING_TIP_WAIT);
+        window.wait::<()>(200 * MS);
+        assert!(window.reads::<()>("Keys"));
     }
 
     #[test]

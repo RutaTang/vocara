@@ -158,6 +158,7 @@ pub struct IconButton<'a, M> {
     size: IconButtonSize,
     icon_size: Option<f32>,
     tooltip: Option<Cow<'a, str>>,
+    hint: Option<&'static str>,
     active: bool,
     accent: bool,
     view_toggle: bool,
@@ -172,6 +173,7 @@ pub fn icon_button<'a, M>(icon: impl Into<IconSource>, on_press: M) -> IconButto
         size: IconButtonSize::Toolbar,
         icon_size: None,
         tooltip: None,
+        hint: None,
         active: false,
         accent: false,
         view_toggle: false,
@@ -206,6 +208,12 @@ impl<'a, M> IconButton<'a, M> {
     /// The tooltip naming what it does (every icon-only button has one).
     pub fn tooltip(mut self, tip: impl Into<Cow<'a, str>>) -> Self {
         self.tooltip = Some(tip.into());
+        self
+    }
+
+    /// A line of the tooltip's own after what it does.
+    pub fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
         self
     }
 
@@ -306,8 +314,12 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
             // Below the button, its top 6 px clear of it; the tip is also
             // its label for the widget tree.
             Some(tip) => {
-                let tip = tip.into_owned();
-                labelled(material_tooltip(target, tip.clone(), 6.0), tip)
+                let label = tip.into_owned();
+                let tip = match b.hint {
+                    Some(hint) => format!("{label}\n{hint}"),
+                    None => label.clone(),
+                };
+                labelled(material_tooltip(target, tip, 6.0), label)
             }
             None => target,
         }
@@ -1223,7 +1235,13 @@ pub const KEYS_HINT: &str = "Tab to it to use the arrow keys";
 /// [`KEYS_HINT`]. The one way every such control says it, a fader's, a knob's
 /// or a send's.
 pub fn with_reset_hint(tip: &str) -> String {
-    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), KEYS_HINT)
+    with_reset_and_keys(tip, KEYS_HINT)
+}
+
+/// [`with_reset_hint`] for one of a group's, which Tab does not come to:
+/// `keys` says how to.
+pub fn with_reset_and_keys(tip: &str, keys: &str) -> String {
+    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), keys)
 }
 
 /// `tip`, then `keys` on its own line where Tab goes to controls: with the

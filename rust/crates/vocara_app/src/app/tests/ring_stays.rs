@@ -46,7 +46,7 @@ impl User {
     }
 
     /// Whether the ring is on what is at `on`.
-    fn stays(&mut self, on: &Rectangle) -> bool {
+    pub(super) fn stays(&mut self, on: &Rectangle) -> bool {
         let ring = self.ring();
         ring.is_some_and(|ring| is_in(&ring, on) && (ring.width - on.width).abs() < 2.0)
     }

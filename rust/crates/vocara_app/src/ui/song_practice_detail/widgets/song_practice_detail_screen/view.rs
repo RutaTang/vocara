@@ -45,6 +45,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_ring::{stop, Step, Steps};
+use crate::ui::core::widgets::focus_traversal::panel;
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
@@ -97,7 +98,8 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
     bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
-    track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    track_menu_button, track_row, HEADER_FADER_KEYS, TIMELINE_H_MARGIN, TRACK_HEADER_W,
+    TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
 use crate::util::english::count_of;
@@ -259,19 +261,22 @@ impl SongPracticeDetailScreen {
             let max_dock = size.height - MIN_TIMELINE_HEIGHT;
             column![
                 row![
-                    self.left_panel_view(practice),
-                    container(self.center(practice))
+                    panel("inspector", self.left_panel_view(practice)),
+                    container(panel("timeline", self.center(practice)))
                         .width(Length::Fill)
                         .height(Length::Fill),
-                    self.right_panel_view(),
+                    panel("side panel", self.right_panel_view()),
                 ]
                 .height(Length::Fill),
-                self.dock_view(practice, max_dock),
+                panel("dock", self.dock_view(practice, max_dock)),
             ]
             .into()
         });
         let content = column![
-            detail_transport_bar(self.transport_bar(practice)).map(Message::Transport),
+            panel(
+                "toolbar",
+                detail_transport_bar(self.transport_bar(practice)).map(Message::Transport)
+            ),
             catch_up_guard(
                 workspace.into(),
                 vm.catching_up().then(|| vm.imports_ahead())
@@ -1145,7 +1150,9 @@ impl SongPracticeDetailScreen {
                 .size(20.0, 18.0),
                 Space::new().width(8),
                 container(
-                    studio_fader(bus.volume, set.clone(), Message::CommitFx).types(typed.clone())
+                    studio_fader(bus.volume, set.clone(), Message::CommitFx)
+                        .types(typed.clone())
+                        .keys(HEADER_FADER_KEYS)
                 )
                 .width(Length::Fill),
                 Space::new().width(6),

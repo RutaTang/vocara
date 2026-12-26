@@ -105,12 +105,13 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
     draw_thin_slider, parameter_row, parameter_row_of, parameter_value, power_colors,
-    thin_slider_knob_x, thin_slider_value, with_keys_hint, with_reset_hint, SliderGrip, KNOB,
+    thin_slider_knob_x, thin_slider_value, with_keys_hint, with_reset_and_keys, SliderGrip, KNOB,
     KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::focus_ring::{stop, Steps};
+use crate::ui::core::widgets::focus_traversal::column_of;
 use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -1071,7 +1072,7 @@ fn module<'a>(
     // On the panel's fill of its own: the module dragged to a new place in
     // the chain is drawn over the others, and with none its rows showed
     // through it over theirs ("Threshold" over "Threshold").
-    container(
+    let module = container(
         column![
             container(content)
                 .width(Length::Fill)
@@ -1084,9 +1085,26 @@ fn module<'a>(
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .style(theme::fill(Studio::PANEL))
-    .into()
+    .style(theme::fill(Studio::PANEL));
+    // One stop of Tab's: ↑ and ↓ go through it, and on to the next effect.
+    column_of(EFFECTS, module)
 }
+
+/// The effects, as the keys go from one to the next
+/// (`focus_traversal::column_of`).
+const EFFECTS: &str = "effects";
+
+/// What an effect's button says of the keys while it has the ring: Tab goes on
+/// past the effect's sliders.
+pub const EFFECT_KEYS: &str =
+    "\u{2191} and \u{2193} go through its settings, \u{2190} and \u{2192} change one";
+
+/// The same of one that is off, which has none.
+pub const EFFECTS_KEYS: &str = "\u{2191} and \u{2193} go to the other effects";
+
+/// How the keys come to set an effect's slider, its tooltip's last line.
+pub const EFFECT_SLIDER_KEYS: &str =
+    "Tab to the effect and \u{2193} to this to use \u{2190} and \u{2192}";
 
 /// A module's header: the drag handle's dots, the power button, the name
 /// (12 px medium) and the badge (11 px `TEXT_FAINT`, tabular). (The
@@ -1195,7 +1213,9 @@ fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
     .height(POWER_SIZE)
     .align((0.0, 0.0))
     .style(move |hovered| Decoration::fill(power_colors(on, hovered).0, POWER_SIZE / 2.0));
-    tap(face, on_tap, Some(mouse::Interaction::Pointer))
+    let button = tap(face, on_tap, Some(mouse::Interaction::Pointer));
+    let keys = if on { EFFECT_KEYS } else { EFFECTS_KEYS };
+    material_tooltip(button, keys, 6.0).for_ring().into()
 }
 
 /// An FX parameter's readout, with a true minus sign, never rounded into a
@@ -1332,9 +1352,13 @@ impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
         let slider = stop(slider).steps(steps).types(typed);
         // A double click's reset, said as every resettable slider says it.
         let slider: Element<'a, Message> = if resets {
-            material_tooltip(slider, with_reset_hint(row.label), 6.0)
-                .for_pointer()
-                .into()
+            material_tooltip(
+                slider,
+                with_reset_and_keys(row.label, EFFECT_SLIDER_KEYS),
+                6.0,
+            )
+            .for_pointer()
+            .into()
         } else {
             slider.into()
         };

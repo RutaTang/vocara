@@ -154,6 +154,8 @@ struct Ring {
     unheard: Option<Unheard>,
     /// Whether it lies in a scope that Escape closes.
     closes: bool,
+    /// How what it lies in is lined up, if the arrow keys go along that.
+    along: Option<Along>,
     /// Whether Tab stops on controls ([`navigates`]).
     navigates: bool,
 }
@@ -170,6 +172,7 @@ thread_local! {
         presses: 0,
         unheard: None,
         closes: false,
+        along: None,
         navigates: true,
     }) };
 }
@@ -520,6 +523,35 @@ impl Scope {
     }
 }
 
+/// How controls that are one stop of Tab's lie (`focus_traversal::row_of`,
+/// `focus_traversal::column_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Along {
+    Row,
+    Column,
+}
+
+impl Along {
+    /// `key` goes from one of them to the next, and is no slider's among them.
+    fn goes_on(self, key: &keyboard::Key) -> bool {
+        let keyboard::Key::Named(key) = key else {
+            return false;
+        };
+        match self {
+            Self::Row => matches!(key, Named::ArrowLeft | Named::ArrowRight),
+            Self::Column => matches!(key, Named::ArrowUp | Named::ArrowDown),
+        }
+    }
+
+    /// Hands an event to what lies so.
+    pub fn hand_down<R>(self, f: impl FnOnce() -> R) -> R {
+        let before = RING.with_borrow_mut(|ring| ring.along.replace(self));
+        let r = f();
+        RING.with_borrow_mut(|ring| ring.along = before);
+        r
+    }
+}
+
 /// Gives the ring back to what had it before a scope that is gone took it, if
 /// nothing has it now. Whether something has it again.
 pub fn give_back() -> bool {
@@ -689,8 +721,23 @@ impl<'a, M> Steps<'a, M> {
         }
     }
 
-    /// Which of its values a key press moves, and how.
+    /// Every arrow key moves one of its values.
+    fn takes_every_arrow(&self) -> bool {
+        self.axes.len() > 1
+    }
+
+    /// Which of its values a key press moves, and how: none by those that go
+    /// on to the control beside it, where there is a way past it by them.
     fn asked(&self, key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<(usize, Step)> {
+        let along = RING.with_borrow(|ring| ring.along);
+        let goes_on = along.is_some_and(|along| along.goes_on(key));
+        if goes_on && !self.takes_every_arrow() {
+            return None;
+        }
+        self.moved(key, modifiers)
+    }
+
+    fn moved(&self, key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<(usize, Step)> {
         use Named::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
         if self.axes.len() == 1 {
             return step(key, modifiers).map(|step| (0, step));
@@ -848,6 +895,8 @@ pub struct State {
     /// Whether it does anything now: a disabled control is passed over.
     enabled: bool,
     place: Place,
+    /// Whether every arrow key moves its value.
+    takes_every_arrow: bool,
     radius: f32,
     /// The value its keys have moved to since the last view, which may not
     /// have come round yet: two keys in one frame are two steps.
@@ -866,6 +915,7 @@ impl State {
             leaves: None,
             enabled: false,
             place: Place::Control,
+            takes_every_arrow: false,
             radius: radius::CONTROL,
             reached: None,
             run: None,
@@ -917,6 +967,10 @@ impl State {
 
     pub fn place(&self) -> Place {
         self.place
+    }
+
+    pub fn takes_every_arrow(&self) -> bool {
+        self.takes_every_arrow
     }
 
     /// The corner radius of what the ring goes round.
@@ -1140,6 +1194,8 @@ impl<'a, M> Stop<'a, M> {
         state.leaves = said.leaves;
         state.enabled = self.on_press.is_some() || self.steps.is_some();
         state.place = self.place;
+        let steps = self.steps.as_ref();
+        state.takes_every_arrow = steps.is_some_and(Steps::takes_every_arrow);
         state.radius = self.radius;
     }
 }

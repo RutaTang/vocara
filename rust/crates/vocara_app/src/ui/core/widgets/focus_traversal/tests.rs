@@ -771,6 +771,140 @@ mod controls {
         assert_eq!(card(&mut app), Some(1));
     }
 
+    // ----------------------------------------------- rows, columns and panels
+
+    /// Three panels, 20 high the row: 0; a row of 1, a slider and 2, then 3 by
+    /// itself, then a row of 4, a disabled one and 6; two columns of a button (7
+    /// and 8) over a slider.
+    fn grouped() -> Element<'static, Msg> {
+        let greyed = button(Space::new().width(50).height(20)).padding(0);
+        let first = row_of("row", row![small(1), slider(5.0), small(2)]);
+        let second = row_of("row", row![small(4), greyed, small(6)]);
+        let effect = |n| column_of("effect", column![small(n), slider(5.0)]);
+        page_scope(column![
+            panel("top", small(0)),
+            panel("middle", column![first, small(3), second]),
+            panel("bottom", column![effect(7), effect(8)]),
+        ])
+    }
+
+    /// The whole of a row was so many stops of Tab's that the page had 282 of
+    /// them.
+    #[test]
+    fn a_row_or_a_column_is_one_stop_and_the_arrow_keys_go_on_in_it() {
+        use Named::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Escape, Home};
+        let mut app = window(grouped);
+        let stops = [0.0, 20.0, 40.0, 60.0, 80.0, 120.0];
+        for y in stops.into_iter().chain([0.0]) {
+            assert_eq!(app.to(tab(false)), at(0.0, y));
+        }
+        for y in stops.into_iter().rev() {
+            assert_eq!(app.to(tab(true)), at(0.0, y));
+        }
+
+        // Along the first row, past its slider, and across to the second.
+        app.does(tab(false));
+        for (named, x, y) in [
+            (ArrowLeft, 0.0, 20.0),
+            (ArrowRight, 50.0, 20.0),
+            (ArrowRight, 100.0, 20.0),
+            (ArrowRight, 100.0, 20.0),
+            (ArrowDown, 100.0, 60.0),
+            (ArrowLeft, 0.0, 60.0),
+            (ArrowDown, 0.0, 60.0),
+            (End, 100.0, 60.0),
+            (Home, 0.0, 60.0),
+            (ArrowUp, 0.0, 20.0),
+            (ArrowUp, 0.0, 20.0),
+        ] {
+            assert_eq!(app.to(key(named)), at(x, y), "{named:?}");
+        }
+        // The slider has the keys across the row.
+        app.does(key(ArrowRight));
+        assert_eq!(app.does(key(ArrowUp)), [Msg::Level(5.5)]);
+        assert_eq!(app.does(key(ArrowDown)), [Msg::Level(4.5)]);
+        assert_eq!(app.does(key(ArrowRight)), [Msg::Save], "on, the run over");
+        assert_eq!(app.ring(), at(100.0, 20.0));
+
+        // Tab leaves it from anywhere in it, and after Escape too.
+        assert_eq!(app.to(tab(false)), at(0.0, 40.0));
+        app.does(tab(true));
+        app.does(key(ArrowRight));
+        assert_eq!(app.to(key(Escape)), None);
+        assert_eq!(app.to(key(ArrowRight)), None, "the page's");
+        assert_eq!(app.to(tab(false)), at(0.0, 40.0));
+        app.does(tab(false));
+        app.does(key(ArrowRight));
+        assert_eq!(app.to(tab(true)), at(0.0, 40.0));
+
+        // Down one column, past its slider, and on to the next.
+        app.does(tab(false));
+        app.does(tab(false));
+        assert_eq!(app.to(key(ArrowRight)), at(0.0, 80.0));
+        assert_eq!(app.to(key(ArrowDown)), at(0.0, 100.0));
+        assert_eq!(app.does(key(ArrowRight)), [Msg::Level(5.5)]);
+        assert_eq!(app.does(key(ArrowLeft)), [Msg::Level(4.5)]);
+        for (named, y) in [
+            (ArrowDown, 120.0),
+            (ArrowDown, 140.0),
+            (ArrowDown, 140.0),
+            (ArrowUp, 120.0),
+            (ArrowUp, 100.0),
+        ] {
+            assert_eq!(app.to(key(named)), at(0.0, y), "{named:?}");
+        }
+    }
+
+    /// A take's notes come after its clips in the tree, wherever they are.
+    #[test]
+    fn what_lies_on_a_timeline_is_gone_through_from_left_to_right() {
+        use iced::widget::pin;
+        let mut app = window(|| {
+            let lane = stack![
+                pin(small(1)).x(200),
+                pin(small(2)).x(0),
+                pin(small(3)).x(100)
+            ];
+            page_scope(column![timeline_of("lane", lane.height(20)), small(4)])
+        });
+        assert_eq!(app.to(tab(false)), at(0.0, 0.0));
+        for (named, x) in [
+            (Named::ArrowRight, 100.0),
+            (Named::ArrowRight, 200.0),
+            (Named::ArrowRight, 200.0),
+            (Named::ArrowLeft, 100.0),
+        ] {
+            assert_eq!(app.to(key(named)), at(x, 0.0));
+        }
+        assert_eq!(app.to(tab(false)), at(0.0, 20.0));
+        assert_eq!(app.to(tab(true)), at(0.0, 0.0));
+    }
+
+    /// From the lanes to the panel under them Tab went through all of them, and
+    /// back.
+    #[test]
+    fn f6_goes_from_panel_to_panel_and_back_to_where_one_was() {
+        use crate::ui::core::widgets::focus_ring::testing::shift;
+        // Whatever the system says of Tab.
+        for navigates in [true, false] {
+            let mut app = window(grouped);
+            focus_ring::set_navigates(navigates);
+            let (on, back) = (|| key(Named::F6), || shift(Named::F6));
+            assert_eq!(app.to(on()), at(0.0, 0.0), "from nothing: the first");
+            assert_eq!(app.to(on()), at(0.0, 20.0));
+            assert_eq!(app.to(key(Named::End)), at(100.0, 20.0));
+            assert_eq!(app.to(on()), at(0.0, 80.0));
+            assert_eq!(app.to(on()), at(0.0, 0.0), "round");
+            assert_eq!(app.to(back()), at(0.0, 80.0));
+            assert_eq!(app.to(back()), at(100.0, 20.0), "where it was");
+            app.does(key(Named::Escape));
+            assert_eq!(app.to(back()), at(0.0, 0.0), "from where Escape took it");
+        }
+        // Nobody's on a page that has none.
+        let mut app = window(form);
+        assert_eq!(app.to(key(Named::F6)), None);
+    }
+
     // --------------------------------------------------------------- menus
 
     #[test]

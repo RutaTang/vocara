@@ -10,7 +10,8 @@ use super::super::shortcuts::{shortcut, Shortcut};
 use super::*;
 use crate::ui::core::widgets::animated::testing::redraw;
 use crate::ui::core::widgets::focus_ring::{self, testing as keys};
-use crate::ui::core::widgets::focus_traversal::{page_scope, testing::ring};
+use crate::ui::core::widgets::focus_traversal::page_scope;
+use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, toward};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::song_practice_detail::view_model::playback_controller::{
     PlaybackController, PlaybackHost,
@@ -395,15 +396,23 @@ fn the_levels_in_the_timelines_headers_can_be_typed() {
 
     for (on, text) in [(bus, "-12"), (master, "-6")] {
         focus_ring::forget();
-        while !ring(|operation| ui.operate(page_scope(h.screen.view()), operation))
-            .is_some_and(|ring| ring.contains(on) && ring.height < 20.0)
-        {
-            key(&mut h, &mut ui, keys::key(Named::Tab));
-        }
+        reaches(&mut h, &mut ui, on);
         key(&mut h, &mut ui, keys::key(Named::Enter));
         types(&mut h, &mut ui, text);
     }
     assert!(close(levels(&h), (0.2512, 0.5012)), "{:?}", levels(&h));
+}
+
+/// Tab and the arrow keys, until what is at `on` has the ring.
+fn reaches(h: &mut Harness, ui: &mut LiveUi, on: Point) {
+    loop {
+        let all = stops(|operation| ui.operate(page_scope(h.screen.view()), operation));
+        let target = stop_at(&all, on);
+        if all[target].focused {
+            return;
+        }
+        key(h, ui, keys::key(toward(&all, target)));
+    }
 }
 
 /// A fader is moved with the arrow keys while the song plays, and Space, which
@@ -412,15 +421,10 @@ fn the_levels_in_the_timelines_headers_can_be_typed() {
 fn space_plays_while_a_fader_has_the_ring() {
     let mut h = Harness::open(Setup::default());
     let mut ui = LiveUi::new(h.size);
-    let mut volume = h.track("t1").volume;
-    for _ in 0..200 {
-        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
-        let _ = key(&mut h, &mut ui, keys::key(Named::ArrowLeft));
-        if h.track("t1").volume < volume {
-            volume = h.track("t1").volume;
-            break;
-        }
-    }
+    let fader = fader_at(&h, "Take 1", TAKE_FADER);
+    reaches(&mut h, &mut ui, fader);
+    let _ = key(&mut h, &mut ui, keys::key(Named::ArrowDown));
+    let volume = h.track("t1").volume;
     assert!(volume < 1.0, "the take's fader has the ring");
     assert!(plays(&key(&mut h, &mut ui, keys::key(Named::Space))));
     assert_eq!(h.track("t1").volume, volume);
