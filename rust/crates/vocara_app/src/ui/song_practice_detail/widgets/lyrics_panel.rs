@@ -83,8 +83,8 @@ use iced::widget::{
     Space,
 };
 use iced::{
-    keyboard, mouse, widget, Border, Color, Element, Event, Length, Padding, Pixels, Point,
-    Rectangle, Renderer, Task, Theme, Vector,
+    keyboard, mouse, widget, Color, Element, Event, Length, Padding, Pixels, Point, Rectangle,
+    Renderer, Task, Theme, Vector,
 };
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::lyric_line::LyricLine;
@@ -1781,28 +1781,17 @@ fn lyrics_editor<'a>(
             .on_action(Message::EditorAction)
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
-            .padding(theme::FIELD_PADDING)
+            .padding(Padding::from([if compact { 9 } else { 13 }, 15]))
             .height(Length::Fill)
             .caret_color(Studio::ACCENT)
-            .style(editor_style);
-        // The text field's well (`DESIGN.md`, Text fields): `WELL`, radius
-        // 6, an inset outline.
-        let well = container(field)
-            .padding(if compact { [3, 5] } else { [7, 5] })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| {
-                boxed(
-                    Some(Studio::WELL),
-                    radius::WELL,
-                    Some(Studio::BORDER_STRONG),
-                )
-            });
+            // Its own well, whose outline says that it has the keyboard, as
+            // every field's does.
+            .style(theme::prose_field);
         let cancel = Message::SetLyricsMode(LyricsMode::Read);
         on_escape_in_field(
             container(
                 column![
-                    well,
+                    field,
                     Space::new().height(if compact { 6 } else { 10 }),
                     row![
                         Space::new().width(Length::Fill),
@@ -1828,18 +1817,6 @@ fn lyrics_editor<'a>(
             cancel,
         )
     }))
-}
-
-/// The editor's text: `Studio.textPrimary` on the well (no fill or border of
-/// its own), the hint faint, Material's selection.
-fn editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
-    text_editor::Style {
-        background: iced::Background::Color(Color::TRANSPARENT),
-        border: Border::default(),
-        placeholder: Studio::TEXT_FAINT,
-        value: Studio::TEXT_PRIMARY,
-        selection: theme::SELECTION,
-    }
 }
 
 // ------------------------------------------------------------ the sync view

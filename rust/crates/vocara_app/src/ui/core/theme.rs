@@ -22,7 +22,7 @@ use crate::ui::core::text;
 use crate::ui::core::widgets::button;
 use iced::border::Radius;
 use iced::font::{Family, Weight};
-use iced::widget::{container, scrollable, text_input};
+use iced::widget::{container, scrollable, text_editor, text_input};
 use iced::{Background, Border, Color, Font, Padding, Shadow, Theme, Vector};
 
 /// The design system's colour tokens (`rust/DESIGN.md`, Colour tokens):
@@ -637,7 +637,31 @@ pub fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
-/// The well around a field that cannot draw its own (a multi-line editor):
+/// A multi-line field drawing its own well: [`field`]'s look for a
+/// `text_editor`.
+pub fn prose_field(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    text_editor::Style {
+        background: Background::Color(Studio::WELL),
+        border: Border {
+            color: if matches!(status, text_editor::Status::Focused { .. }) {
+                FIELD_FOCUS
+            } else {
+                Studio::BORDER_STRONG
+            },
+            width: 1.0,
+            radius: Radius::from(radius::WELL),
+        },
+        placeholder: Studio::TEXT_FAINT,
+        value: if matches!(status, text_editor::Status::Disabled) {
+            Studio::TEXT_FAINT
+        } else {
+            Studio::TEXT_PRIMARY
+        },
+        selection: SELECTION,
+    }
+}
+
+/// The well around something that is not a field but looks like one:
 /// [`field`]'s, focused or not.
 pub fn field_well(focused: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| {

@@ -22,11 +22,11 @@
 //! field's [`id`](StudioField::id) when it appears.
 
 use iced::widget::{column, container, Space};
-use iced::{widget, Background, Border, Element, Length, Padding, Pixels, Theme};
+use iced::{widget, Border, Element, Length, Padding, Pixels, Theme};
 use vocara_model::util::dart_string;
 use vocara_model::util::name::name_key;
 
-use crate::ui::core::theme::{self, font, radius, type_scale, Studio};
+use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::text_field::editor::{self as text_editor, text_editor};
@@ -205,31 +205,6 @@ fn field_error(theme: &Theme, status: widget::text_input::Status) -> widget::tex
     }
 }
 
-/// The multi-line field drawing its own well: [`theme::field`]'s look for a
-/// `text_editor` (its outline the accent at 60 % while focused).
-fn studio_editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
-    let focused = matches!(status, text_editor::Status::Focused { .. });
-    text_editor::Style {
-        background: Background::Color(Studio::WELL),
-        border: Border {
-            color: if focused {
-                theme::FIELD_FOCUS
-            } else {
-                Studio::BORDER_STRONG
-            },
-            width: 1.0,
-            radius: radius::WELL.into(),
-        },
-        placeholder: Studio::TEXT_FAINT,
-        value: if matches!(status, text_editor::Status::Disabled) {
-            Studio::TEXT_FAINT
-        } else {
-            Studio::TEXT_PRIMARY
-        },
-        selection: theme::SELECTION,
-    }
-}
-
 impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
     fn from(f: StudioField<'a, M>) -> Self {
         let enabled = f.enabled;
@@ -288,7 +263,7 @@ impl<'a, M: Clone + 'a> From<StudioField<'a, M>> for Element<'a, M> {
                         line * f32::from(max_lines.max(min_lines).max(1)) + PROSE_PADDING.y(),
                     )
                     .caret_color(Studio::ACCENT)
-                    .style(studio_editor);
+                    .style(theme::prose_field);
                 if let Some(id) = f.id {
                     editor = editor.id(id);
                 }
