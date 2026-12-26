@@ -3,6 +3,7 @@
 //! windowed streaming analyzer.
 
 use std::f64::consts::LN_10;
+use std::ops::Range;
 
 use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::{steady_frames_of, VoiceMetrics};
@@ -16,11 +17,63 @@ use super::lpc::{assign_formants, harmonic_peak, lpc_formants_padded, ordered_fo
 use super::noise::NoiseMeter;
 use super::rolling::RollingF32;
 use super::spectrogram::SpectrogramImage;
-use super::yin::yin_pitch;
+use super::yin::{quick_pitch, yin_pitch};
 use super::{
     clamp_int, db20, pad_slice_into, spectrogram_bins, stft_frame_count, AnalysisParams,
     EMIT_BLOCK, VOICED_CONFIDENCE,
 };
+
+/// The least periodicity of a frame that a second look is worth: where the
+/// pitch moves too far within the window for its periods to match, YIN gives
+/// from 0.43 for a dark voice down to 0.1 for a bright one.
+const LEAST_SMEARED: f64 = 0.1;
+
+/// How far the pitch moves in each frame that a second look fills in, in
+/// semitones: at least this on the whole, 23 a second, and never as far as
+/// that, 190 a second. The widest and fastest vibratos move by up to 90.
+const QUICK_STEP: f64 = 0.25;
+const WIDEST_STEP: f64 = 2.0;
+
+/// The runs of audible frames without a pitch whose second look ([again])
+/// leads quickly and smoothly from the pitch before them to the one after: the
+/// middle of a wide, fast vibrato's swing, which was a hole in the note. A gap
+/// that comes back to where it began stays one: it can as well be the ring of
+/// the room between two notes.
+pub(super) fn quick_moves(
+    f0: &[f32],
+    voiced: &[u8],
+    audible: &[u8],
+    again: &[bool],
+) -> Vec<Range<usize>> {
+    let mut moves = Vec::new();
+    let mut fr = 0;
+    while fr < f0.len() {
+        let from = fr;
+        while fr < f0.len() && voiced[fr] == 0 && audible[fr] == 1 && again[fr] {
+            fr += 1;
+        }
+        let filled = from..fr;
+        fr = fr.max(from + 1);
+        if filled.is_empty()
+            || filled.start == 0
+            || filled.end == f0.len()
+            || voiced[filled.start - 1] == 0
+            || voiced[filled.end] == 0
+        {
+            continue;
+        }
+        let mut steps = f0[filled.start - 1..=filled.end]
+            .windows(2)
+            .map(|pair| 12.0 * f64::from(pair[1] / pair[0]).log2());
+        let across: f64 = steps.clone().sum();
+        if across.abs() >= QUICK_STEP * (filled.len() + 1) as f64
+            && steps.all(|step| step.abs() < WIDEST_STEP)
+        {
+            moves.push(filled);
+        }
+    }
+    moves
+}
 
 /// The per-frame metrics computation and its whole-take finish, shared by
 /// the batch [`compute_voice_metrics`] and the windowed
@@ -62,12 +115,17 @@ struct MetricsPass {
     cpp: Vec<f32>,
     loudness: Vec<f32>,
     energy: Vec<f64>,
+    /// YIN's pitch, or, where that isn't a voice's, the one a second look
+    /// found ([`again`](Self::again)).
     rf0: Vec<f32>,
     rf1: Vec<f32>,
     rf2: Vec<f32>,
     rf3: Vec<f32>,
     rh1h2: Vec<f32>,
     per: Vec<f32>,
+    /// Whether the frame has a pitch only at a second look
+    /// ([`quick_pitch`]).
+    again: Vec<bool>,
 
     // Per-frame scratch, reused every frame: the Hann-windowed frame, the dB
     // spectrum mirrored for the cepstrum, the magnitude spectrum (bins
@@ -163,6 +221,7 @@ impl MetricsPass {
             rf3: cap(capacity_frames),
             rh1h2: cap(capacity_frames),
             per: cap(capacity_frames),
+            again: Vec::with_capacity(capacity_frames),
             frame: vec![0.0; fft_size],
             logmag: vec![0.0; fft_size],
             mags: vec![0.0; half + 1],
@@ -309,13 +368,18 @@ impl MetricsPass {
         // octave-robust and time-domain, with a periodicity confidence that
         // drives the voicing gate.
         let yin = yin_pitch(yin_padded, self.yin_rate);
-        self.rf0.push(yin.f0 as f32);
+        let again = (LEAST_SMEARED..VOICED_CONFIDENCE)
+            .contains(&yin.periodicity)
+            .then(|| quick_pitch(yin_padded, self.yin_rate))
+            .filter(|look| look.periodicity >= VOICED_CONFIDENCE && look.f0.is_finite());
+        let f0_hz = again.map_or(yin.f0, |look| look.f0);
+        self.rf0.push(f0_hz as f32);
         self.per.push(yin.periodicity as f32);
+        self.again.push(again.is_some());
         self.noise.add_frame(&self.frame, &self.mags, yin.f0);
 
         // H1−H2 register cue: peak dB at F0 vs at its 2nd harmonic (NaN unless
         // a clear in-band F0 whose 2nd harmonic is below Nyquist).
-        let f0_hz = yin.f0;
         self.rh1h2.push(
             if !f0_hz.is_nan() && f0_hz > 0.0 && 2.0 * f0_hz < self.sample_rate as f64 / 2.0 {
                 h1_minus_h2(&self.mags, f0_hz, self.bin_hz) as f32
@@ -360,6 +424,7 @@ impl MetricsPass {
             mut rf3,
             mut rh1h2,
             per,
+            again,
             max_energy,
             image,
             len,
@@ -381,15 +446,19 @@ impl MetricsPass {
         let gate = max_energy * 1e-3;
         for fr in 0..n_frames {
             let audible = energy[fr] >= gate;
-            let voiced = audible && f64::from(per[fr]) >= VOICED_CONFIDENCE;
             // [active] tracks audible frames (LTAS); the ring/tilt/CPP timbre
             // averages (below) use only VOICED frames.
-            if audible {
-                active[fr] = 1;
-            }
-            if voiced {
-                voiced_mask[fr] = 1;
-            } else {
+            active[fr] = u8::from(audible);
+            voiced_mask[fr] = u8::from(audible && f64::from(per[fr]) >= VOICED_CONFIDENCE);
+        }
+        // The noise shows between harmonics that stay apart: not in the frames
+        // that a second look fills in, where they sweep over it.
+        let voiced_at_once = voiced_mask.clone();
+        for frames in quick_moves(&rf0, &voiced_mask, &active, &again) {
+            voiced_mask[frames].fill(1);
+        }
+        for fr in 0..n_frames {
+            if voiced_mask[fr] == 0 {
                 rf0[fr] = f32::NAN;
                 rf1[fr] = f32::NAN;
                 rf2[fr] = f32::NAN;
@@ -469,7 +538,7 @@ impl MetricsPass {
         let snr_db = noise.snr_db(
             &loudness,
             &per,
-            &voiced_mask,
+            &voiced_at_once,
             &f0,
             sample_rate as f64 / hop as f64,
             fft_size / hop / 2,

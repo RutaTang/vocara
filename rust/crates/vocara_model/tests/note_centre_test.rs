@@ -153,6 +153,47 @@ fn what_is_sung_straight_keeps_its_own_pitch() {
     assert_untouched(&turn, "a turn");
 }
 
+/// A note so short that its vibrato swings once and a half was two or three
+/// notes: a cycle alone is as often a passing note and back. Here it is all
+/// there is between two silences.
+#[test]
+fn a_short_note_under_a_vibrato_is_at_its_centre() {
+    for extent in [0.6, 0.8, 1.0, 1.25, 1.5] {
+        for hz in [5.0, 5.5, 6.0, 7.0] {
+            let frames = (1.6 * FRAMES_PER_SECOND / hz) as usize;
+            let mut midi = vec![f64::NAN; 10];
+            midi.extend(with_vibrato(&vec![60.0; frames], extent, hz));
+            midi.extend([f64::NAN; 10]);
+            let line = centre_of(&midi);
+            for fr in 10..10 + frames {
+                let away = (line.midi[fr] - 60.0).abs();
+                let what = format!("±{extent} at {hz} Hz, frame {fr} of {frames}");
+                assert!(line.vibrato[fr], "{what}: in no vibrato");
+                assert!(away < 0.1 + 0.2 * extent, "{what}: {away} away");
+            }
+        }
+    }
+}
+
+/// The same cycle with something sung before or after it is a passing note and
+/// back, as are three quick notes between two silences, which the voice stays
+/// on, and any so slow that it had the time to.
+#[test]
+fn a_note_and_back_is_no_short_vibrato() {
+    let rest = [f64::NAN; 10];
+    let figure = |notes: &[(f64, usize)], glide| [&rest, &melody(notes, glide)[..], &rest].concat();
+    for apart in [1.0, 2.0] {
+        for frames in [7, 8, 10, 13] {
+            let quick = [(60.0, frames), (60.0 + apart, frames), (60.0, frames)];
+            assert_untouched(&figure(&quick, 3), &format!("{quick:?}"));
+        }
+        let slow = with_vibrato(&[60.0; 39], apart / 2.0, 3.9);
+        assert_untouched(&[&rest, &slow[..], &rest].concat(), "a slow one");
+        let held = [vec![60.0; 40], with_vibrato(&[60.0; 27], apart / 2.0, 5.5)].concat();
+        assert_untouched(&[&rest, &held[..], &rest].concat(), "one after a held note");
+    }
+}
+
 /// Where a trill ends and a vibrato begins: two notes a semitone or a tone
 /// apart, sung in turn, stay two while the voice stays on each for two fifths
 /// of it or more, and are a vibrato's two ends once it only swings through.

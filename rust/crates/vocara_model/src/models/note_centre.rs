@@ -13,7 +13,8 @@
 //! 1. the pitch's turning points ([`TurnFinder`]), and the cycles between
 //!    them;
 //! 2. a cycle counts when its rate, its size and its evenness are a vibrato's
-//!    ([`half_swing`]), and two or more in a row are one ([`LEAST_CYCLES`]);
+//!    ([`half_swing`]), and two or more in a row are one, or one that is all of
+//!    a short note ([`LEAST_CYCLES`]);
 //! 3. the turns of a trill look the same but for its shape: it stays on each
 //!    of its notes where a vibrato swings through ([`roundest`]). One no
 //!    quicker than a run of notes may be a trill that swings as well, and is
@@ -53,7 +54,8 @@ const WIDEST: f64 = 3.6;
 const UNEVEN: f64 = 2.5;
 
 /// The fewest cycles in a row that are a vibrato. One alone is as often a
-/// passing note and back.
+/// passing note and back, but not when it is all there is between two silences:
+/// then it is a short note, which had no time for more.
 const LEAST_CYCLES: usize = 2;
 
 /// The largest [`Cycle::shape`] of a vibrato of `hz` cycles a second. A sine's
@@ -62,9 +64,10 @@ const LEAST_CYCLES: usize = 2;
 /// VocalSet's singers hold measure up to 0.72 below 5.5 Hz and up to 0.77
 /// above, but for one of ±20 cents at 0.78. A trill that is on the move between
 /// its two notes for two fifths of the time measures 0.81 and more, for three
-/// fifths 0.75, for four fifths 0.71. So one that rests on each of its notes for some two fifths
-/// of their length or longer stays two notes in turn, however quick, and one
-/// that swings through them is a vibrato, unless it is as slow as notes are.
+/// fifths 0.75, for four fifths 0.71. So one that rests on each of its notes
+/// for some two fifths of their length or longer stays two notes in turn,
+/// however quick, and one that swings through them is a vibrato, unless it is
+/// as slow as notes are.
 fn roundest(hz: f64) -> f64 {
     let quick = ((hz - 4.8) / (5.6 - 4.8)).clamp(0.0, 1.0);
     0.735 + (0.76 - 0.735) * quick
@@ -137,8 +140,8 @@ impl CentreLine {
                 .iter()
                 .filter_map(|&midi| finder.add(midi))
                 .collect();
-            // Two cycles have four turns.
-            if turns.len() < LEAST_CYCLES + 2 {
+            // A cycle has three turns.
+            if turns.len() < 3 {
                 continue;
             }
             let pitch = Stretch::new(stretch);
@@ -372,7 +375,7 @@ impl Stretch {
             }
             let run = &cycles[first..next];
             next = next.max(first + 1);
-            if run.len() < LEAST_CYCLES {
+            if run.is_empty() {
                 continue;
             }
             let swing = Swing::of(run, frames_per_second);
@@ -383,6 +386,10 @@ impl Stretch {
                 continue;
             }
             let mut run = self.widened(run);
+            let whole_note = run.from == 0 && run.to == self.midi.len();
+            if run.cycles.len() < LEAST_CYCLES && !(whole_note && swing.hz >= SLOW_HZ) {
+                continue;
+            }
             if let Some(before) = runs.last_mut() {
                 self.part(before, &mut run);
             }

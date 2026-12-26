@@ -11,6 +11,7 @@ use vocara_model::models::voice_metrics::{
 };
 
 use super::super::lpc::ordered_formants;
+use super::super::metrics::quick_moves;
 use super::super::{
     compute_spectrogram, compute_voice_metrics, AnalysisParams, StreamingTakeAnalyzer,
 };
@@ -841,4 +842,83 @@ fn a_rooms_rumble_is_told_and_an_offset_is_not() {
     assert!(m.is_low_snr(), "a rumble: {} dB", m.snr_db);
     let m = with(&|_| 0.05);
     assert!(!m.is_low_snr(), "an offset: {} dB", m.snr_db);
+}
+
+/// In the middle of a wide, fast vibrato's swing a voice's pitch moves so far
+/// within a frame that its periods don't match, a bright voice's least of all.
+/// The frames there had no pitch, and the note was in pieces.
+#[test]
+fn a_wide_and_fast_vibrato_has_a_pitch_all_through() {
+    for (hz, extent, rate) in [
+        (80.0, 1.5, 7.5),
+        (90.0, 1.25, 6.0),
+        (110.0, 1.5, 6.0),
+        (150.0, 1.5, 7.5),
+    ] {
+        for brightness in [12, 20] {
+            // Held for a moment before and after, for a hole's ends.
+            let sung = |t: f64| {
+                let swung = (t - 0.1).clamp(0.0, 4.0 / 3.0);
+                hz * pow2(extent * (2.0 * PI * rate * swung).sin() / 12.0)
+            };
+            let voice = even_voice(1.6, &harmonics(brightness, 0.0), sung);
+            let voice: Vec<f32> = voice.iter().map(|&v| v as f32).collect();
+            let m = metrics(&voice, SR);
+            for (fr, &f0) in m.f0.iter().enumerate().take(m.frames - 4) {
+                let at = sung((fr * 512 + 1024) as f64 / SR as f64);
+                let off = 12.0 * (f64::from(f0) / at).log2();
+                assert!(
+                    off.abs() < 0.8,
+                    "{hz} Hz, ±{extent} at {rate} Hz, {brightness} harmonics, frame {fr}: {f0} Hz for {at}"
+                );
+            }
+        }
+    }
+}
+
+/// So short a look finds a pitch in a breath and in a room's ring as well:
+/// only what leads quickly from the note before to the one after is the voice.
+#[test]
+fn a_second_look_is_believed_only_between_the_pitches_it_leads_to() {
+    let moves = |midi: &[f64], unheard: &[usize], unseen: &[usize]| {
+        let hz = |m: &f64| (440.0 * pow2((m - 69.0) / 12.0)) as f32;
+        let f0: Vec<f32> = midi.iter().map(hz).collect();
+        let (all, hole) = (0..midi.len(), 2..5);
+        let voiced: Vec<u8> = all.clone().map(|i| u8::from(!hole.contains(&i))).collect();
+        let audible: Vec<u8> = all
+            .clone()
+            .map(|i| u8::from(!unheard.contains(&i)))
+            .collect();
+        let again: Vec<bool> = all.map(|i| !unseen.contains(&i)).collect();
+        let filled = quick_moves(&f0, &voiced, &audible, &again);
+        assert!(filled.iter().all(|frames| *frames == hole), "{filled:?}");
+        !filled.is_empty()
+    };
+    let swing = [56.4, 56.2, 55.6, 54.4, 53.3, 52.9, 53.0];
+    assert!(moves(&swing, &[], &[]));
+    // It may turn on the way.
+    let turning = [56.4, 56.2, 55.0, 54.0, 53.6, 53.9, 54.4];
+    assert!(moves(&turning, &[], &[]));
+
+    assert!(!moves(&swing, &[3], &[]), "silence in it");
+    assert!(!moves(&swing, &[], &[4]), "no pitch in it");
+    assert!(!moves(&swing[..5], &[], &[]), "nothing after it");
+    let octave = [48.0, 48.0, 48.3, 60.4, 48.9, 49.3, 49.3];
+    assert!(!moves(&octave, &[], &[]), "a slip of an octave");
+    let ring = [57.0, 57.0, 57.1, 57.0, 56.9, 57.1, 57.0];
+    assert!(!moves(&ring, &[], &[]), "the ring between two notes");
+    let hiss = [57.0, 57.0, 44.0, 71.0, 50.0, 64.0, 64.0];
+    assert!(!moves(&hiss, &[], &[]), "a hiss between two notes");
+}
+
+/// The noise shows in how far a pitch falls short of repeating, which a second
+/// look at a wide vibrato's swing doesn't tell from the swing.
+#[test]
+fn a_noisy_room_is_told_under_a_low_and_wide_vibrato() {
+    for (secs, rate) in [(1.0, 6.0), (1.0, 7.5), (1.5, 6.0), (1.5, 7.5)] {
+        let wide = |t: f64| 95.0 * pow2(1.5 * (2.0 * PI * rate * t).cos() / 12.0);
+        let sung = even_voice(secs, &harmonics(20, 0.0), wide);
+        let m = in_noise(&sung, |_| 0.08);
+        assert!(m.is_low_snr(), "{secs} s at {rate} Hz: {} dB", m.snr_db);
+    }
 }

@@ -221,6 +221,22 @@ fn a_quick_trill_has_a_bar_for_each_note() {
     }
 }
 
+/// Short notes one after another, each with the time for a swing and a half of
+/// a wide vibrato, were two bars each or none.
+#[test]
+fn short_notes_under_a_wide_vibrato_have_a_bar_each() {
+    let rest = [f64::NAN; 8];
+    for extent in [0.8, 1.0, 1.5] {
+        let note = with_vibrato(&[62.0; 26], extent, 5.75);
+        let sung = [&note[..], &rest, &note, &rest, &note].concat();
+        assert_eq!(
+            bars(&sung),
+            [(0, 25, 62), (34, 59, 62), (68, 93, 62)],
+            "±{extent}"
+        );
+    }
+}
+
 /// As voices swing: a vibrato that sets in after the note does, quickens
 /// from 4.5 to 6.5 Hz and swings now ±50, now ±110 cents.
 #[test]
