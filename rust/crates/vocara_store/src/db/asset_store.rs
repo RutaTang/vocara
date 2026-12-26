@@ -157,6 +157,9 @@ pub struct PoolCheck {
     /// Why a file, in use or not, could not be looked at, the first of them,
     /// if any could not.
     pub unread: Option<String>,
+    /// Whether that is so of something `unreadable` does not tell of: a file
+    /// that nothing in use has, or a folder that none of those is in.
+    pub unnamed: bool,
 }
 
 impl PoolCheck {
@@ -1686,23 +1689,37 @@ impl AssetStore {
         // can't be read, as a row has their path.
         let (mut there, mut corrupt) = (HashSet::new(), HashSet::new());
         let mut unreadable = HashSet::new();
+        // The folders that can't be opened, as those of the files' paths.
+        let mut shut: Vec<PathBuf> = Vec::new();
         let not_there = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
         let (listing, no_folder) = match list_recursive(&pool) {
             Ok(listing) => (Some(listing), false),
             Err(e) if not_there.contains(&e.kind()) => (None, true),
             Err(e) => {
                 check.not_read(&pool, &e);
+                shut.push("assets".into());
                 (None, false)
             }
         };
+        // The folder listed last, which an error right after it is of.
+        let mut entering: Option<PathBuf> = None;
         for e in listing.into_iter().flatten() {
+            let folder = entering.take();
             let e = match e {
                 Ok(e) => e,
                 Err(e) => {
-                    check.not_read(&pool, &e);
+                    check.not_read(folder.as_deref().unwrap_or(&pool), &e);
+                    match folder.as_deref().map(|f| f.strip_prefix(&self.root)) {
+                        Some(Ok(folder)) => shut.push(folder.to_path_buf()),
+                        _ => check.unnamed = true,
+                    }
                     continue;
                 }
             };
+            if e.kind == EntityKind::Directory {
+                entering = Some(e.path);
+                continue;
+            }
             if e.kind != EntityKind::File {
                 continue;
             }
@@ -1741,17 +1758,29 @@ impl AssetStore {
         // After the files: a take saved meanwhile has a file that was not
         // listed, which is looked for below, and one deleted meanwhile has no
         // row in use any more.
-        for (id, rel) in self.paths_in_use()? {
+        let mut named = HashSet::new();
+        for (id, rel, in_use) in self.paths()? {
             let Some(rel) = rel else {
-                check.missing.insert(id);
+                if in_use {
+                    check.missing.insert(id);
+                }
                 continue;
             };
-            if no_folder {
+            if !in_use {
+                if !no_folder && !there.contains(&rel) {
+                    let path = PathBuf::from(self.join_root(&rel));
+                    if let Err(e) = self.is_there(&path) {
+                        check.not_read(&path, &e);
+                        check.unnamed = true;
+                    }
+                }
+            } else if no_folder {
                 check.folder_missing = true;
             } else if corrupt.contains(&rel) {
                 check.damaged.insert(id);
             } else if unreadable.contains(&rel) {
                 check.unreadable.insert(id);
+                named.insert(rel);
             } else if !there.contains(&rel) {
                 let path = PathBuf::from(self.join_root(&rel));
                 match self.is_there(&path) {
@@ -1762,6 +1791,7 @@ impl AssetStore {
                     Err(e) => {
                         check.not_read(&path, &e);
                         check.unreadable.insert(id);
+                        named.insert(rel);
                     }
                 }
             }
@@ -1769,22 +1799,25 @@ impl AssetStore {
         if check.folder_missing {
             check.missing.clear();
         }
+        let holds_none = |folder: &PathBuf| !named.iter().any(|f| Path::new(f).starts_with(folder));
+        check.unnamed |= !unreadable.is_subset(&named) || shut.iter().any(holds_none);
         Ok(check)
     }
 
-    /// The assets in use, each with the path its file has under the root on
-    /// this device: none for one that was never here.
-    fn paths_in_use(&self) -> Result<Vec<(String, Option<String>)>> {
+    /// The assets in use and the others that are not deleted, each with the
+    /// path its file has under the root on this device, none for one that was
+    /// never here, and whether it is in use.
+    fn paths(&self) -> Result<Vec<(String, Option<String>, bool)>> {
         let named = self.named_by(Rows::InUse)?;
-        let sql = "SELECT id, local_rel_path FROM assets";
-        let mut all = self.db.query(sql, [], |r| {
-            Ok((
-                r.get::<_, String>("id")?,
-                r.get::<_, Option<String>>("local_rel_path")?,
-            ))
+        let sql = "SELECT id, local_rel_path, deleted_at IS NULL AS live FROM assets";
+        let all = self.db.query(sql, [], |r| {
+            let id = r.get::<_, String>("id")?;
+            let in_use = named.contains(&id);
+            let kept = in_use || r.get::<_, bool>("live")?;
+            let rel = r.get::<_, Option<String>>("local_rel_path")?;
+            Ok(kept.then_some((id, rel, in_use)))
         })?;
-        all.retain(|(id, _)| named.contains(id));
-        Ok(all)
+        Ok(all.into_iter().flatten().collect())
     }
 
     /// Whether the file at [path], under the root, is there. Fails when that

@@ -294,6 +294,7 @@ impl Persistence {
             folder_missing,
             unreadable,
             unread,
+            unnamed,
         } = self.assets.verify_pool_integrity()?;
         for path in &corrupt {
             log(&format!(
@@ -308,8 +309,8 @@ impl Persistence {
         report.missing = self.files_of(&missing)?;
         report.folder_missing = folder_missing;
         report.unreadable = self.files_of(&unreadable)?;
-        // Said of what nothing in use is about: the rest is named.
-        report.unverified = unread.is_some() && report.unreadable.files == 0;
+        // Said of what is not named.
+        report.unverified = unnamed || (unread.is_some() && report.unreadable.files == 0);
         Ok(())
     }
 

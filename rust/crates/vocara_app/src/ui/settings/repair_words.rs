@@ -489,10 +489,14 @@ pub fn repair_summary(report: &RepairReport) -> String {
         ));
     }
     if report.unverified {
-        said.push(
-            "Not every audio file could be read, so not all of them were checked for damage."
-                .to_string(),
-        );
+        let not_every = match report.unreadable.files {
+            0 => "Not every audio file could be read",
+            // Those are told of above.
+            _ => "Not every other audio file could be read either",
+        };
+        said.push(format!(
+            "{not_every}, so not all of them were checked for damage."
+        ));
     }
     if let Some(copy) = report.backup.as_ref().and_then(|b| b.file_name()) {
         said.push(format!(
@@ -1047,7 +1051,13 @@ mod tests {
                 (0, "The audio file of m is missing"),
                 (1, "The audio file of u can\u{2019}t be read"),
                 (2, " of d "),
-                (4, "Not every audio file could be read"),
+                (
+                    4,
+                    match has(1) {
+                        true => "Not every other audio file could be read either, so",
+                        false => "Not every audio file could be read, so",
+                    },
+                ),
             ]
             .iter()
             .filter(|(bit, _)| has(*bit))

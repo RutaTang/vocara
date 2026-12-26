@@ -1206,6 +1206,88 @@ fn a_file_or_folder_that_can_not_be_read_is_told() {
     }
 }
 
+// One that is named had the others passed over.
+#[test]
+#[cfg(unix)]
+fn what_else_can_not_be_read_is_told_beside_the_files_in_use() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let _g = shared();
+    let f = Fixture::new();
+    let [used, unused] = [("a", 1), ("b", 2)].map(|(name, byte)| {
+        let id = f.import(&f.make_src(&format!("{name}.wav"), &[byte, byte]));
+        (PathBuf::from(f.resolve(&id).unwrap()), id)
+    });
+    use_asset(&f, &used.1);
+    let check = || f.store.verify_pool_integrity().unwrap();
+    assert_eq!(check(), PoolCheck::default());
+    let folder = |of: &(PathBuf, String)| of.0.parent().unwrap().to_path_buf();
+    let named = HashSet::from([used.1.clone()]);
+
+    // Behind a link to a disk that isn't there: the one in use, then both.
+    let away = |of: &(PathBuf, String)| {
+        fs::rename(folder(of), f.root().join(&of.1)).unwrap();
+        symlink(f.root().join("no-such-disk"), folder(of)).unwrap();
+    };
+    let back = |of: &(PathBuf, String)| {
+        fs::remove_file(folder(of)).unwrap();
+        fs::rename(f.root().join(&of.1), folder(of)).unwrap();
+    };
+    away(&used);
+    assert_eq!(
+        (check().unreadable, check().unnamed),
+        (named.clone(), false)
+    );
+    away(&unused);
+    assert_eq!((check().unreadable, check().unnamed), (named.clone(), true));
+    back(&used);
+    assert_eq!(
+        (check().unreadable, check().unnamed),
+        (HashSet::new(), true)
+    );
+    back(&unused);
+    assert_eq!(check(), PoolCheck::default());
+
+    // Without leave to read them, or to open their folders. What is in one of
+    // those is known by its row, or not at all.
+    let shut = |paths: &[&Path], mode| {
+        for path in paths {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let nobodys = f.root().join("assets/zz");
+    fs::create_dir(&nobodys).unwrap();
+    shut(&[&used.0], 0o000);
+    let reads_all = fs::read(&used.0).is_ok();
+    shut(&[&used.0], 0o644);
+    if reads_all {
+        return; // As root does.
+    }
+    let (used_in, unused_in) = (folder(&used), folder(&unused));
+    for (paths, unnamed) in [
+        (vec![used.0.as_path()], false),
+        (vec![used.0.as_path(), unused.0.as_path()], true),
+        (vec![used_in.as_path()], false),
+        (vec![used_in.as_path(), unused_in.as_path()], true),
+        (vec![used.0.as_path(), nobodys.as_path()], true),
+        (vec![used.0.as_path(), unused_in.parent().unwrap()], true),
+    ] {
+        shut(&paths, 0o000);
+        let found = check();
+        shut(&paths, 0o755);
+        assert_eq!(
+            (found.unreadable, found.unnamed),
+            (named.clone(), unnamed),
+            "{paths:?}"
+        );
+        assert!(found.unread.is_some());
+    }
+    // It can be opened by its name, but not found by listing.
+    shut(&[&used_in], 0o311);
+    let found = check();
+    shut(&[&used_in], 0o755);
+    assert_eq!((found.unreadable, found.unnamed), (HashSet::new(), true));
+}
+
 #[test]
 fn a_pooled_file_whose_bytes_changed_under_its_content_address_is_reported_and_left_alone() {
     let _g = shared();

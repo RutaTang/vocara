@@ -242,6 +242,7 @@ fn put_out_of_reach(file: &Path) {
 #[test]
 #[cfg(unix)]
 fn what_a_file_that_can_not_be_read_is_of_is_named() {
+    use std::os::unix::fs::PermissionsExt;
     let m = Memory::new();
     let song = song_of(&m, "Song", 0);
     put_out_of_reach(file_of(&song.vocal_tracks[0]));
@@ -255,6 +256,20 @@ fn what_a_file_that_can_not_be_read_is_of_is_named() {
         ..RepairReport::default()
     };
     assert_eq!(repair(&m), expected);
+
+    // Another, that nothing in use has, was not said to be left unchecked.
+    let loose = m.root.join("assets/zz");
+    fs::create_dir(&loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens it all the same.
+    let shut = fs::read_dir(&loose).is_err();
+    let report = repair(&m);
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+    let expected = RepairReport {
+        unverified: shut,
+        ..expected
+    };
+    assert_eq!(report, expected);
 }
 
 // The practice alone had it, and nothing was said.
