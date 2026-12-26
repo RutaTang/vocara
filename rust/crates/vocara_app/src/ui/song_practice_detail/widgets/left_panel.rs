@@ -78,7 +78,7 @@ use super::pitch_lane::{longest_note_vibrato, pitch_in_tune_percent, pitch_notes
 use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
-use super::track_row::{bus_color, take_color};
+use super::track_row::{bus_color, take_color, MISSING_FILE};
 use super::voice_profile_view::{semitones_label, whole_dynamic_range, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
@@ -423,6 +423,8 @@ pub struct Inspector<'a> {
     pub open: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
+    /// Whether an audio file of the selected take is missing.
+    pub missing: bool,
     /// `vm.selectedBus` (shown in preference to a take).
     pub selected_bus: Option<&'a FxBus>,
     /// `vm.mixer.fxBuses`.
@@ -470,13 +472,16 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
 /// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
 /// its length and its date ("0:00" of an empty take read as a broken one:
-/// it says that it has no audio). Not a number: it read "Take N" by the take's
+/// it says that it has no audio, and one whose audio file is `missing` what
+/// its clip does). Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
-pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
+pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>, missing: bool) -> String {
     let sub = lane_names::backing_label(track).or(interpretation);
     let sub = sub.unwrap_or_default();
-    let length = if track.has_clip() {
+    let length = if missing {
+        MISSING_FILE.to_string()
+    } else if track.has_clip() {
         format_length_ms(track.duration_ms())
     } else {
         "No audio".to_string()
@@ -990,7 +995,7 @@ fn take_body<'a, M: Clone + 'a>(
             take_dot_color(track),
             &track.display_name,
             None,
-            take_subtitle(track, insp.active_interpretation),
+            take_subtitle(track, insp.active_interpretation, insp.missing),
             // The FX panel's preset row closes the block.
             !is_vocal,
         );

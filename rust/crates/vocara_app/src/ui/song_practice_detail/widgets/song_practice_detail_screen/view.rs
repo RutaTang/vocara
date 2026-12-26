@@ -427,6 +427,7 @@ impl SongPracticeDetailScreen {
         let inspector = Inspector {
             open: vm.inspector_open(),
             selected_track,
+            missing: selected_track.is_some_and(|t| t.clips.iter().any(|c| vm.is_missing(c))),
             selected_bus,
             fx_buses: &practice.fx_buses,
             takes: &practice.vocal_tracks,

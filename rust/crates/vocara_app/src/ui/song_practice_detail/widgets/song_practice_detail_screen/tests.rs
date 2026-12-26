@@ -6217,7 +6217,13 @@ fn a_take_says_that_the_backing_it_is_sung_to_has_gone() {
 fn a_clip_says_that_its_file_is_missing_while_it_is() {
     let mut setup = Setup::default();
     setup.practice.vocal_tracks = vec![without_audio(take("t1", "Take 1"))];
-    assert!(Harness::open(setup).shows(track_row::MISSING_FILE));
+    let h = Harness::open(setup);
+    assert!(h.shows(track_row::MISSING_FILE));
+    // As the inspector does.
+    let of = h.vm().practice().and_then(|p| p.active_version());
+    let take = h.vm().selected_track().expect("a take");
+    let says = left_panel::take_subtitle(&take, of.map(|v| v.name.as_str()), true);
+    assert!(h.shows(&says), "{says}");
 
     let (mut h, dir) = sung_to_a_file(|_| {});
     let (file, aside) = (dir.path().join("backing.wav"), dir.path().join("aside"));
