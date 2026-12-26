@@ -1958,3 +1958,57 @@ fn a_long_bus_and_its_copy_read_apart_in_the_inspector() {
         "the title: {shown:?}"
     );
 }
+
+// ------------------------------------------------------- from the keyboard
+
+// No key moved the inspector's volume, its pan or a send's level.
+#[test]
+fn the_keys_move_the_volume_the_pan_and_a_sends_level() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let mut take = with_sends(vocal("t1"), &["a"]);
+    (take.volume, take.pan) = (0.5, 0.0);
+    take.sends[0].level_db = -47.0;
+    let vm = Vm::new().track(take).buses(vec![bus("a", "Reverb")]);
+    let mut ui = ui();
+    let volume = bounds(&mut ui, &vm, "\u{2212}6.0 dB");
+    let right = volume.x + volume.width - FOOTER_DB_WIDTH - 10.0;
+    // The knob is the footer's third, after M and S, 10 px apart.
+    let knob = Point::new(14.0 + 2.0 * (22.0 + 10.0) + 12.0, volume.center_y());
+    let send = bounds(&mut ui, &vm, "Reverb").center_y() + 11.0 + 12.0;
+    let send = Point::new(14.0 + 62.0 + 8.0 + 20.0, send);
+
+    let mut window = Window::new(WINDOW, || page_scope(vm.view()));
+    window.reach(send);
+    let level = |sent: Vec<Message>| send_levels(&sent);
+    let near = |sent: &[f64], to: f64| matches!(sent, [at] if (at - to).abs() < 1e-4);
+    // Whole dB, as it reads; under its last, off.
+    assert!(near(&level(window.does(key(Named::ArrowUp))), -46.0));
+    assert!(near(&level(window.does(shift(Named::ArrowUp))), -42.0));
+    assert_eq!(level(window.does(key(Named::ArrowDown))), [SEND_OFF_DB]);
+    assert_eq!(level(window.does(key(Named::End))), [0.0]);
+    assert_eq!(window.wait(4 * RUN_END), [], "the key is held down");
+    window.reach(knob);
+    let mut sent = window.does(key(Named::ArrowLeft));
+    sent.extend(window.wait(10 * RUN_END));
+    let pan = Message::SetTrackPanLive {
+        track_id: "t1".into(),
+        pan: -0.01,
+    };
+    assert_eq!(sent, [pan, Message::CommitTrackVolume]);
+    window.reach(Point::new(right - 7.0, volume.center_y()));
+    let sent = window.does(key(Named::ArrowUp));
+    let [Message::SetTrackVolumeLive { volume, .. }] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(footer_db(*volume), "\u{2212}6.0 dB");
+    let sent = window.does(key(Named::Home));
+    let [Message::SetTrackVolumeLive { volume, .. }] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*volume, 0.0);
+}

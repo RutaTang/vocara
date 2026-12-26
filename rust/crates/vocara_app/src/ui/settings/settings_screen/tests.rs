@@ -807,6 +807,51 @@ fn a_double_click_resets_the_take_offset_to_zero() {
     assert!(page.shows("0 ms"));
 }
 
+/// No key moved the take offset or the monitor reverb: they go by whole ms and
+/// whole percents, as they read.
+#[test]
+fn the_keys_move_the_take_offset_and_the_reverb() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+    let mut page = Setup::new().mount();
+    page.send(Message::Choose(Choice::RecordingOffset(-7.0)));
+    page.send(Message::Choose(Choice::MonitorReverb(0.14)));
+    let place = |id: iced::widget::Id| {
+        let mut ui = page.ui();
+        let slider = ui.find(id).expect("the slider");
+        slider.bounds().center()
+    };
+    let (offset, reverb) = (place(OFFSET_SLIDER), place(REVERB_SLIDER));
+    let mut window = Window::new(TALL, || page_scope(page.screen.view()));
+    for (at, steps, end) in [
+        (
+            offset,
+            [-6.0, -8.0, 0.0].map(Choice::RecordingOffset),
+            Message::OffsetReleased,
+        ),
+        (
+            reverb,
+            [0.15, 0.13, 0.2].map(Choice::MonitorReverb),
+            Message::ReverbReleased,
+        ),
+    ] {
+        window.reach(at);
+        let keys = [
+            key(Named::ArrowRight),
+            key(Named::ArrowLeft),
+            shift(Named::ArrowRight),
+        ];
+        for (event, to) in keys.into_iter().zip(steps) {
+            assert_eq!(window.does(event), [Message::Choose(to)]);
+        }
+        window.does(up(Named::ArrowRight));
+        assert_eq!(window.wait(RUN_END), [end]);
+    }
+}
+
 /// A click on the take offset's knob, then a drag of it, put it at no offset
 /// before it moved it.
 #[test]

@@ -30,6 +30,7 @@
 //! pop-up button only looks like one; the menu it opens is its caller's.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 use std::time::Instant;
 
 use iced::alignment::{Horizontal, Vertical};
@@ -42,6 +43,7 @@ use iced::{
 };
 
 use super::each::each;
+use super::focus_ring::{even, stop, Step, Steps};
 use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
@@ -1184,6 +1186,8 @@ pub struct ThinSlider<'a, M> {
     /// What its tooltip says a double click does, if not [`RESET_HINT`]
     /// ([`ThinSlider::reset_hint`]).
     reset_hint: Option<&'static str>,
+    /// Where a key takes its value ([`ThinSlider::by_key`]).
+    next: Box<dyn Fn(f64, Step) -> f64 + 'a>,
 }
 
 /// The line a resettable slider's or knob's tooltip ends with: a double
@@ -1214,10 +1218,28 @@ pub fn thin_slider<'a, M>(
         reset: None,
         tip: None,
         reset_hint: None,
+        next: Box::new(even(0.0, 1.0, 0.01, 0.1)),
     }
 }
 
-impl<M> ThinSlider<'_, M> {
+impl<'a, M> ThinSlider<'a, M> {
+    /// Where a key takes its value (0 to 1) while it has the keyboard's ring
+    /// (`focus_ring`), if not a hundredth of the way along or a tenth: a
+    /// level's steps are in dB.
+    pub fn by_key(mut self, next: impl Fn(f64, Step) -> f64 + 'a) -> Self {
+        self.next = Box::new(next);
+        self
+    }
+
+    /// A key moves what it sets, from `least` at its left end to `most`, by
+    /// `fine` or `coarse` of it.
+    pub fn stepping(self, (least, most): (f64, f64), (fine, coarse): (f64, f64)) -> Self {
+        let next = even(least, most, fine, coarse);
+        self.by_key(move |at, step| {
+            (next(least + at * (most - least), step) - least) / (most - least)
+        })
+    }
+
     /// The knob's diameter ([`KNOB`] or [`KNOB_SMALL`]).
     pub fn knob(mut self, diameter: f32) -> Self {
         self.knob = diameter;
@@ -1289,7 +1311,14 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             (None, Some(_)) => Some(hint.to_string()),
             (tip, None) => tip,
         };
+        let on_change = Rc::new(s.on_change);
+        let by_key = on_change.clone();
+        s.on_change = Box::new(move |value| on_change(value));
+        let next = std::mem::replace(&mut s.next, Box::new(|value, _| value));
+        let steps = Steps::new(f64::from(s.value), next, move |value| by_key(value as f32))
+            .on_end(s.on_release.clone());
         let slider = each(canvas_widget(s).width(Length::Fill).height(height));
+        let slider: Element<'a, M> = stop(slider).steps(steps).into();
         match tip {
             Some(tip) => material_tooltip(slider, tip, 6.0).into(),
             None => slider,

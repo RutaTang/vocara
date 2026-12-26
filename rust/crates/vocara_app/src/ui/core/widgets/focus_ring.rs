@@ -33,7 +33,7 @@
 //! goes between text fields, as in any Mac app. The arrow keys on cards and in
 //! menus, and the keys of a control that has the ring, do not depend on it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -362,7 +362,10 @@ fn step(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<Step> {
     if modifiers.control() || modifiers.alt() || modifiers.logo() {
         return None;
     }
-    let far = modifiers.shift();
+    toward(key, modifiers.shift())
+}
+
+fn toward(key: &keyboard::Key, far: bool) -> Option<Step> {
     match key {
         keyboard::Key::Named(Named::ArrowRight | Named::ArrowUp) => {
             Some(if far { Step::FarUp } else { Step::Up })
@@ -382,10 +385,26 @@ fn step(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<Step> {
 /// while it has the ring. Each step is sent as a drag's moves are, and the run
 /// of them ends as a drag does, once ([`RUN_END`]).
 pub struct Steps<'a, M> {
+    /// The value, or the three of a handle that moves in a plane
+    /// ([`Steps::plane`]).
+    axes: Vec<Axis<'a>>,
+    on_change: Box<dyn Fn(&[f64]) -> M + 'a>,
+    on_end: Option<M>,
+}
+
+/// One value, and where a step takes it.
+pub struct Axis<'a> {
     value: f64,
     next: Box<dyn Fn(f64, Step) -> f64 + 'a>,
-    on_change: Box<dyn Fn(f64) -> M + 'a>,
-    on_end: Option<M>,
+}
+
+impl<'a> Axis<'a> {
+    pub fn new(value: f64, next: impl Fn(f64, Step) -> f64 + 'a) -> Self {
+        Self {
+            value,
+            next: Box::new(next),
+        }
+    }
 }
 
 /// How long after the last key of a run the value is saved: the run is over.
@@ -405,11 +424,48 @@ impl<'a, M> Steps<'a, M> {
         on_change: impl Fn(f64) -> M + 'a,
     ) -> Self {
         Self {
-            value,
-            next: Box::new(next),
-            on_change: Box::new(on_change),
+            axes: vec![Axis::new(value, next)],
+            on_change: Box::new(move |values| on_change(values[0])),
             on_end: None,
         }
+    }
+
+    /// What is dragged in a plane, and has a third value (an EQ band: its
+    /// gain, its frequency and its width): ↑, ↓ and the keys that go far move
+    /// `up`, ← and → `across`, and ⌥↑ and ⌥↓ `third`. All three are sent at
+    /// each step, in that order.
+    pub fn plane(
+        up: Axis<'a>,
+        across: Axis<'a>,
+        third: Axis<'a>,
+        on_change: impl Fn([f64; 3]) -> M + 'a,
+    ) -> Self {
+        Self {
+            axes: vec![up, across, third],
+            on_change: Box::new(move |values| on_change([values[0], values[1], values[2]])),
+            on_end: None,
+        }
+    }
+
+    /// Which of its values a key press moves, and how.
+    fn asked(&self, key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<(usize, Step)> {
+        use Named::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        if self.axes.len() == 1 {
+            return step(key, modifiers).map(|step| (0, step));
+        }
+        let keyboard::Key::Named(named) = key else {
+            return None;
+        };
+        if modifiers.alt() {
+            return (matches!(named, ArrowUp | ArrowDown)
+                && !modifiers.control()
+                && !modifiers.logo())
+            .then(|| toward(key, modifiers.shift()))
+            .flatten()
+            .map(|step| (2, step));
+        }
+        let across = matches!(named, ArrowLeft | ArrowRight);
+        step(key, modifiers).map(|step| (usize::from(across), step))
     }
 
     /// `value` from `least` to `most`, by `fine` or `coarse` a key. A step
@@ -422,6 +478,19 @@ impl<'a, M> Steps<'a, M> {
         on_change: impl Fn(f64) -> M + 'a,
     ) -> Self {
         Self::new(value, even(least, most, fine, coarse), on_change)
+    }
+
+    /// [`Self::even`] in steps of a hundredth and a tenth of the way from
+    /// `least` to `most`, rounded down to a 1, a 2 or a 5 of its place, and
+    /// none finer than `shown` says a value's readout shows: a key that
+    /// changes nothing one can read looks like one that does nothing.
+    pub fn by_range(
+        value: f64,
+        (least, most): (f64, f64),
+        shown: impl Fn(f64) -> f64 + 'a,
+        on_change: impl Fn(f64) -> M + 'a,
+    ) -> Self {
+        Self::new(value, by_range(least, most, shown), on_change)
     }
 
     /// What it sends once a run of keys that changed it is over (a drag's
@@ -439,16 +508,50 @@ pub fn even(least: f64, most: f64, fine: f64, coarse: f64) -> impl Fn(f64, Step)
         // Within a thousandth of a step it is on it already.
         let up = |by: f64| ((value / by + 1e-3).floor() + 1.0) * by;
         let down = |by: f64| ((value / by - 1e-3).ceil() - 1.0) * by;
-        match step {
+        let to = match step {
             Step::Up => up(fine),
             Step::Down => down(fine),
             Step::FarUp => up(coarse),
             Step::FarDown => down(coarse),
             Step::Least => least,
             Step::Most => most,
-        }
-        .clamp(least, most)
+        };
+        // Three steps of a tenth are 0.3, not 0.30000000000000004.
+        ((to * 1e9).round() / 1e9).clamp(least, most)
     }
+}
+
+/// Where a key takes a value from `least` to `most` ([`Steps::by_range`]).
+pub fn by_range(least: f64, most: f64, shown: impl Fn(f64) -> f64) -> impl Fn(f64, Step) -> f64 {
+    let hundredth = round_step((most - least) / 100.0);
+    move |value, step| {
+        // Just under a value that a step down from it leaves: 10 ms goes to
+        // 9.5, not to 9.
+        let from = match step {
+            Step::Down | Step::FarDown => value - value.abs() * 1e-6,
+            _ => value + value.abs() * 1e-6,
+        };
+        let fine = hundredth.max(shown(from));
+        even(least, most, fine, (10.0 * hundredth).max(fine))(value, step)
+    }
+}
+
+/// The 1, 2 or 5 of its place at or under `step`: 0.48 gives 0.2.
+fn round_step(step: f64) -> f64 {
+    // (Written out, so that a step is the number it reads as.)
+    let place = step.log10().floor() as i32;
+    let of = |digit: f64| {
+        if place < 0 {
+            digit / 10f64.powi(-place)
+        } else {
+            digit * 10f64.powi(place)
+        }
+    };
+    [5.0, 2.0, 1.0]
+        .into_iter()
+        .map(of)
+        .find(|round| *round <= step * (1.0 + 1e-9))
+        .unwrap_or(step)
 }
 
 /// A run of keys that has moved a value and not ended.
@@ -487,7 +590,7 @@ pub struct State {
     radius: f32,
     /// The value its keys have moved to since the last view, which may not
     /// have come round yet: two keys in one frame are two steps.
-    reached: Option<f64>,
+    reached: Option<Vec<f64>>,
     run: Option<Run>,
 }
 
@@ -614,6 +717,7 @@ pub struct Stop<'a, M> {
     place: Place,
     id: Option<Id>,
     radius: f32,
+    tells: Option<Rc<Cell<bool>>>,
 }
 
 /// `content`, a control, as a stop of the keyboard's (see the module docs):
@@ -628,6 +732,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         place: Place::Control,
         id: None,
         radius: radius::CONTROL,
+        tells: None,
     }
 }
 
@@ -681,6 +786,13 @@ impl<'a, M> Stop<'a, M> {
         self
     }
 
+    /// `has` says at every frame whether it has the ring, for what shows more
+    /// then (an EQ band's readout).
+    pub fn tells(mut self, has: Rc<Cell<bool>>) -> Self {
+        self.tells = Some(has);
+        self
+    }
+
     fn tell(&self, state: &mut State) {
         state.enabled = self.on_press.is_some() || self.steps.is_some();
         state.place = self.place;
@@ -706,13 +818,20 @@ impl<M: Clone> Stop<'_, M> {
         else {
             return false;
         };
-        if let (Some(steps), Some(step)) = (&self.steps, step(key, *modifiers)) {
-            let from = state.reached.unwrap_or(steps.value);
-            let to = (steps.next)(from, step);
+        let asked = self
+            .steps
+            .as_ref()
+            .and_then(|steps| Some((steps, steps.asked(key, *modifiers)?)));
+        if let Some((steps, (axis, step))) = asked {
+            let mut values = (state.reached.take())
+                .unwrap_or_else(|| steps.axes.iter().map(|axis| axis.value).collect());
+            let from = values[axis];
+            let to = (steps.axes[axis].next)(from, step);
             if to != from {
-                state.reached = Some(to);
-                shell.publish((steps.on_change)(to));
+                values[axis] = to;
+                shell.publish((steps.on_change)(&values));
             }
+            state.reached = Some(values);
             // A key that moves nothing, at an end, keeps a run going and
             // begins none.
             if to != from || state.run.is_some() {
@@ -763,9 +882,10 @@ impl<M: Clone> Stop<'_, M> {
         }
     }
 
-    /// Ends the run of keys once it is over: a pause after the last, or the
-    /// ring gone to something else, or the window's focus, which takes the
-    /// keys' releases with it.
+    /// Ends the run of keys once it is over: a pause after the last, or
+    /// another key, which may take the control out of the window before the
+    /// pause is; or the ring gone to something else, or the window's focus,
+    /// which takes the keys' releases with it.
     fn end_run(&self, state: &mut State, event: &Event, shell: &mut Shell<'_, M>) {
         let Some(run) = &mut state.run else {
             return;
@@ -779,6 +899,11 @@ impl<M: Clone> Stop<'_, M> {
                     };
                 }
                 false
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                let held = matches!(key, keyboard::Key::Named(Named::Shift | Named::Alt));
+                let steps = self.steps.as_ref();
+                !held && steps.is_none_or(|steps| steps.asked(key, *modifiers).is_none())
             }
             Event::Window(window::Event::Unfocused) => true,
             Event::Window(window::Event::RedrawRequested(now)) => *now >= run.ends(),
@@ -891,6 +1016,11 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
                 shell.request_redraw();
             }
             self.end_run(state, event, shell);
+            if let (Some(has), Event::Window(window::Event::RedrawRequested(_))) =
+                (&self.tells, event)
+            {
+                has.set(state.enabled && state.has_ring());
+            }
             if let Event::Keyboard(key) = event {
                 if !shell.is_event_captured()
                     && state.enabled

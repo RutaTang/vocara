@@ -308,16 +308,15 @@ use crate::ui::core::widgets::text_field;
 // ------------------------------------------------------ controls and cards
 
 mod controls {
-    use std::time::Duration;
 
     use iced::widget::{column, row, Column};
 
     use super::*;
-    use crate::ui::core::widgets::animated::testing::{Frames, MS};
+    use crate::ui::core::widgets::animated::testing::MS;
     use crate::ui::core::widgets::button::button;
     use crate::ui::core::widgets::focus_ring::testing::{key, repeat, shift, up, with};
     use crate::ui::core::widgets::focus_ring::{self, stop, Steps, RING_COLOR, RUN_END};
-    use crate::ui::core::widgets::focus_traversal::testing::ring;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Msg {
@@ -329,46 +328,9 @@ mod controls {
         Page,
     }
 
-    /// A window whose view is built anew for each event, as the app's is.
-    struct App<F> {
-        frames: Frames,
-        view: F,
-        at: Instant,
-    }
-
-    impl<F: Fn() -> Element<'static, Msg>> App<F> {
-        fn new(view: F) -> Self {
-            let mut app = Self {
-                frames: Frames::new(Size::new(400.0, 300.0)),
-                view,
-                at: Instant::now(),
-            };
-            app.wait(Duration::ZERO);
-            app
-        }
-
-        /// What `event` makes it publish.
-        fn does(&mut self, event: Event) -> Vec<Msg> {
-            crate::ui::core::widgets::pan_zoom::testing::set_event_time(Some(self.at));
-            self.frames
-                .frame_messages((self.view)(), &[event], self.at)
-                .1
-        }
-
-        fn wait(&mut self, time: Duration) -> Vec<Msg> {
-            self.at += time;
-            self.frames.frame_messages((self.view)(), &[], self.at).1
-        }
-
-        fn ring(&mut self) -> Option<Rectangle> {
-            ring(|operation| self.frames.operate((self.view)(), operation))
-        }
-
-        /// The key pressed, and where the ring is after it.
-        fn to(&mut self, event: Event) -> Option<Rectangle> {
-            self.does(event);
-            self.ring()
-        }
+    /// A window of 400 × 300 that shows `view`.
+    fn window<F: Fn() -> Element<'static, Msg>>(view: F) -> Window<F> {
+        Window::new(Size::new(400.0, 300.0), view)
     }
 
     fn press() -> Event {
@@ -412,7 +374,7 @@ mod controls {
 
     #[test]
     fn tab_stops_on_buttons_and_fields_and_space_and_return_press_what_has_the_ring() {
-        let mut app = App::new(form);
+        let mut app = window(form);
         assert_eq!(app.ring(), None, "none until the keyboard is used");
         assert_eq!(app.does(key(Named::Space)), [], "Space is not a button's");
         assert_eq!(app.to(tab(false)), at(0.0, 0.0));
@@ -434,7 +396,7 @@ mod controls {
     // answered what the first one opened, or pressed it over and over.
     #[test]
     fn a_key_held_down_presses_once() {
-        let mut app = App::new(form);
+        let mut app = window(form);
         app.does(tab(false));
         assert_eq!(app.does(key(Named::Space)), [Msg::Press(0)]);
         assert_eq!(app.does(repeat(Named::Space)), []);
@@ -447,7 +409,7 @@ mod controls {
 
     #[test]
     fn the_ring_goes_at_a_press_of_the_pointer_and_at_escape_and_a_click_gives_none() {
-        let mut app = App::new(form);
+        let mut app = window(form);
         app.does(tab(false));
         assert!(app.ring().is_some());
         app.frames.point_at(Point::new(300.0, 250.0));
@@ -471,7 +433,7 @@ mod controls {
     // fields, as in its other apps.
     #[test]
     fn tab_keeps_to_text_fields_where_the_system_says_so() {
-        let mut app = App::new(form);
+        let mut app = window(form);
         focus_ring::set_navigates(false);
         assert_eq!(app.to(tab(false)), None);
         assert_eq!(app.does(typed("x")), [Msg::Typed("x".into())]);
@@ -482,8 +444,8 @@ mod controls {
     #[test]
     fn the_ring_is_drawn_round_what_has_it() {
         let view = || page_scope(container(small(0)).padding(20));
-        let mut app = App::new(view);
-        let ringed = |app: &App<_>| {
+        let mut app = window(view);
+        let ringed = |app: &Window<_>| {
             // Left of the button, above it, and over its middle.
             [(18.0, 30.0), (40.0, 18.0), (40.0, 30.0)].map(|(x, y)| {
                 let drawn = app.frames.pixel(Point::new(x, y));
@@ -516,7 +478,7 @@ mod controls {
                     .height(100),
             )
         };
-        let mut app = App::new(view);
+        let mut app = window(view);
         let window = Rectangle::with_size(Size::new(200.0, 100.0));
         for (event, name) in [(tab(false), "on"), (tab(true), "back")] {
             for i in 0..9 {
@@ -538,7 +500,7 @@ mod controls {
     fn what_comes_up_takes_the_ring_and_gives_it_back_as_it_goes() {
         let over = std::rc::Rc::new(std::cell::Cell::new(Over::Nothing));
         let shown = over.clone();
-        let mut app = App::new(move || {
+        let mut app = window(move || {
             let first = if shown.get() == Over::Gone {
                 Space::new().into()
             } else {
@@ -585,7 +547,7 @@ mod controls {
         let over = std::rc::Rc::new(std::cell::Cell::new(4));
         let shown = over.clone();
         let mut app =
-            App::new(move || page_scope(Column::with_children((0..shown.get()).map(small))));
+            window(move || page_scope(Column::with_children((0..shown.get()).map(small))));
         for _ in 0..3 {
             app.does(tab(false));
         }
@@ -609,7 +571,7 @@ mod controls {
     fn the_keys_step_a_value_that_has_the_ring_and_save_it_once_at_the_end() {
         let value = std::rc::Rc::new(std::cell::Cell::new(4.2));
         let shown = value.clone();
-        let mut app = App::new(move || page_scope(slider(shown.get())));
+        let mut app = window(move || page_scope(slider(shown.get())));
         // Not without the ring, whatever the pointer is over.
         app.frames.point_at(Point::new(10.0, 10.0));
         assert_eq!(app.does(key(Named::ArrowRight)), []);
@@ -634,12 +596,14 @@ mod controls {
         assert_eq!(keys(key(Named::PageDown)), [Msg::Level(6.0)]);
         assert_eq!(keys(key(Named::Home)), [Msg::Level(0.0)]);
         assert_eq!(keys(key(Named::End)), [Msg::Level(10.0)]);
-        // A shortcut's, with ⌘.
+        // A shortcut's, with ⌘, and the page's; the run is saved before it.
         let command = with(Named::ArrowLeft, keyboard::Modifiers::LOGO, false);
-        assert_eq!(keys(command), []);
-        assert_eq!(keys(key(Named::Space)), [], "the page's");
+        assert_eq!(keys(command), [Msg::Save]);
+        assert_eq!(keys(key(Named::Space)), []);
         // Saved once, when the run is over.
-        app.does(up(Named::End));
+        assert_eq!(keys(key(Named::ArrowLeft)), [Msg::Level(9.5)]);
+        assert_eq!(keys(key(Named::ArrowRight)), [Msg::Level(10.0)]);
+        app.does(up(Named::ArrowRight));
         assert_eq!(app.wait(RUN_END - MS), []);
         assert_eq!(app.wait(MS), [Msg::Save]);
         assert_eq!(app.wait(RUN_END), []);
@@ -651,26 +615,30 @@ mod controls {
 
     #[test]
     fn a_run_of_keys_ends_as_the_ring_goes() {
-        let mut app = App::new(|| page_scope(column![slider(4.0), small(1)]));
+        let mut app = window(|| page_scope(column![slider(4.0), small(1)]));
         app.does(tab(false));
         assert_eq!(app.does(key(Named::ArrowRight)), [Msg::Level(4.5)]);
-        let mut left = app.does(tab(false));
-        left.extend(app.wait(MS));
-        assert_eq!(left, [Msg::Save]);
+        assert_eq!(app.does(tab(false)), [Msg::Save]);
         app.does(tab(true));
         assert_eq!(app.does(key(Named::ArrowRight)), [Msg::Level(4.5)]);
         let away = Event::Window(window::Event::Unfocused);
         assert_eq!(app.does(away), [Msg::Save]);
+        // Another key may be a shortcut that takes the slider away; ⇧ only
+        // says how far the next goes.
+        assert_eq!(app.does(key(Named::ArrowRight)), [Msg::Level(4.5)]);
+        assert_eq!(app.does(key(Named::Shift)), []);
+        assert_eq!(app.does(shift(Named::ArrowRight)), [Msg::Level(6.0)]);
+        assert_eq!(app.does(key(Named::F5)), [Msg::Save]);
     }
 
     // Two keys handled before the view has come round with the first one's
     // value are two steps.
     #[test]
     fn two_keys_in_one_frame_are_two_steps() {
-        let mut app = App::new(|| page_scope(slider(4.0)));
+        let mut app = window(|| page_scope(slider(4.0)));
         app.does(tab(false));
         let both = [key(Named::ArrowRight), repeat(Named::ArrowRight)];
-        let (_, sent) = app.frames.frame_messages((app.view)(), &both, app.at);
+        let sent = app.all(&both);
         assert_eq!(sent, [Msg::Level(4.5), Msg::Level(5.0)]);
     }
 
@@ -717,7 +685,7 @@ mod controls {
     }
 
     /// Which card has the ring.
-    fn card<F: Fn() -> Element<'static, Msg>>(app: &mut App<F>) -> Option<usize> {
+    fn card<F: Fn() -> Element<'static, Msg>>(app: &mut Window<F>) -> Option<usize> {
         let sent = app.does(key(Named::Enter));
         match sent.as_slice() {
             [] => None,
@@ -730,7 +698,7 @@ mod controls {
     fn the_arrow_keys_move_between_cards_by_rows_and_columns() {
         // Whatever the system says of Tab.
         for navigates in [true, false] {
-            let mut app = App::new(carded);
+            let mut app = window(carded);
             focus_ring::set_navigates(navigates);
             assert_eq!(app.ring(), None, "none is chosen");
             assert_eq!(app.does(key(Named::Space)), [Msg::Page]);
@@ -762,7 +730,7 @@ mod controls {
 
     #[test]
     fn the_arrow_keys_go_on_from_the_trash_of_a_card_and_are_a_fields_while_it_is_typed_in() {
-        let mut app = App::new(carded);
+        let mut app = window(carded);
         app.does(tab(false));
         app.does(key(Named::ArrowDown));
         assert_eq!(app.does(typed("x")).len(), 1, "the field's still");
@@ -782,7 +750,7 @@ mod controls {
     fn a_menu_opened_from_the_keyboard_has_the_ring_on_its_first_row_and_takes_the_arrows() {
         let open = std::rc::Rc::new(std::cell::Cell::new(false));
         let shown = open.clone();
-        let mut app = App::new(move || {
+        let mut app = window(move || {
             let menu: Element<'_, Msg> = if shown.get() {
                 // A row, two swatches side by side, a row.
                 menu_scope(

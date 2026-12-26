@@ -693,6 +693,30 @@ fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline()
     );
 }
 
+// No key moved it.
+#[test]
+fn the_keys_move_the_zoom_slider() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let p = practice(&["t1"], "Hai Kuo");
+    let zoom_in = bounds_of(&mut pump(bar(&p)), "Zoom in");
+    let mut window = Window::new(WINDOW, || page_scope(detail_transport_bar(bar(&p))));
+    window.reach(Point::new(zoom_in.x - 6.0 - 20.0, zoom_in.center_y()));
+    let mut zoomed = |named| match &window.does(key(named))[..] {
+        [Message::SetTimelineZoomLive(to)] => *to,
+        other => panic!("{other:?}"),
+    };
+    assert!((zoomed(Named::ArrowRight) - 0.52).abs() < 1e-6);
+    assert!((zoomed(Named::PageDown) - 0.4).abs() < 1e-6);
+    assert_eq!(zoomed(Named::Home), 0.0);
+    window.does(up(Named::Home));
+    assert_eq!(window.wait(RUN_END), [Message::CommitTimelineZoom]);
+}
+
 #[test]
 fn the_zoom_slider_maps_its_width_onto_zero_to_one() {
     let value = |dx: f32| thin_slider_value(dx, ZOOM_SLIDER_WIDTH, ZOOM_KNOB);

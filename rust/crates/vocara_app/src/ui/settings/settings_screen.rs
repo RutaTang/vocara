@@ -1895,6 +1895,7 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     )
     .origin(at(0.0))
     .reset_to(at(0.0))
+    .stepping((lo, hi), (1.0, 10.0))
     .tip(OFFSET_TIP);
     let slider = container(slider).id(OFFSET_SLIDER).width(Length::Fill);
     container(

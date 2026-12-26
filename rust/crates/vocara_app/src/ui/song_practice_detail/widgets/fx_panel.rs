@@ -77,13 +77,16 @@ pub mod eq;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use iced::alignment::Vertical;
 use iced::border::Radius;
 use iced::widget::canvas::{self, Frame, Geometry, Path};
-use iced::widget::{canvas as canvas_widget, column, container, row, Column, Space};
+use iced::widget::{
+    canvas as canvas_widget, column, container, pin, responsive, row, stack, Column, Space,
+};
 use iced::{
     mouse, window, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
 };
@@ -106,6 +109,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::{stop, Steps};
 use crate::ui::core::widgets::gesture::pointer;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -1230,6 +1234,19 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
     minus_sign(label)
 }
 
+/// The least change of a parameter at `v` that its readout shows
+/// ([`fx_value_label`]).
+fn fx_shown(v: f64, unit: &str) -> f64 {
+    match unit {
+        ":1" | "dB" => 0.1,
+        "Hz" if v >= 1000.0 => 100.0,
+        "Hz" if v < 1.0 => 0.01,
+        "Hz" | "ms" if v < 10.0 => 0.1,
+        "Hz" | "ms" => 1.0,
+        _ => 0.01,
+    }
+}
+
 /// `_slider`: a parameter row (`controls::parameter_row`) — the 62 px
 /// label, the thin slider, the value in its 54 px column. Build with
 /// [`fx_slider`]; [`FxSliderRow::reset_to`] gives it a double click's value.
@@ -1256,7 +1273,7 @@ fn fx_slider<'a>(
             min,
             max,
             reset: None,
-            on_changed: Box::new(on_changed),
+            on_changed: Rc::new(on_changed),
             on_commit: Message::CommitFx,
         },
     }
@@ -1275,16 +1292,27 @@ impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
     fn from(row: FxSliderRow<'a>) -> Self {
         let value = fx_value_label(row.slider.value, row.unit);
         let resets = row.slider.reset.is_some();
+        let FxSlider { min, max, .. } = row.slider;
+        let unit = row.unit;
+        let on_changed = row.slider.on_changed.clone();
+        let steps = Steps::by_range(
+            row.slider.value,
+            (min, max),
+            move |v| fx_shown(v, unit),
+            move |v| on_changed(v),
+        )
+        .on_end(row.slider.on_commit.clone());
         let slider = each(
             canvas_widget(row.slider)
                 .width(Length::Fill)
                 .height(SLIDER_HEIGHT),
         );
+        let slider = stop(slider).steps(steps);
         // A double click's reset, said as every resettable slider says it.
         let slider: Element<'a, Message> = if resets {
             material_tooltip(slider, with_reset_hint(row.label), 6.0).into()
         } else {
-            slider
+            slider.into()
         };
         parameter_row(row.label, slider, value)
     }
@@ -1313,7 +1341,7 @@ struct FxSlider<'a> {
     min: f64,
     max: f64,
     reset: Option<f64>,
-    on_changed: Box<dyn Fn(f64) -> Message + 'a>,
+    on_changed: Rc<dyn Fn(f64) -> Message + 'a>,
     on_commit: Message,
 }
 
@@ -1366,7 +1394,7 @@ impl canvas::Program<Vec<Message>> for FxSlider<'_> {
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let released = state.grip.release()?;
-                let reset = self.reset.map(&self.on_changed);
+                let reset = self.reset.map(&*self.on_changed);
                 let messages = released.messages(reset, self.on_commit.clone());
                 Some(canvas::Action::publish(messages).and_capture())
             }
@@ -1410,21 +1438,49 @@ impl canvas::Program<Vec<Message>> for FxSlider<'_> {
     }
 }
 
-/// The interactive EQ, as wide as the module and [`EQ_HEIGHT`] tall.
+/// The interactive EQ, as wide as the module and [`EQ_HEIGHT`] tall. Each
+/// band is a stop of the keyboard's (`focus_ring`), where its dot is: ← and →
+/// move it by frequency, ↑ and ↓ by gain, and ⌥↑ and ⌥↓ narrow and widen it,
+/// as the pointer's drag and the wheel do.
 fn eq_graph<'a>(
     fx: Rc<TrackFx>,
     input: Option<EqInput<'a>>,
     on_changed: impl Fn(usize, EqBand) -> Message + 'a,
 ) -> Element<'a, Message> {
+    let on_changed: Rc<dyn Fn(usize, EqBand) -> Message + 'a> = Rc::new(on_changed);
+    let ringed: Rc<[Rc<Cell<bool>>]> = fx.eq.iter().map(|_| Rc::default()).collect();
     let graph = canvas_widget(OwnedEq {
-        fx,
+        fx: fx.clone(),
         input,
-        on_changed: Box::new(on_changed),
+        on_changed: on_changed.clone(),
+        ringed: ringed.clone(),
     })
     .width(Length::Fill)
     .height(EQ_HEIGHT);
-    material_tooltip(each(graph), EQ_TIP, 6.0).into()
+    let bands = responsive(move |size| {
+        let band = |(i, band): (usize, &EqBand)| {
+            let dot = eq::band_dot(
+                band,
+                f64::from(size.width),
+                eq::plot_height(f64::from(EQ_HEIGHT)),
+            );
+            let (band, on_changed) = (*band, on_changed.clone());
+            let steps = eq::band_steps(band, move |band| on_changed(i, band));
+            let r = EQ_BAND_RING / 2.0;
+            let target = stop(Space::new().width(EQ_BAND_RING).height(EQ_BAND_RING))
+                .steps(steps.on_end(Message::CommitFx))
+                .radius(r)
+                .tells(ringed[i].clone());
+            pin(target).x(dot.x as f32 - r).y(dot.y as f32 - r).into()
+        };
+        stack(fx.eq.iter().enumerate().map(band)).into()
+    });
+    let graph = stack![each(graph), bands].height(EQ_HEIGHT);
+    material_tooltip(graph, EQ_TIP, 6.0).into()
 }
+
+/// How far across the keyboard's ring goes round a band's dot.
+const EQ_BAND_RING: f32 = 12.0;
 
 /// The EQ graph's tooltip: what a drag does there and, as on every control
 /// that has one, a double click.
@@ -1434,7 +1490,10 @@ pub const EQ_TIP: &str = "Drag a band to move it\nDouble-click it to reset its g
 struct OwnedEq<'a> {
     fx: Rc<TrackFx>,
     input: Option<EqInput<'a>>,
-    on_changed: Box<dyn Fn(usize, EqBand) -> Message + 'a>,
+    on_changed: Rc<dyn Fn(usize, EqBand) -> Message + 'a>,
+    /// Whether each band has the keyboard's ring, which shows its readout as
+    /// a drag does.
+    ringed: Rc<[Rc<Cell<bool>>]>,
 }
 
 impl OwnedEq<'_> {
@@ -1445,6 +1504,7 @@ impl OwnedEq<'_> {
             input: self.input,
             on_changed: Box::new(|i, band| (self.on_changed)(i, band)),
             on_commit: Message::CommitFx,
+            ringed: self.ringed.iter().position(|band| band.get()),
         }
     }
 }

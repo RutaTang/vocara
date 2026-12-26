@@ -97,13 +97,15 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::{even, stop, Step, Steps};
 use crate::ui::core::widgets::gesture::{drag_from, is_reset, pointer, tap_time};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::{Drawn, KeyedCache};
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, minus_sign, signed_fixed, studio_pan_knob, FADER_TIP, PAN_KNOB_SIZE,
+    fader_db, level_step, minus_sign, signed_fixed, studio_pan_knob, FADER_TIP, LEVEL_STEPS,
+    PAN_KNOB_SIZE,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -729,18 +731,24 @@ fn fader_meters<'a>(
     input: Option<FaderInput<'a>>,
 ) -> Element<'a, Message> {
     let width = fader_meters_width(meters.len());
-    let tip = input.as_ref().map(|input| with_reset_hint(input.tip));
+    let value = value.clamp(0.0, 1.0);
+    let used = input.as_ref().map(|input| {
+        let on_changed = input.on_changed.clone();
+        let steps = Steps::new(value, input.next, move |level| on_changed(level))
+            .on_end(input.on_change_end.clone());
+        (steps, with_reset_hint(input.tip))
+    });
     let fader = each(
         canvas_widget(VerticalFader {
-            value: value.clamp(0.0, 1.0),
+            value,
             meters,
             input,
         })
         .width(width)
         .height(Length::Fill),
     );
-    match tip {
-        Some(tip) => material_tooltip(fader, tip, 6.0).into(),
+    match used {
+        Some((steps, tip)) => material_tooltip(stop(fader).steps(steps), tip, 6.0).into(),
         None => fader,
     }
 }
@@ -760,6 +768,19 @@ pub fn fader_meters_width(meters: usize) -> f32 {
 /// A stereo channel's meters, at rest: the engine reports no per-channel
 /// level, so a take's, a bus's and the master's meters stand empty.
 const STEREO_AT_REST: [f32; 2] = [0.0, 0.0];
+
+/// Where a key takes the record gain's fader from position `at`: by as much
+/// in dB as a level's.
+fn record_gain_step(at: f64, step: Step) -> f64 {
+    let (fine, coarse) = LEVEL_STEPS;
+    let next = even(
+        AppSettingsService::RECORD_GAIN_MIN_DB,
+        AppSettingsService::RECORD_GAIN_MAX_DB,
+        fine,
+        coarse,
+    );
+    record_gain_position(next(record_gain_at(at), step))
+}
 
 /// `_Channel`: a take's strip. A right click opens its menu (delete).
 fn track_channel<'a>(
@@ -836,12 +857,13 @@ fn track_channel<'a>(
                     t.volume,
                     STEREO_AT_REST.to_vec(),
                     Some(FaderInput {
-                        on_changed: Box::new(move |volume| Message::SetTrackVolumeLive {
+                        on_changed: Rc::new(move |volume| Message::SetTrackVolumeLive {
                             id: id.to_string(),
                             volume,
                         }),
                         on_change_end: Message::CommitTrackVolume,
                         reset: 1.0,
+                        next: level_step,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -949,12 +971,13 @@ fn bus_channel<'a>(
                     b.volume,
                     STEREO_AT_REST.to_vec(),
                     Some(FaderInput {
-                        on_changed: Box::new(move |volume| Message::SetBusVolumeLive {
+                        on_changed: Rc::new(move |volume| Message::SetBusVolumeLive {
                             id: id.to_string(),
                             volume,
                         }),
                         on_change_end: Message::CommitFx,
                         reset: 1.0,
+                        next: level_step,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -1081,9 +1104,10 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
                     value,
                     STEREO_AT_REST.to_vec(),
                     Some(FaderInput {
-                        on_changed: Box::new(|gain| Message::SetMasterVolumeLive { gain }),
+                        on_changed: Rc::new(|gain| Message::SetMasterVolumeLive { gain }),
                         on_change_end: Message::CommitMasterVolume,
                         reset: 1.0,
+                        next: level_step,
                         tip: FADER_TIP,
                     }),
                 ),
@@ -1222,13 +1246,14 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                     record_gain_position(mic.record_gain_db),
                     vec![mic.input_level as f32],
                     Some(FaderInput {
-                        on_changed: Box::new(|p| Message::SetRecordGainDbLive {
+                        on_changed: Rc::new(|p| Message::SetRecordGainDbLive {
                             db: record_gain_at(p),
                         }),
                         on_change_end: Message::CommitAudioGains,
                         // Back to the gain a new library starts with: 0 dB
                         // is the bottom of its travel, and read as off.
                         reset: record_gain_position(AppSettingsService::DEFAULT_RECORD_GAIN_DB),
+                        next: record_gain_step,
                         tip: RECORD_GAIN_TIP,
                     }),
                 ),
@@ -1245,6 +1270,10 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
 /// How many pixels of horizontal drag sweep the monitor knob over its whole
 /// range.
 pub const LEVEL_DRAG_PIXELS: f64 = 160.0;
+
+/// How far a key turns the monitor knob, fine and coarse: what it reads as 1 %
+/// and 10 %.
+const MONITOR_STEPS: (f64, f64) = (0.01, 0.1);
 
 /// The level a drag reaches from `from` after a horizontal move of `dx`.
 pub fn level_after_drag(from: f64, dx: f64) -> f64 {
@@ -1268,7 +1297,10 @@ fn level_knob<'a>(value: f64, readout: String, enabled: bool) -> Element<'a, Mes
         .height(PAN_KNOB_SIZE),
     );
     let knob: Element<'a, Message> = if enabled {
-        knob
+        let set = |gain| Message::SetMonitorGainLive { gain };
+        let steps = Steps::even(value.clamp(0.0, 1.0), (0.0, 1.0), MONITOR_STEPS, set)
+            .on_end(Message::CommitAudioGains);
+        stop(knob).steps(steps).into()
     } else {
         opacity_layer(0.35, knob).into()
     };
@@ -1516,11 +1548,14 @@ struct VerticalFader<'a> {
 }
 
 struct FaderInput<'a> {
-    on_changed: Box<dyn Fn(f64) -> Message + 'a>,
+    on_changed: Rc<dyn Fn(f64) -> Message + 'a>,
     on_change_end: Message,
     /// The position a double click resets to: 0 dB for a level, the
     /// record gain a new library starts with for the Input's.
     reset: f64,
+    /// Where a key takes the position it is at while it has the keyboard's
+    /// ring (`focus_ring`).
+    next: fn(f64, Step) -> f64,
     /// What it sets, its tooltip's first line (the reset said after).
     tip: &'static str,
 }

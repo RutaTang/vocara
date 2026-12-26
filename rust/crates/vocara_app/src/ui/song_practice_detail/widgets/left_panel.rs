@@ -92,7 +92,9 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
-use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
+use crate::ui::core::widgets::studio_controls::{
+    fader_db, level_step, minus_sign, studio_pan_knob, FADER_TIP,
+};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::song_practice_detail::lane_names;
@@ -512,6 +514,13 @@ pub fn fmt_send_db(db: f64) -> String {
     }
 }
 
+/// The bottom of a send's fader, where it is off.
+const SEND_LEAST_DB: f64 = -48.0;
+
+/// How far a key moves a send's fader, in dB, fine and coarse: it reads whole
+/// ones.
+const SEND_STEPS: (f64, f64) = (1.0, 6.0);
+
 /// The send level at fader position `v`: -48 dB to 0 dB, and the bottom
 /// off. The bottom sent at -48 dB under a "-∞" label, so a send pulled all
 /// the way down still fed the bus — audible through its compression or
@@ -520,13 +529,13 @@ pub fn send_level_at(v: f64) -> f64 {
     if v <= 0.0 {
         SEND_OFF_DB
     } else {
-        v * 48.0 - 48.0
+        SEND_LEAST_DB - v * SEND_LEAST_DB
     }
 }
 
 /// Where a send's fader sits for its level.
 pub fn send_fader_value(level_db: f64) -> f64 {
-    ((level_db + 48.0) / 48.0).clamp(0.0, 1.0)
+    ((level_db - SEND_LEAST_DB) / -SEND_LEAST_DB).clamp(0.0, 1.0)
 }
 
 /// Whether a send into `bus` would feed it a second time: a slot already
@@ -1291,6 +1300,7 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 on(channel.mix_commit()),
             )
             .reset_to(1.0)
+            .by_key(level_step)
             .tip(FADER_TIP),
         )
         .width(Length::Fill),
@@ -1488,6 +1498,7 @@ fn routing_rows<'a, M: Clone + 'a>(
             on(Message::CommitFx),
         )
         .reset_to(send_fader_value(0.0) as f32)
+        .stepping((SEND_LEAST_DB, 0.0), SEND_STEPS)
         .tip(SEND_LEVEL_TIP)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))

@@ -905,7 +905,98 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
 /// scope: each takes what runs an operation over the window's widgets.
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::time::{Duration, Instant};
+
+    use iced::Point;
+
     use super::*;
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use crate::ui::core::widgets::pan_zoom::testing::set_event_time;
+
+    /// A window whose view is built anew for each event, as the app's is, and
+    /// which is used from the keyboard.
+    pub struct Window<F> {
+        pub frames: Frames,
+        view: F,
+        at: Instant,
+    }
+
+    impl<F> Window<F> {
+        pub fn new<'a, M: 'a>(size: Size, view: F) -> Self
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            let mut window = Self {
+                frames: Frames::new(size),
+                view,
+                at: Instant::now(),
+            };
+            window.wait(Duration::ZERO);
+            window
+        }
+
+        /// What `event` makes it publish.
+        pub fn does<'a, M: 'a>(&mut self, event: Event) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.all(&[event])
+        }
+
+        /// What `events`, all come before the view is built anew, make it
+        /// publish.
+        pub fn all<'a, M: 'a>(&mut self, events: &[Event]) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            set_event_time(Some(self.at));
+            self.frames.frame_messages((self.view)(), events, self.at).1
+        }
+
+        /// What it publishes by itself, `time` later.
+        pub fn wait<'a, M: 'a>(&mut self, time: Duration) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.at += time;
+            self.all(&[])
+        }
+
+        /// What the ring goes round.
+        pub fn ring<'a, M: 'a>(&mut self) -> Option<Rectangle>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            ring(|operation| self.frames.operate((self.view)(), operation))
+        }
+
+        /// The key pressed, and where the ring is after it.
+        pub fn to<'a, M: 'a>(&mut self, event: Event) -> Option<Rectangle>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.does(event);
+            self.ring()
+        }
+
+        /// Tab, until what is drawn at `at` has the ring.
+        pub fn reach<'a, M: 'a>(&mut self, at: Point)
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            let mut seen = Vec::new();
+            loop {
+                let ring = self.to(focus_ring::testing::key(Named::Tab));
+                let Some(ring) = ring.filter(|ring| !seen.contains(ring)) else {
+                    panic!("Tab goes round {seen:?}, and not to {at:?}");
+                };
+                if ring.contains(at) {
+                    return;
+                }
+                seen.push(ring);
+            }
+        }
+    }
 
     /// What the ring goes round, where it is drawn.
     pub fn ring(mut operate: impl FnMut(&mut dyn Operation)) -> Option<Rectangle> {

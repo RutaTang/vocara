@@ -88,6 +88,8 @@ pub const CENTER_GAP: f32 = 8.0;
 pub const ZOOM_SLIDER_WIDTH: f32 = 92.0;
 const ZOOM_SLIDER_HEIGHT: f32 = 16.0;
 pub const ZOOM_KNOB: f32 = 12.0;
+/// How far a key moves the zoom slider along its track, fine and coarse.
+const ZOOM_STEPS: (f64, f64) = (0.02, 0.1);
 
 /// The zoom slider's tooltip: what it is, then what its double click does.
 pub const ZOOM_TIP: &str = "Zoom";
@@ -388,6 +390,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
             .knob(ZOOM_KNOB)
             .height(ZOOM_SLIDER_HEIGHT)
             .reset_to(0.0)
+            .stepping((0.0, 1.0), ZOOM_STEPS)
             .tip(ZOOM_TIP)
             .reset_hint(ZOOM_RESET_HINT),
         )
