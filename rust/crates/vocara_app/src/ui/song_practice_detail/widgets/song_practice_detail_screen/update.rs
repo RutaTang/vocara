@@ -2368,9 +2368,9 @@ impl SongPracticeDetailScreen {
         }
     }
 
-    /// Scrolls to the take `id` just added: by the button, by REC, which
-    /// recorded where nothing showed it, or the first that files imported at
-    /// once make. Once, as it comes, so a scroll of the user's after it stays;
+    /// Scrolls to the take `id` just added: by the button, as another's copy
+    /// or its second half, by REC, which recorded where nothing showed it, or
+    /// the first that files imported at once make. Once, as it comes, so a scroll of the user's after it stays;
     /// and never under a lane they are dragging.
     fn take_added(&mut self, id: &str, imported: bool, step: &mut Step) {
         // The user's own can come between those of a drop.

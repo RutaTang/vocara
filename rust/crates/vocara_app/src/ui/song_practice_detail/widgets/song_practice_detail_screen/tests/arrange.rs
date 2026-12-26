@@ -2533,6 +2533,42 @@ fn a_take_added_while_files_are_imported_scrolls_into_view() {
     }
 }
 
+// A copy of the last take in view came in below what the lanes show, with
+// "Take duplicated." to say so and nothing to see; a split's second half too,
+// with nothing said.
+#[test]
+fn a_copy_and_the_second_half_of_a_take_scroll_into_view() {
+    for (action, name) in [
+        (TrackAction::Duplicate, "Take 20 copy"),
+        (TrackAction::Split, "Take 20 (2)"),
+    ] {
+        let mut h = twenty_takes(Setup::default());
+        let mut ui = LiveUi::new(h.size);
+        h.at_ms(500);
+        let of = |h: &mut Harness, id: &str| {
+            h.send(Message::Row {
+                track_id: id.into(),
+                message: track_row::Message::ContextMenu,
+            });
+        };
+        of(&mut h, "t20");
+        send_in(&mut ui, &mut h, Message::TrackMenu(action.clone()));
+        pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+        assert_eq!(h.practice().vocal_tracks.len(), 21, "{name}");
+        assert_eq!(in_view(&mut ui, &h, name), (true, true), "{name}");
+
+        // In view already, the lanes stay as they are.
+        scroll_back(&mut ui, &h);
+        of(&mut h, "t1");
+        send_in(&mut ui, &mut h, Message::TrackMenu(action));
+        pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+        assert_eq!(h.practice().vocal_tracks.len(), 22, "{name}");
+        let name = name.replace("20", "1");
+        assert!(in_view(&mut ui, &h, &name).0, "{name}");
+        assert!(in_view(&mut ui, &h, "Take 1").0, "beside {name}");
+    }
+}
+
 // The first file dropped on an empty backing lane is the backing, and the
 // rest are takes: that they came of the same drop hid the first of them.
 #[test]
