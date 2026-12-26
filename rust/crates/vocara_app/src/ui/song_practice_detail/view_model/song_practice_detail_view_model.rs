@@ -834,9 +834,12 @@ pub enum Effect {
     },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
-    /// A take, by its id, that was not there before: the user's own, REC's
-    /// or a file's.
-    TakeAdded(String),
+    /// A take, by its id, that was not there before: the user's own or REC's,
+    /// or a file's (`imported`).
+    TakeAdded {
+        id: String,
+        imported: bool,
+    },
     Toast(String),
     /// Work the user asked for was lost, or part of it. Unlike a toast it
     /// also comes once the page is closed, where nothing else would tell
@@ -871,7 +874,11 @@ impl fmt::Debug for Effect {
             Effect::InterpretationsCleanUp(op, _) => {
                 f.debug_tuple("InterpretationsCleanUp").field(op).finish()
             }
-            Effect::TakeAdded(id) => f.debug_tuple("TakeAdded").field(id).finish(),
+            Effect::TakeAdded { id, imported } => f
+                .debug_struct("TakeAdded")
+                .field("id", id)
+                .field("imported", imported)
+                .finish(),
             Effect::Toast(m) => f.debug_tuple("Toast").field(m).finish(),
             Effect::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
             Effect::Leave => f.write_str("Leave"),
@@ -1341,7 +1348,6 @@ impl Core {
         let mut next = practice.clone();
         next.vocal_tracks.push(Arc::new(track));
         self.set_practice(next);
-        self.out.push(Effect::TakeAdded(id.clone()));
         id
     }
 

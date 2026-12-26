@@ -161,7 +161,7 @@ impl Rig {
                     Vec::new()
                 }
                 // Both the screen's to see to.
-                Effect::TakeAdded(_) | Effect::Leave => Vec::new(),
+                Effect::TakeAdded { .. } | Effect::Leave => Vec::new(),
                 Effect::StartRecording(_)
                 | Effect::RecordingWork(_)
                 | Effect::FinalizeTake(..)
