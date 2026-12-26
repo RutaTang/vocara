@@ -396,7 +396,7 @@ impl State {
             let ring = after(for_ring, &mut self.ringed_at, RING_TIP_WAIT);
             if showing {
                 // It says then what it says for the ring: a knob's went on
-                // telling how to come to it with the keys to who had.
+                // saying how the keys come to it after they had.
                 due = ring.filter(|at| *at > now);
             } else {
                 let pointer = after(for_pointer, &mut self.entered_at, wait);
