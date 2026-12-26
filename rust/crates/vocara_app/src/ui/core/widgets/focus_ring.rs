@@ -51,6 +51,7 @@ use super::focus_traversal::Traversable;
 use super::gesture::tap_time;
 use super::keyboard_back::LetGo;
 use super::last_press::pressed;
+use super::typed_value::Ask;
 use crate::ui::core::theme::{radius, Studio};
 
 // ------------------------------------------------------- who has the keyboard
@@ -338,6 +339,37 @@ pub fn give_back() -> bool {
             _ => false,
         }
     })
+}
+
+/// A stop that had the ring, which something it opened for a moment (the
+/// field its value is typed in) gives it back to, unless the pointer was
+/// pressed meanwhile.
+#[derive(Debug, Clone, Copy)]
+pub struct Held {
+    stop: u64,
+    presses: u64,
+}
+
+/// What has the ring now.
+pub fn held() -> Option<Held> {
+    RING.with_borrow(|ring| match ring.at {
+        At::Stop(stop) => Some(Held {
+            stop,
+            presses: ring.presses,
+        }),
+        _ => None,
+    })
+}
+
+impl Held {
+    pub fn again(self) {
+        RING.with_borrow_mut(|ring| {
+            if ring.at == At::Nothing && ring.presses == self.presses {
+                ring.at = At::Stop(self.stop);
+                ring.left = None;
+            }
+        });
+    }
 }
 
 // ------------------------------------------------------------------- a stop
@@ -718,6 +750,7 @@ pub struct Stop<'a, M> {
     id: Option<Id>,
     radius: f32,
     tells: Option<Rc<Cell<bool>>>,
+    types: Option<Ask>,
 }
 
 /// `content`, a control, as a stop of the keyboard's (see the module docs):
@@ -733,6 +766,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         id: None,
         radius: radius::CONTROL,
         tells: None,
+        types: None,
     }
 }
 
@@ -763,6 +797,12 @@ impl<'a, M> Stop<'a, M> {
     /// stays the page's.
     pub fn steps(mut self, steps: Steps<'a, M>) -> Self {
         self.steps = Some(steps);
+        self
+    }
+
+    /// Return asks for the field its value is typed in (`typed_value`).
+    pub fn types(mut self, field: Ask) -> Self {
+        self.types = Some(field);
         self
     }
 
@@ -850,6 +890,13 @@ impl<M: Clone> Stop<'_, M> {
             return false;
         }
         match named {
+            Named::Enter if self.types.is_some() => {
+                if let (Some(field), false) = (&self.types, repeat) {
+                    field.ask();
+                    shell.request_redraw();
+                }
+                true
+            }
             Named::Space | Named::Enter => {
                 let Some(on_press) = &self.on_press else {
                     return false;
@@ -1197,6 +1244,16 @@ pub(crate) mod testing {
             text: None,
             repeat,
         })
+    }
+
+    /// The keys that type `text`.
+    pub fn typed(text: &str) -> Vec<Event> {
+        let key = |c: char| {
+            let c = c.to_string();
+            let key = keyboard::Key::Character(c.as_str().into());
+            iced_test::simulator::press_key(key, Some(c.into()))
+        };
+        text.chars().map(key).collect()
     }
 
     pub fn up(named: Named) -> Event {

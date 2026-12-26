@@ -1,0 +1,195 @@
+use std::cell::RefCell;
+use std::time::Duration;
+
+use iced::widget::{column, container, mouse_area, Space};
+
+use super::*;
+use crate::ui::core::widgets::focus_ring::testing::{key, repeat, typed};
+use crate::ui::core::widgets::focus_ring::{stop, Steps};
+use crate::ui::core::widgets::focus_traversal::page_scope;
+use crate::ui::core::widgets::focus_traversal::testing::Window;
+use crate::ui::core::widgets::studio_text::studio_text;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Msg {
+    Level(f64),
+    Save,
+    Strip,
+}
+
+/// A strip with a level, −6 at first, which its keys and what is typed over
+/// its number set.
+#[derive(Clone)]
+struct Strip(Rc<RefCell<f64>>);
+
+/// Where its number is, and where nothing is.
+const NUMBER: Point = Point::new(45.0, 30.0);
+const NOWHERE: Point = Point::new(300.0, 200.0);
+
+impl Strip {
+    fn view(&self) -> Element<'static, Msg> {
+        let level = *self.0.borrow();
+        let ask = Ask::default();
+        let steps = Steps::even(level, (-60.0, 0.0), (1.0, 3.0), Msg::Level).on_end(Msg::Save);
+        let fader = stop(Space::new().width(50).height(20))
+            .steps(steps)
+            .types(ask.clone());
+        let label = format!("{level} dB");
+        let number = typed_value(
+            container(studio_text(label.clone()))
+                .center_x(60)
+                .height(20),
+            label,
+            |text| decibels(text).map(|db| db.clamp(-60.0, 0.0)),
+            |db| vec![Msg::Level(db), Msg::Save],
+            ask,
+        );
+        let strip = mouse_area(column![fader, number]).on_release(Msg::Strip);
+        page_scope(container(strip).width(Length::Fill).height(Length::Fill))
+    }
+}
+
+fn mouse(event: mouse::Event) -> Event {
+    Event::Mouse(event)
+}
+
+/// A strip's window; what it publishes sets its level.
+struct App<F> {
+    window: Window<F>,
+    strip: Strip,
+}
+
+fn app() -> App<impl Fn() -> Element<'static, Msg>> {
+    let strip = Strip(Rc::new(RefCell::new(-6.0)));
+    let shown = strip.clone();
+    let window = Window::new(Size::new(400.0, 300.0), move || shown.view());
+    App { window, strip }
+}
+
+impl<F: Fn() -> Element<'static, Msg>> App<F> {
+    fn does(&mut self, event: Event) -> Vec<Msg> {
+        let messages = self.window.does(event);
+        for message in &messages {
+            if let Msg::Level(level) = message {
+                self.strip.0.replace(*level);
+            }
+        }
+        // A frame, as the app draws one after each message.
+        let after = self.window.wait(Duration::ZERO);
+        [messages, after].concat()
+    }
+
+    /// The keys of `text`.
+    fn keys(&mut self, text: &str) -> Vec<Msg> {
+        typed(text)
+            .into_iter()
+            .flat_map(|key| self.does(key))
+            .collect()
+    }
+
+    fn click(&mut self, at: Point) -> Vec<Msg> {
+        self.window.frames.point_at(at);
+        let press = self.does(mouse(mouse::Event::ButtonPressed(mouse::Button::Left)));
+        let release = self.does(mouse(mouse::Event::ButtonReleased(mouse::Button::Left)));
+        [press, release].concat()
+    }
+
+    /// Opens the number's field and types `text` in it.
+    fn types(&mut self, text: &str) {
+        self.click(NUMBER);
+        self.click(NUMBER);
+        assert_eq!(self.keys(text), []);
+        // The next double click is another.
+        assert_eq!(self.window.wait(Duration::from_secs(5)), []);
+    }
+}
+
+#[test]
+fn a_double_click_on_the_number_types_over_it_and_return_sets_it_once() {
+    let mut app = app();
+    assert_eq!(app.click(NUMBER), [Msg::Strip], "one click is the strip's");
+    assert_eq!(app.keys("9"), [], "and no field comes of it");
+    app.window.wait::<Msg>(Duration::from_secs(5));
+    app.types("-12");
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Level(-12.0), Msg::Save]);
+    // The field is gone: Return is the page's again.
+    assert_eq!(app.does(key(Named::Enter)), []);
+    // Past its end, it is set there.
+    app.types("+9 dB");
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Level(0.0), Msg::Save]);
+}
+
+#[test]
+fn escape_and_what_is_no_number_leave_the_value() {
+    let mut app = app();
+    app.types("-12");
+    assert_eq!(app.does(key(Named::Escape)), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
+    app.types("loud");
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
+    // Nor is the number set to what it read, which may be rounded.
+    app.types("-6 dB");
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(*app.strip.0.borrow(), -6.0);
+}
+
+#[test]
+fn leaving_the_field_sets_what_is_in_it() {
+    let mut app = app();
+    app.types("-12");
+    assert_eq!(app.click(NOWHERE), [Msg::Level(-12.0), Msg::Save]);
+    app.types("-3");
+    assert_eq!(app.does(key(Named::Tab)), [Msg::Level(-3.0), Msg::Save]);
+}
+
+#[test]
+fn return_types_a_value_that_has_the_ring_and_gives_the_ring_back() {
+    let mut app = app();
+    let ring = app.window.to(key(Named::Tab));
+    assert!(ring.is_some_and(|ring| ring.contains(Point::new(25.0, 10.0))));
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.window.ring(), None, "it types");
+    // Held down, the key neither sets it nor asks again.
+    assert_eq!(app.does(repeat(Named::Enter)), []);
+    assert_eq!(app.keys("-20"), []);
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Level(-20.0), Msg::Save]);
+    assert_eq!(app.window.ring(), ring);
+    assert_eq!(app.does(key(Named::ArrowUp)), [Msg::Level(-19.0)]);
+    // Escape first leaves the field, then takes the ring away.
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Save]);
+    app.keys("-30");
+    assert_eq!(app.does(key(Named::Escape)), []);
+    assert_eq!(app.window.ring(), ring);
+    app.does(key(Named::Escape));
+    assert_eq!(app.window.ring(), None);
+    // The pointer's double click brings no ring up.
+    app.types("-9");
+    app.does(key(Named::Enter));
+    assert_eq!(app.window.ring(), None);
+}
+
+#[test]
+fn a_number_is_read_as_people_write_it() {
+    for (text, value) in [
+        ("-6", -6.0),
+        ("\u{2212}6 dB", -6.0),
+        (" \u{2013}6.5dB ", -6.5),
+        ("0,5", 0.5),
+        ("+3 db", 3.0),
+        (".5", 0.5),
+        ("-\u{221E}", f64::NEG_INFINITY),
+        ("\u{2212}\u{221E} dB", f64::NEG_INFINITY),
+    ] {
+        assert_eq!(decibels(text), Some(value), "{text}");
+    }
+    for text in ["", "dB", "-", "6 Hz", "1-2", "1.2.3", "1,2,3", "six"] {
+        assert_eq!(decibels(text), None, "{text}");
+    }
+    let hertz = |text| number(text, &[("", 1.0), ("hz", 1.0), ("khz", 1e3)]);
+    assert_eq!(hertz("1.2 kHz"), Some(1200.0));
+    assert_eq!(hertz("1,2 kHz"), Some(1200.0));
+    assert_eq!(hertz("1,200"), Some(1200.0));
+    assert_eq!(hertz("12,500.5 Hz"), Some(12500.5));
+    assert_eq!(hertz("0,125"), Some(0.125));
+}

@@ -2180,3 +2180,68 @@ fn the_keys_move_an_eq_band_by_frequency_gain_and_width_and_show_what_it_is_at()
     window.does(up(Named::ArrowDown));
     assert_eq!(window.wait(RUN_END), [Message::CommitFx]);
 }
+
+// An effect's value could be set by eye only.
+#[test]
+fn each_effects_value_takes_what_is_typed_over_it_inside_its_ends() {
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+
+    let fx = with(|fx| {
+        (fx.comp_on, fx.de_esser_on, fx.gate_on) = (true, true, true);
+        (fx.delay_on, fx.saturation_on, fx.doubler_on) = (true, true, true);
+        (fx.limiter_on, fx.reverb_on) = (true, true);
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let mut window = Window::new(SIZE, || page_scope(view(track(Some(&fx)))));
+    // (The first "Delay" is the module's name.)
+    let mut nth = std::collections::HashMap::from([("Delay", 1)]);
+    for (i, (label, value, unit, min, max)) in sliders(&fx).into_iter().enumerate() {
+        let n = nth.entry(label).or_default();
+        let row = text_at(&mut ui, label, *n).unwrap_or_else(|| panic!("{label} {n}"));
+        *n += 1;
+        let at = Point::new(W - 14.0 - 20.0, row.center_y());
+        let mut typed = |text: &str| {
+            let sent = window.type_over(at, text);
+            if sent.is_empty() {
+                return None;
+            }
+            assert_eq!(sent.last(), Some(&Message::CommitFx), "{label}");
+            let edits = track_edits(&sent);
+            assert_eq!((edits.len(), sent.len()), (1, 2), "{label}: {sent:?}");
+            Some(sliders(&edits[0])[i].1)
+        };
+        // What it reads at another value is that value, as near as it reads.
+        let other = [min, max].into_iter().find(|end| *end != value).unwrap();
+        let near = value + (other - value) / 3.0;
+        let shown = fx_value_label(near, unit);
+        let set = typed(&shown).unwrap_or_else(|| panic!("{label}: {shown}"));
+        assert_eq!(fx_value_label(set, unit), shown, "{label}");
+        assert_eq!(typed("99999"), Some(max), "{label}");
+        let under = if min < 0.0 { "-999" } else { "-1" };
+        assert_eq!(typed(under), Some(min), "{label}");
+        assert_eq!(typed("a lot"), None, "{label}");
+    }
+}
+
+#[test]
+fn a_typed_value_is_read_in_its_unit() {
+    for (text, unit, value) in [
+        ("800", "Hz", 800.0),
+        ("1.2 kHz", "Hz", 1200.0),
+        ("1.2k", "Hz", 1200.0),
+        ("0,5", "ms", 0.5),
+        ("1.5 s", "ms", 1500.0),
+        ("4", ":1", 4.0),
+        ("4.0 : 1", ":1", 4.0),
+        ("35", "%", 0.35),
+        ("35 %", "%", 0.35),
+        ("\u{2212}0.3 dB", "dB", -0.3),
+    ] {
+        let read = typed_fx(text, unit).unwrap_or_else(|| panic!("{text}"));
+        assert!((read - value).abs() < 1e-9, "{text}: {read}");
+    }
+    for (text, unit) in [("-\u{221E}", "dB"), ("3 ms", "Hz"), ("1:2", ":1")] {
+        assert_eq!(typed_fx(text, unit), None, "{text}");
+    }
+}

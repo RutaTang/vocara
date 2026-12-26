@@ -50,6 +50,7 @@ use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
 use super::painter::Drawn;
 use super::studio_text::studio_text;
+use super::typed_value::Ask;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
 
@@ -1188,6 +1189,8 @@ pub struct ThinSlider<'a, M> {
     reset_hint: Option<&'static str>,
     /// Where a key takes its value ([`ThinSlider::by_key`]).
     next: Box<dyn Fn(f64, Step) -> f64 + 'a>,
+    /// Where its value can be typed ([`ThinSlider::types`]).
+    types: Option<Ask>,
 }
 
 /// The line a resettable slider's or knob's tooltip ends with: a double
@@ -1219,6 +1222,7 @@ pub fn thin_slider<'a, M>(
         tip: None,
         reset_hint: None,
         next: Box::new(even(0.0, 1.0, 0.01, 0.1)),
+        types: None,
     }
 }
 
@@ -1228,6 +1232,13 @@ impl<'a, M> ThinSlider<'a, M> {
     /// level's steps are in dB.
     pub fn by_key(mut self, next: impl Fn(f64, Step) -> f64 + 'a) -> Self {
         self.next = Box::new(next);
+        self
+    }
+
+    /// Return, while it has the ring, asks for the field its value is typed in,
+    /// which the number beside it turns into (`typed_value`).
+    pub fn types(mut self, field: Ask) -> Self {
+        self.types = Some(field);
         self
     }
 
@@ -1317,8 +1328,13 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
         let next = std::mem::replace(&mut s.next, Box::new(|value, _| value));
         let steps = Steps::new(f64::from(s.value), next, move |value| by_key(value as f32))
             .on_end(s.on_release.clone());
+        let types = s.types.take();
         let slider = each(canvas_widget(s).width(Length::Fill).height(height));
-        let slider: Element<'a, M> = stop(slider).steps(steps).into();
+        let slider = stop(slider).steps(steps);
+        let slider: Element<'a, M> = match types {
+            Some(field) => slider.types(field).into(),
+            None => slider.into(),
+        };
         match tip {
             Some(tip) => material_tooltip(slider, tip, 6.0).into(),
             None => slider,
@@ -1590,6 +1606,28 @@ pub fn parameter_row<'a, M: 'a>(
     control: impl Into<Element<'a, M>>,
     value: impl Into<Cow<'a, str>>,
 ) -> Element<'a, M> {
+    parameter_row_of(label, control, parameter_value(value))
+}
+
+/// The value of a [`parameter_row`], as wide as its column.
+pub fn parameter_value<'a, M: 'a>(value: impl Into<Cow<'a, str>>) -> Element<'a, M> {
+    studio_text(value.into())
+        .size(type_scale::LABEL)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .tabular()
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill)
+        .align_x(Horizontal::Right)
+        .into()
+}
+
+/// A [`parameter_row`] whose value is more than a text: one that can be typed
+/// (`typed_value`).
+pub fn parameter_row_of<'a, M: 'a>(
+    label: impl Into<Cow<'a, str>>,
+    control: impl Into<Element<'a, M>>,
+    value: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     row![
         container(
             studio_text(label.into())
@@ -1602,16 +1640,7 @@ pub fn parameter_row<'a, M: 'a>(
         container(control.into())
             .width(Length::Fill)
             .center_y(height::CONTROL),
-        container(
-            studio_text(value.into())
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .tabular()
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .align_x(Horizontal::Right),
-        )
-        .width(PARAMETER_VALUE_WIDTH),
+        container(value.into()).width(PARAMETER_VALUE_WIDTH),
     ]
     .spacing(8)
     .height(height::CONTROL)

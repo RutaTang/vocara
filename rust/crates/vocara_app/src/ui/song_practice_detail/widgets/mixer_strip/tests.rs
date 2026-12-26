@@ -2085,6 +2085,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
                 reset: 1.0,
                 next: level_step,
                 tip,
+                types: Ask::default(),
             }),
         ))
         .padding(20)
@@ -2154,6 +2155,80 @@ fn set_to(message: &Message) -> (&'static str, f64) {
         Message::SetBusVolumeLive { id, volume } if id == "b" => ("bus's level", db(*volume)),
         Message::SetMasterVolumeLive { gain } => ("master's level", db(*gain)),
         other => panic!("{other:?}"),
+    }
+}
+
+// The dB under a fader was a number to read, not one to type.
+#[test]
+fn a_db_field_takes_what_is_typed_in_it_up_to_the_faders_ends() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, typed};
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let tracks = take_at(0.5);
+    let buses = [Arc::new(FxBus {
+        volume: 0.25,
+        ..FxBus::clone(&fx_bus("b", "Hall"))
+    })];
+    let desk = MixerStrip {
+        mic: MicInput {
+            record_gain_db: 12.0,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &buses, true)
+    };
+    let size = Size::new(900.0, 400.0);
+    let mut ui = simulator(size, desk.view());
+    let off = f64::NEG_INFINITY;
+    let (take, bus) = (strip_db(0.5), strip_db(0.25));
+    // Each number, and what three texts set it to: one in its range, one past
+    // an end, one in words.
+    let fields = [
+        (
+            "+12.0",
+            "record gain",
+            [6.5, 40.0, 0.0],
+            Message::CommitAudioGains,
+        ),
+        (
+            &*take,
+            "take's level",
+            [-6.5, 0.0, off],
+            Message::CommitTrackVolume,
+        ),
+        (&*bus, "bus's level", [-6.5, 0.0, off], Message::CommitFx),
+        (
+            MASTER_DB,
+            "master's level",
+            [-6.5, 0.0, off],
+            Message::CommitMasterVolume,
+        ),
+    ];
+    let mut window = Window::new(size, || page_scope(desk.view()));
+    for (label, what, to, save) in fields {
+        let at = text_at(&mut ui, label, 0).unwrap_or_else(|| panic!("{label}"));
+        let half = if to[0] > 0.0 { "6,5" } else { "\u{2212}6.5 dB" };
+        for (text, to) in [(half, to[0]), ("+90", to[1]), ("-\u{221E}", to[2])] {
+            let sent = window.type_over(at.center(), text);
+            assert_eq!(sent.len(), 2, "{what}: {sent:?}");
+            let (it, value) = set_to(&sent[0]);
+            assert_eq!(it, what);
+            assert!(
+                value == to || (value - to).abs() < 1e-6,
+                "{text}: {value}, not {to}"
+            );
+            assert_eq!(sent[1], save);
+        }
+        assert_eq!(window.type_over(at.center(), "loud"), []);
+        // From its fader, by Return.
+        let above = Point::new(at.center_x() - 12.0, at.y - 40.0);
+        window.reach(above);
+        assert_eq!(window.does(key(Named::Enter)), []);
+        assert_eq!(window.all(&typed("3")), []);
+        let sent = window.does(key(Named::Enter));
+        assert_eq!(sent.len(), 2, "{what}: {sent:?}");
+        assert_eq!(set_to(&sent[0]).0, what);
     }
 }
 

@@ -93,10 +93,11 @@ use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, level_step, minus_sign, studio_pan_knob, FADER_TIP,
+    fader_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
 };
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::typed_value::{decibels, typed_value, Ask};
 use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -1282,6 +1283,8 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
     let channel = strip.channel.clone();
     let pan_channel = channel.clone();
     let volume_channel = channel.clone();
+    let typed_channel = channel.clone();
+    let typed = Ask::default();
     let footer = row![
         msr_button(MsrKind::Mute, strip.muted, Some(on(channel.toggle_mute()))).size(22.0, 20.0),
         msr_button(MsrKind::Solo, strip.soloed, Some(on(channel.toggle_solo()))).size(22.0, 20.0),
@@ -1301,10 +1304,11 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
             )
             .reset_to(1.0)
             .by_key(level_step)
+            .types(typed.clone())
             .tip(FADER_TIP),
         )
         .width(Length::Fill),
-        container(
+        container(typed_value(
             studio_text(footer_db(strip.volume))
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
@@ -1313,7 +1317,14 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 .width(Length::Fill)
                 .align_x(Horizontal::Right)
                 .wrapping(Wrapping::None),
-        )
+            footer_db(strip.volume),
+            typed_level,
+            move |level| {
+                let set = typed_channel.volume_live(level);
+                vec![on(set), on(typed_channel.mix_commit())]
+            },
+            typed,
+        ))
         .width(FOOTER_DB_WIDTH),
     ]
     .spacing(10)
@@ -1481,13 +1492,23 @@ fn routing_rows<'a, M: Clone + 'a>(
             opened,
             on,
         );
-        let level: Element<'a, M> = studio_text(send_db_label(send.level_db))
-            .size(type_scale::LABEL)
-            .line_height(Pixels(type_scale::LINE))
-            .tabular()
-            .color(Studio::TEXT_PRIMARY)
-            .wrapping(Wrapping::None)
-            .into();
+        let typed_channel = channel.clone();
+        let typed = Ask::default();
+        let level = typed_value(
+            studio_text(send_db_label(send.level_db))
+                .size(type_scale::LABEL)
+                .line_height(Pixels(type_scale::LINE))
+                .tabular()
+                .color(Studio::TEXT_PRIMARY)
+                .wrapping(Wrapping::None),
+            send_db_label(send.level_db),
+            |text| decibels(text).map(|db| send_level_at(send_fader_value(db))),
+            move |db| {
+                let set = typed_channel.send_level(i, db);
+                vec![on(set), on(Message::CommitFx)]
+            },
+            typed.clone(),
+        );
         // A double click puts it back at 0 dB, where a new send starts, as
         // the volume beside it and the faders go back to theirs. Its
         // tooltip names it, as the volume's does: the reset hint alone
@@ -1499,6 +1520,7 @@ fn routing_rows<'a, M: Clone + 'a>(
         )
         .reset_to(send_fader_value(0.0) as f32)
         .stepping((SEND_LEAST_DB, 0.0), SEND_STEPS)
+        .types(typed)
         .tip(SEND_LEVEL_TIP)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))

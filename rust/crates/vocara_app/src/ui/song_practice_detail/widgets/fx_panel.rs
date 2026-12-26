@@ -104,8 +104,9 @@ use super::mixer_shared::{keyed_row, popup_face, tap, MenuItem, Opens, PopupMenu
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
-    draw_thin_slider, parameter_row, power_colors, thin_slider_knob_x, thin_slider_value,
-    with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
+    draw_thin_slider, parameter_row, parameter_row_of, parameter_value, power_colors,
+    thin_slider_knob_x, thin_slider_value, with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK,
+    POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
@@ -117,6 +118,7 @@ use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::typed_value::{decibels, number, typed_value, Ask};
 use crate::util::to_string_as_fixed;
 
 /// The hairline under the preset row (`#222228`, the inspector's).
@@ -1234,6 +1236,18 @@ pub fn fx_value_label(v: f64, unit: &str) -> String {
     minus_sign(label)
 }
 
+/// The value a text says of a parameter in `unit`, as [`fx_value_label`]
+/// writes it and as one might ("800", "1.2 kHz", "0,5").
+fn typed_fx(text: &str, unit: &str) -> Option<f64> {
+    match unit {
+        ":1" => number(text, &[("", 1.0), (":1", 1.0)]),
+        "dB" => decibels(text).filter(|db| db.is_finite()),
+        "Hz" => number(text, &[("", 1.0), ("hz", 1.0), ("khz", 1e3), ("k", 1e3)]),
+        "ms" => number(text, &[("", 1.0), ("ms", 1.0), ("s", 1e3)]),
+        _ => number(text, &[("", 0.01), ("%", 0.01)]),
+    }
+}
+
 /// The least change of a parameter at `v` that its readout shows
 /// ([`fx_value_label`]).
 fn fx_shown(v: f64, unit: &str) -> f64 {
@@ -1290,7 +1304,7 @@ impl FxSliderRow<'_> {
 
 impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
     fn from(row: FxSliderRow<'a>) -> Self {
-        let value = fx_value_label(row.slider.value, row.unit);
+        let label = fx_value_label(row.slider.value, row.unit);
         let resets = row.slider.reset.is_some();
         let FxSlider { min, max, .. } = row.slider;
         let unit = row.unit;
@@ -1302,19 +1316,28 @@ impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
             move |v| on_changed(v),
         )
         .on_end(row.slider.on_commit.clone());
+        let typed = Ask::default();
+        let (on_changed, on_commit) = (row.slider.on_changed.clone(), row.slider.on_commit.clone());
+        let value = typed_value(
+            parameter_value(label.clone()),
+            label,
+            move |text| typed_fx(text, unit).map(|v| v.clamp(min.min(max), max.max(min))),
+            move |v| vec![on_changed(v), on_commit.clone()],
+            typed.clone(),
+        );
         let slider = each(
             canvas_widget(row.slider)
                 .width(Length::Fill)
                 .height(SLIDER_HEIGHT),
         );
-        let slider = stop(slider).steps(steps);
+        let slider = stop(slider).steps(steps).types(typed);
         // A double click's reset, said as every resettable slider says it.
         let slider: Element<'a, Message> = if resets {
             material_tooltip(slider, with_reset_hint(row.label), 6.0).into()
         } else {
             slider.into()
         };
-        parameter_row(row.label, slider, value)
+        parameter_row_of(row.label, slider, value)
     }
 }
 

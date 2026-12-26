@@ -45,6 +45,7 @@ use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
+use super::typed_value::decibels;
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
@@ -377,6 +378,13 @@ pub const LEVEL_LEAST_DB: f64 = -60.0;
 /// The level `db` is as a fader has it, a linear gain.
 pub fn level_of_db(db: f64) -> f64 {
     10f64.powf(db / 20.0)
+}
+
+/// The level a text says in dB ("−6 dB", "-6", "−∞"), at most 0 dB; off where
+/// it would read as off ([`fader_db`]).
+pub fn typed_level(text: &str) -> Option<f64> {
+    let level = level_of_db(decibels(text)?.min(0.0));
+    Some(if level <= OFF_LEVEL { 0.0 } else { level })
 }
 
 /// Where a key takes a fader's `level`, a linear gain up to 0 dB (1): by whole
@@ -737,10 +745,13 @@ pub fn signed_fixed(v: f64, digits: usize) -> String {
     format!("{sign}{figure}")
 }
 
+/// The most a level can be and still read "−∞": −80 dB.
+const OFF_LEVEL: f64 = 0.0001;
+
 /// `FaderDbReadout.format`: a fader's linear gain in dB ("-14.0"; "0.0" from
 /// -0.05 dB up; "-∞" at or below 0.0001).
 pub fn fader_db(volume: f64) -> String {
-    if volume <= 0.0001 {
+    if volume <= OFF_LEVEL {
         return "-∞".to_string();
     }
     let db = 20.0 * volume.ln() / std::f64::consts::LN_10;

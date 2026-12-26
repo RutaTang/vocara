@@ -104,10 +104,11 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_to
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::{Drawn, KeyedCache};
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, level_step, minus_sign, signed_fixed, studio_pan_knob, FADER_TIP, LEVEL_STEPS,
-    PAN_KNOB_SIZE,
+    fader_db, level_step, minus_sign, signed_fixed, studio_pan_knob, typed_level, FADER_TIP,
+    LEVEL_STEPS, PAN_KNOB_SIZE,
 };
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::typed_value::{decibels, typed_value, Ask};
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
 
 /// The desk's data: the Dart widget's `tracks`, and what it read from the
@@ -627,10 +628,18 @@ pub fn record_gain_label(db: f64) -> String {
 
 /// The dB field (`DESIGN.md`, Fader): 20 px, `INSET`, radius 4, 8 px in
 /// from the strip's sides, 11 px tabular `TEXT_PRIMARY`.
-fn db_field<'a>(label: String) -> Element<'a, Message> {
-    container(
+/// Double-clicked, it is a field the value is typed in (`typed_value`): what
+/// `read` makes of the text is set as `input`, the fader over it, sets it.
+fn db_field<'a>(
+    label: String,
+    read: fn(&str) -> Option<f64>,
+    input: &FaderInput<'a>,
+) -> Element<'a, Message> {
+    let (on_changed, on_change_end) = (input.on_changed.clone(), input.on_change_end.clone());
+    let set = move |level| vec![on_changed(level), on_change_end.clone()];
+    container(typed_value(
         container(
-            studio_text(label)
+            studio_text(label.clone())
                 .size(type_scale::LABEL)
                 .line_height(iced::Pixels(type_scale::LINE))
                 .tabular()
@@ -642,7 +651,11 @@ fn db_field<'a>(label: String) -> Element<'a, Message> {
         .center_x(Length::Fill)
         .center_y(20)
         .style(|_| theme::boxed(Some(Studio::INSET), radius::SMALL, None)),
-    )
+        label,
+        read,
+        set,
+        input.types.clone(),
+    ))
     .padding(Padding::from([0, 8]))
     .width(Length::Fill)
     .into()
@@ -736,7 +749,7 @@ fn fader_meters<'a>(
         let on_changed = input.on_changed.clone();
         let steps = Steps::new(value, input.next, move |level| on_changed(level))
             .on_end(input.on_change_end.clone());
-        (steps, with_reset_hint(input.tip))
+        (steps, input.types.clone(), with_reset_hint(input.tip))
     });
     let fader = each(
         canvas_widget(VerticalFader {
@@ -748,7 +761,9 @@ fn fader_meters<'a>(
         .height(Length::Fill),
     );
     match used {
-        Some((steps, tip)) => material_tooltip(stop(fader).steps(steps), tip, 6.0).into(),
+        Some((steps, types, tip)) => {
+            material_tooltip(stop(fader).steps(steps).types(types), tip, 6.0).into()
+        }
         None => fader,
     }
 }
@@ -780,6 +795,26 @@ fn record_gain_step(at: f64, step: Step) -> f64 {
         coarse,
     );
     record_gain_position(next(record_gain_at(at), step))
+}
+
+/// What a level's fader sends: `on_changed` its level, then `on_change_end`.
+fn level_input<'a>(
+    on_changed: impl Fn(f64) -> Message + 'a,
+    on_change_end: Message,
+) -> FaderInput<'a> {
+    FaderInput {
+        on_changed: Rc::new(on_changed),
+        on_change_end,
+        reset: 1.0,
+        next: level_step,
+        tip: FADER_TIP,
+        types: Ask::default(),
+    }
+}
+
+/// The record gain's position a text typed in its dB field says.
+fn typed_record_gain(text: &str) -> Option<f64> {
+    decibels(text).map(record_gain_position)
 }
 
 /// `_Channel`: a take's strip. A right click opens its menu (delete).
@@ -824,6 +859,13 @@ fn track_channel<'a>(
         } else {
             fixed_output(MASTER, told_apart.master())
         };
+        let input = level_input(
+            move |volume| Message::SetTrackVolumeLive {
+                id: id.to_string(),
+                volume,
+            },
+            Message::CommitTrackVolume,
+        );
         vec![
             title(&t.display_name, None, selected),
             buttons_row(vec![
@@ -853,22 +895,9 @@ fn track_channel<'a>(
             ),
             fader_slot(
                 squeezed,
-                fader_meters(
-                    t.volume,
-                    STEREO_AT_REST.to_vec(),
-                    Some(FaderInput {
-                        on_changed: Rc::new(move |volume| Message::SetTrackVolumeLive {
-                            id: id.to_string(),
-                            volume,
-                        }),
-                        on_change_end: Message::CommitTrackVolume,
-                        reset: 1.0,
-                        next: level_step,
-                        tip: FADER_TIP,
-                    }),
-                ),
+                fader_meters(t.volume, STEREO_AT_REST.to_vec(), Some(input.clone())),
             ),
-            db_field(strip_db(t.volume)),
+            db_field(strip_db(t.volume), typed_level, &input),
             output_row(Some(output)),
         ]
     });
@@ -938,6 +967,13 @@ fn bus_channel<'a>(
                 .selected(b.output_bus_id.as_deref() == Some(other.id.as_str())),
             );
         }
+        let input = level_input(
+            move |volume| Message::SetBusVolumeLive {
+                id: id.to_string(),
+                volume,
+            },
+            Message::CommitFx,
+        );
         vec![
             title(&b.name, told_apart.get(b).as_deref(), selected),
             buttons_row(vec![
@@ -967,22 +1003,9 @@ fn bus_channel<'a>(
             ),
             fader_slot(
                 squeezed,
-                fader_meters(
-                    b.volume,
-                    STEREO_AT_REST.to_vec(),
-                    Some(FaderInput {
-                        on_changed: Rc::new(move |volume| Message::SetBusVolumeLive {
-                            id: id.to_string(),
-                            volume,
-                        }),
-                        on_change_end: Message::CommitFx,
-                        reset: 1.0,
-                        next: level_step,
-                        tip: FADER_TIP,
-                    }),
-                ),
+                fader_meters(b.volume, STEREO_AT_REST.to_vec(), Some(input.clone())),
             ),
-            db_field(strip_db(b.volume)),
+            db_field(strip_db(b.volume), typed_level, &input),
             output_row(Some(route_popup(
                 bus_name(buses, b.output_bus_id.as_deref()),
                 told_apart.output(b.output_bus_id.as_deref(), buses),
@@ -1093,6 +1116,10 @@ impl canvas::Program<Message> for DashedOutline {
 /// colour cap, its output the stereo out.
 fn master_channel<'a>(value: f64) -> Element<'a, Message> {
     let body = strip_body(move |squeezed| {
+        let input = level_input(
+            |gain| Message::SetMasterVolumeLive { gain },
+            Message::CommitMasterVolume,
+        );
         vec![
             title("Master", None, false),
             // Where the M/S row and the pan knob sit on a take's strip, so
@@ -1100,19 +1127,9 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
             Space::new().height(BUTTONS_AND_KNOB).into(),
             fader_slot(
                 squeezed,
-                fader_meters(
-                    value,
-                    STEREO_AT_REST.to_vec(),
-                    Some(FaderInput {
-                        on_changed: Rc::new(|gain| Message::SetMasterVolumeLive { gain }),
-                        on_change_end: Message::CommitMasterVolume,
-                        reset: 1.0,
-                        next: level_step,
-                        tip: FADER_TIP,
-                    }),
-                ),
+                fader_meters(value, STEREO_AT_REST.to_vec(), Some(input.clone())),
             ),
-            db_field(strip_db(value)),
+            db_field(strip_db(value), typed_level, &input),
             output_row(Some(fixed_output(STEREO_OUT, None))),
         ]
     });
@@ -1192,6 +1209,18 @@ pub const RECORD_GAIN_TIP: &str = "Record gain";
 /// record gain.
 fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
     let body = strip_body(move |squeezed| {
+        let input = FaderInput {
+            on_changed: Rc::new(|p| Message::SetRecordGainDbLive {
+                db: record_gain_at(p),
+            }),
+            on_change_end: Message::CommitAudioGains,
+            // Back to the gain a new library starts with: 0 dB is the bottom
+            // of its travel, and read as off.
+            reset: record_gain_position(AppSettingsService::DEFAULT_RECORD_GAIN_DB),
+            next: record_gain_step,
+            tip: RECORD_GAIN_TIP,
+            types: Ask::default(),
+        };
         let knob = level_knob(
             if mic.monitor_allowed {
                 mic.monitor_gain
@@ -1245,20 +1274,14 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
                 fader_meters(
                     record_gain_position(mic.record_gain_db),
                     vec![mic.input_level as f32],
-                    Some(FaderInput {
-                        on_changed: Rc::new(|p| Message::SetRecordGainDbLive {
-                            db: record_gain_at(p),
-                        }),
-                        on_change_end: Message::CommitAudioGains,
-                        // Back to the gain a new library starts with: 0 dB
-                        // is the bottom of its travel, and read as off.
-                        reset: record_gain_position(AppSettingsService::DEFAULT_RECORD_GAIN_DB),
-                        next: record_gain_step,
-                        tip: RECORD_GAIN_TIP,
-                    }),
+                    Some(input.clone()),
                 ),
             ),
-            db_field(record_gain_label(mic.record_gain_db)),
+            db_field(
+                record_gain_label(mic.record_gain_db),
+                typed_record_gain,
+                &input,
+            ),
             output_row(None),
         ]
     });
@@ -1547,6 +1570,7 @@ struct VerticalFader<'a> {
     input: Option<FaderInput<'a>>,
 }
 
+#[derive(Clone)]
 struct FaderInput<'a> {
     on_changed: Rc<dyn Fn(f64) -> Message + 'a>,
     on_change_end: Message,
@@ -1558,6 +1582,8 @@ struct FaderInput<'a> {
     next: fn(f64, Step) -> f64,
     /// What it sets, its tooltip's first line (the reset said after).
     tip: &'static str,
+    /// Return's, which its dB field takes up.
+    types: Ask,
 }
 
 /// A press in flight.

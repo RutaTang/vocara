@@ -2012,3 +2012,44 @@ fn the_keys_move_the_volume_the_pan_and_a_sends_level() {
     };
     assert_eq!(*volume, 0.0);
 }
+
+// Nor could the inspector's dB or a send's be typed.
+#[test]
+fn the_volume_and_a_sends_level_can_be_typed() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, typed};
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let mut take = with_sends(vocal("t1"), &["a"]);
+    take.volume = 0.5;
+    take.sends[0].level_db = -47.0;
+    let vm = Vm::new().track(take).buses(vec![bus("a", "Reverb")]);
+    let mut ui = ui();
+    let volume = bounds(&mut ui, &vm, "\u{2212}6.0 dB");
+    let send = bounds(&mut ui, &vm, "\u{2212}47 dB").center();
+    let mut window = Window::new(WINDOW, || page_scope(vm.view()));
+    for (text, to) in [("-12", -12.0), ("+3 dB", 0.0), ("-60", SEND_OFF_DB)] {
+        let sent = window.type_over(send, text);
+        assert!(matches!(&send_levels(&sent)[..], [level] if (level - to).abs() < 1e-9));
+        assert_eq!(sent[1..], [Message::CommitFx], "{text}");
+    }
+    let of = |sent: &[Message]| match sent {
+        [Message::SetTrackVolumeLive { volume, .. }, Message::CommitTrackVolume] => {
+            footer_db(*volume)
+        }
+        _ => panic!("{sent:?}"),
+    };
+    assert_eq!(
+        of(&window.type_over(volume.center(), "-12,5")),
+        "\u{2212}12.5 dB"
+    );
+    assert_eq!(of(&window.type_over(volume.center(), "9")), "0.0 dB");
+    // From the slider, by Return.
+    window.reach(Point::new(volume.x - 20.0, volume.center_y()));
+    window.does(key(Named::Enter));
+    for key in typed("-3") {
+        window.does(key);
+    }
+    assert_eq!(of(&window.does(key(Named::Enter))), "\u{2212}3.0 dB");
+}

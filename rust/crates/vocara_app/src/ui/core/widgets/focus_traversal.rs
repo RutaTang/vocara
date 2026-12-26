@@ -979,6 +979,26 @@ pub(crate) mod testing {
             self.ring()
         }
 
+        /// Double-clicks at `at`, types `text` there and presses Return: what
+        /// that publishes, but the first click.
+        pub fn type_over<'a, M: 'a>(&mut self, at: Point, text: &str) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            use focus_ring::testing::{key, typed};
+            use iced::mouse::{Button, Event as Pointer};
+            // (Another double click than one before it.)
+            self.at += Duration::from_secs(5);
+            self.frames.point_at(at);
+            let press = Event::Mouse(Pointer::ButtonPressed(Button::Left));
+            let release = Event::Mouse(Pointer::ButtonReleased(Button::Left));
+            self.all(&[press.clone(), release.clone()]);
+            let mut events = vec![press, release];
+            events.extend(typed(text));
+            events.push(key(Named::Enter));
+            self.all(&events)
+        }
+
         /// Tab, until what is drawn at `at` has the ring.
         pub fn reach<'a, M: 'a>(&mut self, at: Point)
         where
