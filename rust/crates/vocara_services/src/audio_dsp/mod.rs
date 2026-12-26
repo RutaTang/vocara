@@ -43,6 +43,7 @@ mod filter;
 mod live;
 mod lpc;
 mod metrics;
+mod noise;
 mod rolling;
 mod spectrogram;
 mod wav;

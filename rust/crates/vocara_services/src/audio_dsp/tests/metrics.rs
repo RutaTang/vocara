@@ -710,13 +710,17 @@ fn a_noisy_room_is_told_with_pauses_and_without() {
     }
 }
 
-/// A breathy voice's breath swells with it, and a long hiss is far louder
-/// than what is under the singing: neither is the room's.
+/// A breathy voice's breath swells with it, a rough one's noise comes and
+/// goes, and a long hiss is far louder than what is under the singing: none
+/// of them is the room's.
 #[test]
 fn the_noise_a_singer_makes_is_not_the_rooms() {
     let (singing, level) = swelling(4.0, 0.0);
     let breathy = in_noise(&singing, |i| 0.5 * level[i]);
     assert!(!breathy.is_low_snr(), "breathy: {} dB", breathy.snr_db);
+    let rough = |i: usize| 0.05 * pow2((2.0 * PI * 3.0 * i as f64 / SR as f64).sin());
+    let rough = in_noise(&singing, rough);
+    assert!(!rough.is_low_snr(), "rough: {} dB", rough.snr_db);
     let hissed = |i: usize| (i as f64 / SR as f64 - 2.0).abs() < 0.25;
     let singing: Vec<f64> = singing
         .iter()
@@ -725,4 +729,127 @@ fn the_noise_a_singer_makes_is_not_the_rooms() {
         .collect();
     let m = in_noise(&singing, |i| if hissed(i) { 0.05 } else { 1e-4 });
     assert!(!m.is_low_snr(), "hissed: {} dB", m.snr_db);
+}
+
+/// `secs` of a voice with `harmonics` of the loudness each has, at the pitch
+/// `hz` gives each second, as loud all the way through (0.1 of full scale).
+fn even_voice(secs: f64, harmonics: &[f64], hz: impl Fn(f64) -> f64) -> Vec<f64> {
+    let sr = SR as f64;
+    let power: f64 = harmonics.iter().map(|a| a * a / 2.0).sum();
+    let mut phase = 0.0;
+    (0..(secs * sr) as usize)
+        .map(|i| {
+            phase += 2.0 * PI * hz(i as f64 / sr) / sr;
+            let voice: f64 = (1..)
+                .zip(harmonics)
+                .map(|(k, a)| a * (f64::from(k) * phase).sin())
+                .sum();
+            0.1 * voice / power.sqrt()
+        })
+        .collect()
+}
+
+/// Harmonics that get softer by the octave, as a voice's do: `count` of them,
+/// each `k` to the power of -`by`.
+fn harmonics(count: i32, by: f64) -> Vec<f64> {
+    (1..=count).map(|k| f64::from(k).powf(-by)).collect()
+}
+
+/// A room 5 dB under the voice was not told in less than a second of singing,
+/// nor under a note held so evenly that nothing swells.
+#[test]
+fn a_noisy_room_is_told_in_a_moment_and_under_an_even_note() {
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for secs in [0.3, 0.5, 1.0] {
+        let m = in_noise(&swelling(secs, 0.0).0, |_| room);
+        assert!(m.is_low_snr(), "{secs} s: {} dB", m.snr_db);
+    }
+    // The harmonics of the lowest two are too close together to look between.
+    for hz in [68.0, 75.0, 110.0, 220.0, 440.0] {
+        let note = even_voice(4.0, &harmonics(10, 1.0), |_| hz);
+        let m = in_noise(&note, |_| 1e-4);
+        assert!(!m.is_low_snr(), "a note of {hz} Hz: {} dB", m.snr_db);
+        if hz > 100.0 {
+            let m = in_noise(&note, |_| room);
+            assert_close(m.snr_db, 6.2, 1.5, "an even note in noise");
+        }
+    }
+}
+
+/// A wide vibrato's harmonics sweep over all that is between them high up,
+/// where a bright voice has much of its loudness: what is there is no noise,
+/// and hides none.
+#[test]
+fn a_wide_vibrato_is_not_noise_and_hides_none() {
+    let bright = harmonics(30, 0.3);
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for hz in [180.0, 300.0, 400.0] {
+        for (secs, rate) in [(0.3, 5.0), (0.3, 6.0), (0.5, 5.5), (1.0, 6.0)] {
+            let wide = |t: f64| hz * pow2(1.2 * (2.0 * PI * rate * t).sin() / 12.0);
+            let sung = even_voice(secs, &bright, wide);
+            let m = in_noise(&sung, |_| 1e-4);
+            assert!(!m.is_low_snr(), "{hz} Hz, {secs} s: {} dB", m.snr_db);
+            let m = in_noise(&sung, |_| room);
+            assert!(m.is_low_snr(), "{hz} Hz, {secs} s, noisy: {} dB", m.snr_db);
+        }
+    }
+}
+
+/// The mains' hum has a pitch: in the pauses it passed for singing, and under
+/// a voice it doesn't show in how evenly that repeats.
+#[test]
+fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
+    for mains in [50.0, 60.0] {
+        // Twice the mains is loudest, as of a lamp or a transformer.
+        let hum = even_voice(4.0, &[0.3, 1.0, 0.2, 0.5, 0.1, 0.3, 0.1, 0.2], |_| mains);
+        for (secs, pause) in [(0.8, 0.0), (4.0, 0.0), (4.0, 0.25)] {
+            let singing = swelling(secs, pause).0;
+            let humming: Vec<f64> = singing.iter().zip(&hum).map(|(v, h)| v + 0.5 * h).collect();
+            let m = in_noise(&humming, |_| 1e-4);
+            assert!(
+                m.is_low_snr(),
+                "{mains} Hz, {secs} s, {pause}: {} dB",
+                m.snr_db
+            );
+            assert!(
+                m.snr_db > 3.0,
+                "{mains} Hz, {secs} s, {pause}: {} dB",
+                m.snr_db
+            );
+        }
+        // Alone it is no singing: in a take that is mostly pauses, a faint one
+        // was as loud as what was taken for the voice.
+        let singing = swelling(4.0, 0.7).0;
+        let humming: Vec<f64> = singing.iter().zip(&hum).map(|(v, h)| v + 0.1 * h).collect();
+        let m = in_noise(&humming, |_| 1e-4);
+        assert_close(m.snr_db, 17.0, 3.0, "a faint hum");
+        // Every line of a note of twice the mains is one of theirs. (66 Hz is
+        // lower than a pitch is looked for: how low the note is isn't known.)
+        for hz in [2.0 * mains, 66.0] {
+            let wavering = |t: f64| hz * pow2(0.2 * (2.0 * PI * 5.0 * t).sin() / 12.0);
+            let m = in_noise(&even_voice(4.0, &harmonics(10, 1.0), wavering), |_| 1e-4);
+            assert!(!m.is_low_snr(), "a note of {hz} Hz: {} dB", m.snr_db);
+        }
+    }
+}
+
+/// A rumble is lower than any voice, and an offset from zero is no rumble.
+#[test]
+fn a_rooms_rumble_is_told_and_an_offset_is_not() {
+    let singing = swelling(4.0, 0.0).0;
+    let rumble = |i: usize| -> f64 {
+        [11.0, 17.0, 22.0]
+            .map(|hz| (2.0 * PI * hz * i as f64 / SR as f64).sin())
+            .iter()
+            .sum::<f64>()
+            * 0.045
+    };
+    let with = |of: &dyn Fn(usize) -> f64| {
+        let samples: Vec<f64> = singing.iter().enumerate().map(|(i, v)| v + of(i)).collect();
+        in_noise(&samples, |_| 1e-4)
+    };
+    let m = with(&rumble);
+    assert!(m.is_low_snr(), "a rumble: {} dB", m.snr_db);
+    let m = with(&|_| 0.05);
+    assert!(!m.is_low_snr(), "an offset: {} dB", m.snr_db);
 }
