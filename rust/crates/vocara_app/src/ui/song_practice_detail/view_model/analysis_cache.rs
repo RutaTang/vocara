@@ -2522,6 +2522,7 @@ impl AnalysisCache {
         let mut metrics = Vec::new();
         let mut specs = Vec::new();
         let mut complete = true;
+        let mut gap = false;
         for c in &r.track.clips {
             let path = &c.audio_file_path;
             let part = r.parts.get(path);
@@ -2553,6 +2554,7 @@ impl AnalysisCache {
                     });
                 }
                 _ => {
+                    gap = true;
                     if !self.spectrogram_unavailable.contains(path)
                         && !self.metrics_unavailable.contains(path)
                     {
@@ -2571,6 +2573,14 @@ impl AnalysisCache {
         if !complete || self.agg_disowned.contains(&r.key) {
             self.agg_finally(run, host);
             return;
+        }
+        // Nothing but silence beside a clip that couldn't be analyzed: a merge
+        // of it said that the take is silent, though the other clip may be
+        // all its singing. Why that one has no analysis is what there is to
+        // say ([`AnalysisCache::why_lane_has_none`]).
+        if gap && metrics.iter().all(|p| p.metrics.loudest().is_none()) {
+            metrics.clear();
+            specs.clear();
         }
         // Off the UI thread: the merges and the views derived from them are
         // lane-length work (a 10-minute lane's LTAS and profile alone ran

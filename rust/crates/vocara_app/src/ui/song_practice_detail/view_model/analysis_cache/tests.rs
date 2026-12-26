@@ -985,6 +985,39 @@ fn a_lane_is_said_to_be_too_long_only_where_it_is() {
     assert_eq!(why_none(&stub, &lane(clips)), Some(NoAnalysis::TooLong));
 }
 
+// Merged of the silent clip alone, the take was said to be silent, though the
+// clip that couldn't be read may be all its singing.
+#[test]
+fn a_silent_clip_beside_one_without_analysis_does_not_speak_for_the_take() {
+    let track = lane(vec![clip("c1", 0), clip("c2", 1000)]);
+    let stub = Stub::new(&["c1.wav", "c2.wav"], 10);
+    let silent = |path: &str| {
+        let loudness = vec![-180.0; 10];
+        let nothing = Arc::new(VoiceMetrics {
+            loudness,
+            ..metrics_value(10)
+        });
+        stub.s().metrics_by_path.insert(path.into(), nothing);
+    };
+    let gone = |path: &str| {
+        let mut s = stub.s();
+        s.metrics_by_path.remove(path);
+        s.specs_by_path.remove(path);
+        s.why_by_path.insert(path.into(), NoAnalysis::Missing);
+    };
+    // Two silent clips are a silent take.
+    silent("c1.wav");
+    silent("c2.wav");
+    assert_eq!(why_none(&stub, &track), None);
+    gone("c2.wav");
+    assert_eq!(why_none(&stub, &track), Some(NoAnalysis::Missing));
+    // One that was sung in is shown, with the other a gap.
+    stub.s()
+        .metrics_by_path
+        .insert("c1.wav".into(), metrics(10));
+    assert_eq!(why_none(&stub, &track), None);
+}
+
 // Each merge judged the lane by its own frames, and a long clip's spectrogram
 // has only every second, third… one: a lane a little over an hour had a
 // spectrogram and no curves.

@@ -124,6 +124,25 @@ impl VoiceMetrics {
         self.snr_db.is_finite() && self.snr_db < 10.0
     }
 
+    /// The loudest finite frame of [loudness], or `None` for a recording of
+    /// nothing but silence ([`VoiceMetrics::SILENCE_DBFS`]).
+    pub fn loudest(&self) -> Option<f64> {
+        let mut loudest: Option<f64> = None;
+        for &v in &self.loudness {
+            let v = f64::from(v);
+            if v.is_finite() && v > Self::SILENCE_DBFS && loudest.is_none_or(|p| v > p) {
+                loudest = Some(v);
+            }
+        }
+        loudest
+    }
+
+    /// Under this a frame holds no sound: a recording of nothing (the
+    /// microphone not allowed) is measured at −180 dBFS, and drawn under its
+    /// own peak it was as loud from end to end as a take can be. Noise,
+    /// however faint, lies far over it: a 16-bit file's least is at −96.
+    const SILENCE_DBFS: f64 = -120.0;
+
     /// The value of a curve at the frame centred nearest [seconds] (NaN if there
     /// are no frames).
     pub fn sample_at(&self, curve: &[f32], seconds: f64) -> f64 {

@@ -1613,7 +1613,7 @@ pub fn signed_db(db: f64) -> String {
 static PEAK_MEMO: Mutex<Vec<(Weak<VoiceMetrics>, Option<f64>)>> = Mutex::new(Vec::new());
 
 /// The loudest finite frame of `m`'s loudness, or `None` for a take of
-/// nothing but silence ([`SILENCE_DBFS`]): computed once per take.
+/// nothing but silence ([`VoiceMetrics::loudest`]): computed once per take.
 pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
     let mut table = PEAK_MEMO.lock().unwrap_or_else(|e| e.into_inner());
     table.retain(|(k, _)| k.strong_count() > 0);
@@ -1623,7 +1623,7 @@ pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
     {
         return *peak;
     }
-    let peak = loudness_peak(m);
+    let peak = m.loudest();
     table.push((Arc::downgrade(m), peak));
     peak
 }
@@ -1631,24 +1631,6 @@ pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
 /// Whether `m` is of a recording of nothing but silence.
 pub fn is_silent(m: &Arc<VoiceMetrics>) -> bool {
     m.frames > 0 && loudness_peak_of(m).is_none()
-}
-
-/// Under this a frame holds no sound: a recording of nothing (the
-/// microphone not allowed) is measured at −180 dBFS, and drawn under its own
-/// peak it was as loud from end to end as a take can be. Noise, however
-/// faint, lies far over it: a 16-bit file's least is at −96.
-const SILENCE_DBFS: f64 = -120.0;
-
-/// The loudest finite frame (uncached).
-fn loudness_peak(m: &VoiceMetrics) -> Option<f64> {
-    let mut peak: Option<f64> = None;
-    for &v in &m.loudness {
-        let v = f64::from(v);
-        if v.is_finite() && v > SILENCE_DBFS && peak.is_none_or(|p| v > p) {
-            peak = Some(v);
-        }
-    }
-    peak
 }
 
 /// What [`LoudnessLanePainter`] draws: the filled areas (each a closed

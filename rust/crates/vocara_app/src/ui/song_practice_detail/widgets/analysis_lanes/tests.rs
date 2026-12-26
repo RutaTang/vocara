@@ -1112,7 +1112,7 @@ fn the_power_lane_reads_the_frame_under_the_playhead_and_nothing_outside_the_tak
 #[test]
 fn the_peak_is_the_loudest_finite_frame_found_once_per_take() {
     let m = Arc::new(loudness_metrics(100));
-    let fresh = loudness_peak(&m);
+    let fresh = m.loudest();
     assert_eq!(loudness_peak_of(&m), fresh);
     assert!(fresh.is_some_and(f64::is_finite));
     // A copy is another take, with its own entry.
