@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use vocara_store::db::backup;
-use vocara_store::db::disagreement::{describe, Changed};
+use vocara_store::db::disagreement::{describe, describe_apart, Changed};
 use vocara_store::db::hold::Mended;
 use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, PracticeRow, TechniqueMediaRow, TrackRow};
@@ -104,12 +104,20 @@ impl Repairs {
 pub struct FilesOf {
     /// How many files that is.
     pub files: usize,
-    /// What the first few of those are, for the user.
-    pub named: Vec<String>,
-    /// How many more there are.
-    pub more: usize,
+    /// What each of those is of, by song and technique.
+    pub of: Vec<FilesIn>,
     /// Whether one of them is a video.
     pub video: bool,
+}
+
+/// What of one song or technique has its audio file among [`FilesOf`], for the
+/// user.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FilesIn {
+    /// The song, "“Song”", or "the technique “Twang”".
+    pub owner: String,
+    /// "the take “Take 1”", "2 examples".
+    pub named: Vec<String>,
 }
 
 /// What one [`Persistence::repair_library`] pass found and did.
@@ -324,6 +332,8 @@ impl Persistence {
         /// `n` examples of one technique.
         struct Of {
             table: &'static str,
+            /// The song or the technique.
+            page: String,
             owner: String,
             row: String,
             n: usize,
@@ -332,18 +342,18 @@ impl Persistence {
         if assets.is_empty() {
             return Ok(of);
         }
-        let tracks = "SELECT t.id AS owner, t.id AS id, a.id AS asset, a.content_hash AS hash, \
+        let tracks = "SELECT t.practice_id AS page, t.id AS owner, t.id AS id, a.id AS asset, a.content_hash AS hash, \
                       0 AS video FROM clips c \
                       JOIN tracks t ON t.id = c.track_id AND t.deleted_at IS NULL \
                       JOIN practices p ON p.id = t.practice_id AND p.deleted_at IS NULL \
                       JOIN assets a ON a.id = c.asset_id WHERE c.deleted_at IS NULL \
                       ORDER BY p.updated_at DESC, p.id, t.kind = 'vocal', t.order_index, t.id";
-        let examples = "SELECT t.id AS owner, m.id AS id, a.id AS asset, a.content_hash AS hash, \
+        let examples = "SELECT t.id AS page, t.id AS owner, m.id AS id, a.id AS asset, a.content_hash AS hash, \
                         m.kind = 'video' AS video FROM technique_media m \
                         JOIN techniques t ON t.id = m.technique_id AND t.deleted_at IS NULL \
                         JOIN assets a ON a.id = m.asset_id WHERE m.deleted_at IS NULL \
                         ORDER BY t.name, t.id, m.order_index, m.id";
-        let extracted = "SELECT p.id AS owner, p.id AS id, a.id AS asset, a.content_hash AS hash, \
+        let extracted = "SELECT p.id AS page, p.id AS owner, p.id AS id, a.id AS asset, a.content_hash AS hash, \
                          0 AS video FROM practices p \
                          JOIN assets a ON a.id = p.separation_asset_id \
                          WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM clips c \
@@ -359,6 +369,7 @@ impl Persistence {
         ] {
             let rows = self.db.query(sql, [], |r| {
                 Ok((
+                    r.get::<_, String>("page")?,
                     r.get::<_, String>("owner")?,
                     r.get::<_, String>("id")?,
                     r.get::<_, String>("asset")?,
@@ -366,7 +377,7 @@ impl Persistence {
                     r.get::<_, bool>("video")?,
                 ))
             })?;
-            for (owner, row, asset, hash, video) in rows {
+            for (page, owner, row, asset, hash, video) in rows {
                 if !assets.contains(&asset) {
                     continue;
                 }
@@ -379,6 +390,7 @@ impl Persistence {
                     }
                     _ => all.push(Of {
                         table,
+                        page,
                         owner,
                         row,
                         n: 1,
@@ -387,20 +399,35 @@ impl Persistence {
             }
         }
         of.files = files.len();
+        let mut pages: Vec<&str> = Vec::new();
         for one in &all {
-            if of.named.len() == Repairs::NAMED {
-                of.more += one.n;
-                continue;
-            }
-            let said = self.said(one.table, &one.row)?;
-            of.named.push(match one.n {
-                _ if one.table == "practices" => {
-                    let backing = "the original that the backing track of";
-                    said.replacen("the song", backing, 1) + " was extracted from"
+            let (what, owner) = self
+                .db
+                .with_conn(|c| describe_apart(c, one.table, &one.row))?;
+            let owner = owner.unwrap_or_default();
+            let (what, owner) = match one.table {
+                "practices" => {
+                    let song = what.strip_prefix("the song ").unwrap_or(&what);
+                    let original = "the original of the backing track";
+                    (original.to_string(), song.to_string())
                 }
-                1 => said,
-                n => said.replacen("an example", &format!("{n} examples"), 1),
-            });
+                "technique_media" => {
+                    let what = match one.n {
+                        1 => what,
+                        n => format!("{n} examples"),
+                    };
+                    (what, format!("the technique {owner}"))
+                }
+                _ => (what, owner),
+            };
+            match pages.iter().rposition(|page| *page == one.page) {
+                Some(at) => of.of[at].named.push(what),
+                None => {
+                    pages.push(&one.page);
+                    let named = vec![what];
+                    of.of.push(FilesIn { owner, named });
+                }
+            }
         }
         Ok(of)
     }

@@ -591,6 +591,9 @@ pub fn card<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     .into()
 }
 
+/// The height of a line of what a dialog says.
+const BODY_LINE: f32 = 18.0;
+
 /// [`card`] of a dialog that has more to say than a window may be tall, `width`
 /// wide: its `title` and its `buttons` are in view in any window, and what it
 /// `says` between them scrolls where there is no room for all of it. A question
@@ -669,6 +672,35 @@ pub fn buttons<'a, M: Clone + 'a>(
     .into()
 }
 
+/// What a line of a dialog's body begins with that is an item of a list.
+pub const LIST_ITEM: &str = "\u{2022} ";
+
+/// What a dialog says: `body`, each item of a list in it ([`LIST_ITEM`]) set in
+/// as a whole, so that a song's second line isn't taken for another song.
+fn body_text<'a, M: 'a>(body: &'a str) -> Element<'a, M> {
+    let words = |s: &'a str| {
+        text(s)
+            .size(type_scale::BODY)
+            .line_height(Pixels(BODY_LINE))
+            .color(Studio::TEXT_SECONDARY)
+    };
+    if !body.lines().any(|line| line.starts_with(LIST_ITEM)) {
+        return words(body).into();
+    }
+    let lines = body
+        .split('\n')
+        .map(|line| match line.strip_prefix(LIST_ITEM) {
+            Some(item) => row![
+                words(LIST_ITEM.trim_end()).width(12),
+                words(item).width(Length::Fill)
+            ]
+            .into(),
+            None if line.is_empty() => Space::new().height(BODY_LINE).into(),
+            None => words(line).into(),
+        });
+    column(lines).into()
+}
+
 fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
     let mut heading = row![].align_y(Vertical::Top);
     if let Some(icon) = d.icon {
@@ -691,11 +723,7 @@ fn confirm_card(d: &ConfirmDialog) -> Element<'_, Message> {
     let says: Element<'_, Message> = match &d.body {
         Some(body) => {
             heading = heading.push(Space::new().height(8));
-            text(body.as_str())
-                .size(type_scale::BODY)
-                .line_height(Pixels(18.0))
-                .color(Studio::TEXT_SECONDARY)
-                .into()
+            body_text(body)
         }
         None => Space::new().into(),
     };
@@ -2208,6 +2236,50 @@ mod tests {
         }
         let named = DialogState::new(ConfirmDialog::new(format!("Delete “{long}”?")).body(&long));
         answered(named.view(), &["Cancel", "Delete"]);
+    }
+
+    /// What Repair found was one paragraph of up to eleven lines.
+    #[test]
+    fn the_items_of_a_list_are_set_in_and_scroll_between_the_title_and_the_buttons() {
+        let songs: Vec<String> = (1..=60)
+            .map(|n| {
+                format!("“Song {n}”: the take “A name that takes up more than one line of it”")
+            })
+            .collect();
+        let list = songs.iter().map(|song| format!("\n{LIST_ITEM}{song}"));
+        let body = format!(
+            "Removed 2 notes.\n\n60 audio files are missing.{}\n\nThe end.",
+            list.collect::<String>()
+        );
+        let dialog = |body: &str| {
+            let dialog = ConfirmDialog::new("Repair finished").body(body);
+            DialogState::new(dialog.cancel_label("Close").harmless())
+        };
+        let state = dialog(&body);
+        testing::is_answered_in_the_smallest_window(
+            state.view(),
+            &["Repair finished", "Close", "Delete"],
+        );
+        let size = Size::new(900.0, 6000.0);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view());
+        testing::show(&mut ui);
+        let mut at = |words: &str| ui.find(words).expect("in the dialog").bounds();
+        let (removed, missing, end) = (
+            at("Removed 2 notes."),
+            at("60 audio files are missing."),
+            at("The end."),
+        );
+        let items: Vec<Rectangle> = songs.iter().map(|song| at(song)).collect();
+        // A line between two matters, and none before a list.
+        assert_eq!(missing.y, removed.y + 2.0 * BODY_LINE);
+        assert_eq!(items[0].y, missing.y + BODY_LINE);
+        for item in &items {
+            assert_eq!((item.x, item.height), (missing.x + 12.0, 2.0 * BODY_LINE));
+        }
+        for (one, next) in items.iter().zip(&items[1..]) {
+            assert_eq!(next.y, one.y + one.height);
+        }
+        assert_eq!(end.y, items[59].y + 3.0 * BODY_LINE);
     }
 
     #[test]

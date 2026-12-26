@@ -15,7 +15,7 @@ use vocara_model::models::technique::Technique;
 use vocara_model::models::technique_media::{TechniqueMedia, TechniqueMediaKind};
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
-use vocara_services::persistence::{FilesOf, RepairReport};
+use vocara_services::persistence::{FilesIn, FilesOf, RepairReport};
 use vocara_store::repositories::{SongPracticeRepository, TechniqueRepository};
 
 use crate::support::*;
@@ -119,6 +119,14 @@ fn file_of(track: &AudioTrack) -> &Path {
     Path::new(&track.primary_clip().unwrap().audio_file_path)
 }
 
+/// What is of [owner], for [`FilesOf`].
+fn files_in(owner: &str, named: &[&str]) -> FilesIn {
+    FilesIn {
+        owner: owner.into(),
+        named: named.iter().map(|what| what.to_string()).collect(),
+    }
+}
+
 // It said "Everything looks consistent."
 #[test]
 fn what_in_use_has_no_audio_file_is_named_and_left_as_it_is() {
@@ -137,7 +145,10 @@ fn what_in_use_has_no_audio_file_is_named_and_left_as_it_is() {
     let missing = repair(&m).missing;
     let expected = FilesOf {
         files: 1,
-        named: vec!["the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}".into()],
+        of: vec![files_in(
+            "\u{201c}Song\u{201d}",
+            &["the take \u{201c}Take 1\u{201d}"],
+        )],
         ..FilesOf::default()
     };
     assert_eq!(missing, expected);
@@ -151,12 +162,16 @@ fn what_in_use_has_no_audio_file_is_named_and_left_as_it_is() {
     let report = repair(&m);
     let expected = FilesOf {
         files: 4,
-        named: vec![
-            "the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}".into(),
-            "the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}".into(),
-            "2 examples of \u{201c}Twang\u{201d}".into(),
+        of: vec![
+            files_in(
+                "\u{201c}Song\u{201d}",
+                &[
+                    "the backing track \u{201c}Piano\u{201d}",
+                    "the take \u{201c}Take 1\u{201d}",
+                ],
+            ),
+            files_in("the technique \u{201c}Twang\u{201d}", &["2 examples"]),
         ],
-        more: 0,
         video: true,
     };
     assert_eq!(report.missing, expected);
@@ -175,9 +190,9 @@ fn what_in_use_has_no_audio_file_is_named_and_left_as_it_is() {
 }
 
 #[test]
-fn the_first_few_missing_files_are_named_and_the_others_counted() {
+fn every_missing_file_is_named_by_its_song() {
     let m = Memory::new();
-    for n in 0..3 {
+    for n in 0..5 {
         let song = song_of(&m, &format!("Song {n}"), 10 * n);
         // The same file for two takes, as a duplicated one has.
         let mut copy = (*song.vocal_tracks[0]).clone();
@@ -190,10 +205,20 @@ fn the_first_few_missing_files_are_named_and_the_others_counted() {
         fs::remove_file(file_of(&song.vocal_tracks[0])).unwrap();
     }
     let missing = repair(&m).missing;
-    assert_eq!(
-        (missing.files, missing.named.len(), missing.more),
-        (3, 3, 3)
-    );
+    assert_eq!(missing.files, 5);
+    let mut songs: Vec<&str> = missing.of.iter().map(|of| of.owner.as_str()).collect();
+    songs.sort_unstable();
+    let expected: Vec<String> = (0..5)
+        .map(|n| format!("\u{201c}Song {n}\u{201d}"))
+        .collect();
+    assert_eq!(songs, expected);
+    for of in &missing.of {
+        let takes = [
+            "the take \u{201c}Take 1\u{201d}",
+            "the take \u{201c}Copy\u{201d}",
+        ];
+        assert_eq!(of.named, takes);
+    }
 }
 
 // "2 audio files look damaged" left the user to look for them.
@@ -206,7 +231,10 @@ fn what_a_damaged_audio_file_is_of_is_named() {
     let report = repair(&m);
     let expected = FilesOf {
         files: 1,
-        named: vec!["the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}".into()],
+        of: vec![files_in(
+            "\u{201c}Song\u{201d}",
+            &["the backing track \u{201c}Piano\u{201d}"],
+        )],
         ..FilesOf::default()
     };
     assert_eq!((report.corrupt_pool_files, report.corrupt), (1, expected));
@@ -248,7 +276,10 @@ fn what_a_file_that_can_not_be_read_is_of_is_named() {
     put_out_of_reach(file_of(&song.vocal_tracks[0]));
     let unreadable = FilesOf {
         files: 1,
-        named: vec!["the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}".into()],
+        of: vec![files_in(
+            "\u{201c}Song\u{201d}",
+            &["the take \u{201c}Take 1\u{201d}"],
+        )],
         ..FilesOf::default()
     };
     let expected = RepairReport {
@@ -294,19 +325,19 @@ fn the_original_a_backing_was_extracted_from_is_named_once() {
     assert_eq!(repair(&m), RepairReport::default());
     let bytes = fs::read(&kept).unwrap();
     fs::remove_file(&kept).unwrap();
-    let missing = || repair(&m).missing.named;
-    assert_eq!(
-        missing(),
-        [format!(
-            "the original \u{201c}Hallelujah\u{201d} of {title}"
-        )]
-    );
+    let missing = || repair(&m).missing.of;
+    let hallelujah = "the original \u{201c}Hallelujah\u{201d}";
+    assert_eq!(missing(), [files_in(title, &[hallelujah])]);
 
     // With no track of its own any more.
     fs::write(&kept, bytes).unwrap();
     let kept = saved(None, Some(kept)).separation_source.expect("kept");
     assert_eq!(repair(&m), RepairReport::default());
     fs::remove_file(&kept).unwrap();
-    let named = format!("the original that the backing track of {title} was extracted from");
-    assert_eq!(missing(), [named]);
+    let extracted = "the original of the backing track";
+    assert_eq!(missing(), [files_in(title, &[extracted])]);
+    // With what else is gone of the song.
+    fs::remove_file(file_of(&song.vocal_tracks[0])).unwrap();
+    let take = "the take \u{201c}Take 1\u{201d}";
+    assert_eq!(missing(), [files_in(title, &[take, extracted])]);
 }

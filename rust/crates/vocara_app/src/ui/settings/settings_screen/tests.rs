@@ -1511,12 +1511,15 @@ fn a_repair_that_asks_about_audio_files_offers_to_show_them() {
 // It said "Everything looks consistent.", in a toast.
 #[test]
 fn a_repair_that_misses_audio_files_names_them_until_it_is_closed() {
-    use vocara_services::persistence::FilesOf;
+    use vocara_services::persistence::{FilesIn, FilesOf};
     let mut page = Setup::new().mount();
     let take = "the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}";
     let of = || FilesOf {
         files: 1,
-        named: vec![take.to_string()],
+        of: vec![FilesIn {
+            owner: "\u{201c}Song\u{201d}".to_string(),
+            named: vec!["the take \u{201c}Take 1\u{201d}".to_string()],
+        }],
         ..FilesOf::default()
     };
     let missing = RepairReport {
@@ -1532,6 +1535,17 @@ fn a_repair_that_misses_audio_files_names_them_until_it_is_closed() {
         unreadable: of(),
         ..RepairReport::default()
     };
+    // Each matter on its own.
+    let both = RepairReport {
+        missing: of(),
+        ..damaged.clone()
+    };
+    page.send(Message::Repaired(Ok(Box::new(RepairOutcome::Finished(
+        both,
+    )))));
+    let body = told(&page).body.as_deref().expect("what it found");
+    assert_eq!(body.matches("\n\n").count(), 1, "{body}");
+    page.answer(DialogResult::Confirmed(false));
     for report in [missing, damaged, unreadable] {
         page.send(Message::Repaired(Ok(Box::new(RepairOutcome::Finished(
             report,

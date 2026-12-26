@@ -851,12 +851,12 @@ impl SettingsScreen {
                 );
             }
             Ok(RepairOutcome::Finished(report)) => {
-                let summary = repair_summary(&report);
+                let said = repair_summary(&report);
                 if !repair_words::is_to_be_read(&report) {
-                    self.show_toast(format!("Repair finished. {summary}"));
+                    self.show_toast(format!("Repair finished. {}", said.join(" ")));
                     return Update::none();
                 }
-                ("Repair finished", summary)
+                ("Repair finished", said.join("\n\n"))
             }
             Err(failure) => (REPAIR_FAILED_TITLE, repair_words::failed_body(&failure)),
         };
