@@ -35,6 +35,7 @@ use vocara_services::engine::{EngineBindings, EngineError};
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::mic_permission;
 use vocara_services::monitor_service::{LiveMonitor, MonitorService};
+use vocara_services::playback_engine::PlaybackEngine;
 use vocara_services::spectrogram_service::{SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_tract::anatomy::BodyMix;
 
@@ -1552,6 +1553,21 @@ impl Live {
         let e = self.cache.mic_permission_answered(granted, host);
         self.driver.push(e);
     }
+}
+
+// "Live" was lit, and "Live from your microphone" shown, with nothing to
+// listen with.
+#[test]
+fn live_with_no_audio_device_says_so_and_stays_off() {
+    let mut live = live_cache();
+    let host = Host::default();
+    let engine = live.cache.graph_engine.clone().expect("an engine");
+    engine.dispose();
+    assert!(!engine.is_available());
+    live.set(true, &host);
+    assert_eq!(live.driver.mic_requests, 0);
+    assert!(!live.cache.live_monitor());
+    assert_eq!(live.driver.toasts, [PlaybackController::NO_DEVICE_MESSAGE]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What is said where something is wrong with the library: at launch, and with
 //! what couldn't be saved.
 
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use vocara_services::persistence::LibraryTrouble;
@@ -140,11 +141,36 @@ pub fn remedy(why: Unwritable) -> &'static str {
     }
 }
 
+/// What is said of a file that couldn't be written to the library as [e] has
+/// it, where that says why. Not of one that isn't permitted: a file of the
+/// user's that may not be read fails the same way as it is copied in.
+pub fn not_written(e: &io::Error) -> Option<String> {
+    let why = match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Unwritable::NoRoom,
+        ErrorKind::ReadOnlyFilesystem => Unwritable::ReadOnly,
+        _ => return None,
+    };
+    Some(format!("{} {}, then try again.", reason(why), remedy(why)))
+}
+
 #[cfg(test)]
 mod tests {
     use vocara_store::db::hold::Mended;
 
     use super::*;
+
+    #[test]
+    fn a_file_not_written_says_why_where_that_is_known() {
+        let said = |kind: ErrorKind| not_written(&kind.into());
+        assert_eq!(
+            said(ErrorKind::StorageFull).as_deref(),
+            Some("The disk is full. Make some room on the disk, then try again.")
+        );
+        assert_eq!(said(ErrorKind::QuotaExceeded), said(ErrorKind::StorageFull));
+        assert!(said(ErrorKind::ReadOnlyFilesystem).is_some_and(|s| s.contains("allowed")));
+        assert_eq!(said(ErrorKind::PermissionDenied), None);
+        assert_eq!(said(ErrorKind::NotFound), None);
+    }
 
     fn said(trouble: &LibraryTrouble) -> (String, String) {
         let folder = Path::new("/library");

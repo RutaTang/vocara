@@ -158,6 +158,7 @@ use vocara_store::sync::sync_hashes::Loaded;
 use vocara_store::sync::sync_row::FieldClocks as BaseHashes;
 
 use crate::services::Services;
+use crate::ui::core::widgets::trouble_notice::not_written;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 use crate::util::command::{Command, Command0};
 use crate::util::ActionError;
@@ -3107,7 +3108,10 @@ impl TechniqueDetailViewModel {
             move || {
                 media.import_media(&id, &copied).map_err(|e| match e {
                     AudioFileError::Format(message) => ImportFailure::Format(message),
-                    _ => ImportFailure::Failed,
+                    AudioFileError::Io(e) => {
+                        not_written(&e).map_or(ImportFailure::Failed, ImportFailure::Format)
+                    }
+                    AudioFileError::InvalidId(_) => ImportFailure::Failed,
                 })
             },
             move |vm, dest, next| {

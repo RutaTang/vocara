@@ -4,7 +4,10 @@
 
 use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::technique_marker::TechniqueMarker;
+use vocara_services::audio_edit_service::AudioEditError;
+use vocara_services::audio_file_service::AudioFileError;
 
+use super::super::jobs::Failure;
 use super::{at, clip};
 use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::{
     clamp_marker_end, clamp_note_end, normalize_marker_range, uncovered_spans, MIN_MARKER_RANGE_MS,
@@ -114,4 +117,19 @@ fn the_uncovered_spans_of_a_clip() {
     );
     assert!(uncovered_spans(&c(0, 1000), &[c(0, 1000)]).is_empty());
     assert_eq!(uncovered_spans(&c(0, 1000), &[c(2000, 1000)]), [(0, 1000)]);
+}
+
+#[test]
+fn a_file_that_a_full_disk_has_no_room_for_says_so() {
+    let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+    let said = "The disk is full. Make some room on the disk, then try again.";
+    let import = Failure::from_files(&AudioFileError::Io(full()));
+    assert_eq!(import.friendly(), said);
+    assert_eq!(
+        Failure::from_edit(&AudioEditError::Io(full())).friendly(),
+        said
+    );
+    let other = Failure::from_edit(&AudioEditError::Io(std::io::Error::other("odd")));
+    assert_eq!(other.friendly(), "Something went wrong.");
+    assert_eq!(other.raw(), "odd");
 }

@@ -68,6 +68,7 @@ use vocara_tract::anatomy::BodyMix;
 
 use super::analysis_source::AnalysisSource;
 use super::dock_layout::DockLayout;
+use super::playback_controller::PlaybackController;
 use super::song_practice_detail_view_model::clip_heard_at;
 
 mod finished;
@@ -1110,7 +1111,14 @@ impl AnalysisCache {
             return self.finish(host);
         }
         if on {
-            if host.is_recording() || self.graph_engine.is_none() {
+            let Some(engine) = self.graph_engine.as_ref().filter(|_| !host.is_recording()) else {
+                return self.finish(host);
+            };
+            // Said, as Monitor and Record do: "Live" was lit, and waited for a
+            // voice nothing could hear.
+            if !engine.is_available() {
+                let said = PlaybackController::NO_DEVICE_MESSAGE.to_string();
+                self.effects.push(AnalysisEffect::Toast(said));
                 return self.finish(host);
             }
             self.live_start_pending = true;

@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,6 +26,7 @@ use vocara_store::repositories::TechniqueName;
 use vocara_store::sync::sync_hashes::Loaded;
 
 use super::files::{FileWaveform, FilesLook, Measured};
+use crate::ui::core::widgets::trouble_notice::not_written;
 use crate::util::panic_message;
 
 /// What a failed step threw, sorted as Dart's `_friendlyError` sorted it:
@@ -65,9 +67,16 @@ impl Failure {
         }
     }
 
+    /// A full disk is said to be one: an import, a split and a duplicate on
+    /// it said "Something went wrong.".
+    fn from_io(e: &io::Error) -> Failure {
+        not_written(e).map_or_else(|| Failure::Other(e.to_string()), Failure::Said)
+    }
+
     pub(super) fn from_files(e: &AudioFileError) -> Failure {
         match e {
             AudioFileError::Format(m) => Failure::Said(m.clone()),
+            AudioFileError::Io(e) => Failure::from_io(e),
             other => Failure::Other(other.to_string()),
         }
     }
@@ -76,6 +85,7 @@ impl Failure {
         match e {
             AudioEditError::Format(m) => Failure::Said(m.clone()),
             AudioEditError::Media(m) => Failure::from_media(m),
+            AudioEditError::Io(e) => Failure::from_io(e),
             other => Failure::Other(other.to_string()),
         }
     }
