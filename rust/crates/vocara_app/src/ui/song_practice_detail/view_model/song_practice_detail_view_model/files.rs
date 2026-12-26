@@ -75,8 +75,8 @@ impl SongFiles {
 }
 
 /// What a look found: each file by its path, those first looked at that may
-/// hold something else than was imported, and whether one that was missing is
-/// back.
+/// hold something else than was imported or are gone already, and whether one
+/// that was missing is back.
 pub(super) struct FilesLook {
     files: Vec<(String, FileStamp)>,
     perhaps_altered: Vec<String>,
@@ -260,25 +260,29 @@ impl SongPracticeDetailViewModel {
         let mut changed = Vec::new();
         let mut to_check = Vec::new();
         for (path, file) in files {
-            if file.is_some() {
-                known.gone.remove(&path);
-            } else if matches!(known.seen.get(&path), Some(Some(_))) {
-                known.gone.insert(path.clone());
+            let seen = known.seen.get(&path).copied();
+            let doubted = seen.is_none() && perhaps_altered.contains(&path);
+            if file.is_none() {
+                // One first looked at was there as the song was read, if it
+                // is one of the store's.
+                if doubted || matches!(seen, Some(Some(_))) {
+                    known.gone.insert(path.clone());
+                    if !known.given_up.contains(&path) {
+                        gone.push(path);
+                    }
+                } else {
+                    known.seen.insert(path, None);
+                }
+                continue;
             }
-            match (known.seen.get(&path), file) {
-                (None, _) => {
-                    if perhaps_altered.contains(&path) {
-                        to_check.push((path.clone(), file));
-                    }
-                    known.seen.insert(path, file);
+            known.gone.remove(&path);
+            if known.given_up.contains(&path) || seen.is_some_and(|was| was != file) {
+                changed.push((path, file));
+            } else if seen.is_none() {
+                if doubted {
+                    to_check.push((path.clone(), file));
                 }
-                (Some(Some(_)), None) if !known.given_up.contains(&path) => gone.push(path),
-                (_, None) => {}
-                (Some(was), Some(_)) => {
-                    if known.given_up.remove(&path) || *was != file {
-                        changed.push((path, file));
-                    }
-                }
+                known.seen.insert(path, file);
             }
         }
         if !to_check.is_empty() {
@@ -312,6 +316,7 @@ impl SongPracticeDetailViewModel {
     fn files_changed(&mut self, changed: Vec<(String, FileStamp)>) {
         for (path, file) in &changed {
             self.files.seen.insert(path.clone(), *file);
+            self.files.given_up.remove(path);
             self.analysis.file_is_now(path, *file);
             self.analysis.file_is_back(path);
         }

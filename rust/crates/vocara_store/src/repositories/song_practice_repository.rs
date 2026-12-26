@@ -60,8 +60,8 @@ pub trait SongPracticeRepository: Send + Sync {
         Ok(false)
     }
 
-    /// Which of the clips' files at [paths] may hold something else than was
-    /// imported, as far as can be told without reading them (see
+    /// Which of the clips' files at [paths] are not there, or may hold
+    /// something else than was imported, as far as can be told without reading them (see
     /// [`AssetStore::perhaps_altered`]). A repository that keeps no files
     /// knows of none (the default).
     ///

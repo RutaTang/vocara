@@ -982,9 +982,9 @@ impl AssetStore {
         Ok(copy_and_hash(path, None)?.0)
     }
 
-    /// Which of the pool files at [paths] may hold something else than was
-    /// imported: they are not as long, or were written to since. The files
-    /// are not read ([`AssetStore::is_altered`] does): this is asked of a
+    /// Which of the pool files at [paths] are not there, or may hold something
+    /// else than was imported: they are not as long, or were written to since.
+    /// The files are not read ([`AssetStore::is_altered`] does): this is asked of a
     /// song's files each time it is opened.
     ///
     /// An import writes its file before it makes the row, so one that nobody
@@ -1010,7 +1010,9 @@ impl AssetStore {
         }
         let altered = |(path, rel): (&String, &Option<String>)| {
             let (size, at) = imported.get(rel.as_ref()?)?;
-            let (now_size, written) = size_and_mtime(Path::new(path))?;
+            let Some((now_size, written)) = size_and_mtime(Path::new(path)) else {
+                return Some(path.clone());
+            };
             let since = written / 1000 > at.saturating_add(Self::FILE_TIME_GRAIN_MS)
                 && lock(&self.found_whole).get(path) != Some(&(now_size, written));
             (now_size != *size || since).then(|| path.clone())

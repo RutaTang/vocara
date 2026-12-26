@@ -8,7 +8,7 @@ use super::super::super::analysis_cache::tests::{metrics, spec};
 use super::super::super::analysis_cache::{file_at, DockTab};
 use super::super::files::FileWaveform;
 use super::super::jobs::Output;
-use super::save_base::{remote, Library};
+use super::save_base::{remote, Library, Parking};
 use super::*;
 
 fn held(path: &str) -> Option<usize> {
@@ -366,6 +366,27 @@ fn play_looks_at_the_files_and_says_which_is_gone() {
     }
 }
 
+// It went as the song was opened, between its read and the first look: it was
+// taken for one that never was there, and nothing told.
+#[test]
+fn a_file_gone_before_it_is_first_looked_at_is_missing() {
+    let (o, s) = Open::new();
+    drop(s);
+    let (voice, backing) = (o.voice.clone(), o.backing.clone());
+    let repo = Parking::over(&o.lib).after_load(move || {
+        for file in [voice, backing] {
+            std::fs::remove_file(file).expect("removed");
+        }
+    });
+    let mut s = o.open(Arc::new(repo));
+    assert_ne!(o.path(&s), o.voice, "as the song opens without it");
+    s.act(|vm| vm.toggle_play());
+    s.settle();
+    let gone =
+        "The audio files of the backing track and the take \u{201c}Take 1\u{201d} are missing.";
+    assert_eq!(s.toasts, [gone]);
+}
+
 // The change waits for what the user is doing, and is not forgotten.
 #[test]
 fn a_change_found_during_an_edit_is_taken_in_after_it() {
@@ -389,6 +410,39 @@ fn a_change_found_during_an_edit_is_taken_in_after_it() {
         s.toasts,
         ["The audio file of the backing track is missing."]
     );
+}
+
+// It was forgotten that it had been gone, and as the very file it was before
+// is back, nothing had it read again.
+#[test]
+fn a_file_back_during_an_edit_is_taken_in_after_it() {
+    let (o, mut s) = Open::new();
+    let take = o.take.clone();
+    let aside = format!("{}.aside", o.voice);
+    std::fs::rename(&o.voice, &aside).expect("moved away");
+    // The song can't be read for it, and goes on naming it.
+    let failing = |_: &str| Err(store_error("unreadable"));
+    o.lib.repo.set_debug_load_hook(Some(Arc::new(failing)));
+    s.act(|vm| {
+        vm.analysis_do(|a, h| {
+            a.evict_analysis(&o.voice, false);
+            a.ensure_selected_spectrogram(h)
+        })
+    });
+    s.settle();
+    assert_eq!(
+        (o.path(&s), o.says(&s)),
+        (o.voice.clone(), Some(NoAnalysis::Missing))
+    );
+    o.lib.repo.set_debug_load_hook(None);
+
+    s.act(|vm| vm.mixer_do(|m, h| m.set_track_volume_live(h, &take, 0.5)));
+    std::fs::rename(&aside, &o.voice).expect("put back");
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    s.act(|vm| vm.mixer_do(|m, _| m.commit_track_volume()));
+    s.settle();
+    assert_eq!(o.shown(&s), Some(20));
 }
 
 // It was said once the fader was let go.

@@ -219,7 +219,7 @@ fn a_pool_file_that_was_altered_is_told_from_one_that_was_not() {
     let all = [&untouched, &cut, &same_length, &touched, &gone, &outside].map(String::clone);
     assert_eq!(
         f.store.perhaps_altered(&all).unwrap(),
-        [&cut, &same_length, &touched].map(String::clone)
+        [&cut, &same_length, &touched, &gone].map(String::clone)
     );
     let altered = |path: &String| f.store.is_altered(path).unwrap();
     assert!(altered(&cut) && altered(&same_length));
@@ -229,10 +229,13 @@ fn a_pool_file_that_was_altered_is_told_from_one_that_was_not() {
     // The one that was only touched is not read again for it, until it is
     // written to again.
     let perhaps = || f.store.perhaps_altered(&all).unwrap();
-    assert_eq!(perhaps(), [&cut, &same_length].map(String::clone));
+    assert_eq!(perhaps(), [&cut, &same_length, &gone].map(String::clone));
     fs::write(&touched, [8; 8]).unwrap();
     super::set_mtime_from_now(Path::new(&touched), 90_000);
-    assert_eq!(perhaps(), [&cut, &same_length, &touched].map(String::clone));
+    assert_eq!(
+        perhaps(),
+        [&cut, &same_length, &touched, &gone].map(String::clone)
+    );
     assert!(altered(&touched));
 }
 
