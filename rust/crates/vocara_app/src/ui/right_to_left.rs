@@ -498,6 +498,79 @@ fn the_spaces_a_line_ends_with_do_not_move_its_words() {
     assert!(spaces > 1000, "{spaces} lines that end with a space");
 }
 
+/// A line that wraps starts with a word, as in a browser: every space before
+/// it is the line's above, which may have no room to show it. Of those without
+/// room two were left out, and the third was at the next line's start, or
+/// alone in a line of its own; after a word that sticks out of its line, for
+/// it is too long for one and is not broken, the second was.
+#[test]
+fn a_line_that_wraps_starts_with_a_word() {
+    use iced::advanced::graphics::text::Editor;
+    use iced::advanced::text::editor::Editor as _;
+    use iced::advanced::text::highlighter::PlainText;
+
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let gaps = [" ", "  ", "   ", "    ", "       "];
+    let words = [
+        ["Home", "baby", "communicationscommunications", "song", "12"],
+        ["שיר", "אהבה", "ישראליםישראליםישראליםישראלים", "וגשם", "12"],
+        ["Home", "שיר", "communicationscommunications", "אהבה", "ok"],
+        ["שיר", "Home", "ישראליםישראליםישראליםישראלים", "baby", "יפה"],
+    ];
+    let texts = words.map(|words| gaps.map(|gap| words.join(gap) + gap));
+    let mut wrapped = 0;
+    let mut look = |content: &str, runs: Vec<LayoutRun<'_>>, height: Option<f32>, on: &str| {
+        for (n, run) in runs.iter().enumerate().skip(1) {
+            let start = letters::bytes(run.glyphs).start;
+            assert!(
+                !content[start..].starts_with(' '),
+                "line {n} of {content:?} on {on}"
+            );
+            wrapped += 1;
+        }
+        let lines = runs.len() as f32 * SIZE * 1.5;
+        assert!(
+            height.is_none_or(|height| height == lines),
+            "{content:?} on {on}: {height:?} high, {lines} of lines"
+        );
+    };
+    for content in texts.iter().flatten() {
+        for room in (60..=300).step_by(3) {
+            let bounds = Size::new(room as f32, 900.0);
+            for wrapping in [Wrapping::WordOrGlyph, Wrapping::Word] {
+                let spec = Spec {
+                    wrapping,
+                    ..label(content)
+                };
+                let laid = {
+                    let mut fonts = font_system().write().expect("the font system");
+                    lay_out(fonts.raw(), &spec, bounds)
+                };
+                let runs = laid.buffer.layout_runs().collect();
+                let on = format!("a label {room} wide, {wrapping:?}");
+                // Its box is as wide as a word too long for its room, where
+                // it does not cut one, and holds fewer lines.
+                let height = (wrapping != Wrapping::Word).then_some(laid.min_bounds.height);
+                look(content, runs, height, &on);
+            }
+            let mut editor = Editor::with_text(content);
+            editor.update(
+                bounds,
+                font::REGULAR,
+                Pixels(SIZE),
+                Pixels(SIZE * 1.5).into(),
+                Wrapping::WordOrGlyph,
+                &mut PlainText,
+            );
+            let runs = editor.buffer().layout_runs().collect();
+            let on = format!("a field {room} wide");
+            look(content, runs, Some(editor.min_bounds().height), &on);
+        }
+    }
+    assert!(wrapped > 10_000, "{wrapped}");
+}
+
 /// A label of `content` as the app lays one out.
 fn label(content: &str) -> Spec<'_> {
     Spec {

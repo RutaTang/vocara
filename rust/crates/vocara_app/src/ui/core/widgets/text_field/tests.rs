@@ -2079,6 +2079,44 @@ fn typing_and_deleting_at_the_end_of_a_row_leave_the_caret_at_its_end() {
     }
 }
 
+// Spaces typed after a word that fills its row stay on that row, whether it
+// has room to show them or not, and the caret with them, as in Chrome: the
+// third without room began the next row, and the word typed after them stood
+// in from its margin.
+#[test]
+fn spaces_typed_at_the_end_of_a_full_row_begin_no_row() {
+    for (letter, from_the_right) in [("W", false), ("ש", true)] {
+        let room = BOX - caret::MARGIN;
+        let word = letter.repeat((room / width(letter)) as usize);
+        let whole = width(&word);
+        assert!(whole + 3.0 * width(" ") > room, "{whole} of {room}");
+        let mut field = Held::new(&word, false);
+        field.send((BOX / 2.0, LINE / 2.0), &click());
+        field.press_key(Named::ArrowDown);
+        for spaces in 1..=6 {
+            field.send((-40.0, 0.0), &[typed(" ")]);
+            let why = format!("{letter}, {spaces} spaces");
+            let (row, at) = caret_of(&field.window, &why);
+            assert_eq!(row, 0, "{why}");
+            let past = if from_the_right {
+                room - whole - at
+            } else {
+                at - whole
+            };
+            // After the spaces shown, of which one may stick out.
+            let most = room - whole + width(" ") + 2.0;
+            assert!(-2.0 <= past && past <= most, "{why}: {past}");
+        }
+        field.send((-40.0, 0.0), &[typed(letter)]);
+        let x = if from_the_right {
+            room - width(letter)
+        } else {
+            width(letter)
+        };
+        assert_caret_at(caret_of(&field.window, &letter), (1, x), letter);
+    }
+}
+
 // Home and End of a row that a word too long for one goes on in, clicked at
 // either of its ends: it starts where the one above ends.
 #[test]

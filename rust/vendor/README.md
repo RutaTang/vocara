@@ -288,6 +288,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   that reads the other way than the paragraph the space was at the line's
   margin and its words beside that. And a line is centered, or held to a
   margin, by its words, as in a browser: upstream counts those spaces.
+  A wrapped line starts with a word, as in a browser: of the spaces before it
+  that the line above has no room for, no line shows any (`src/shape.rs`,
+  marked). Upstream leaves out two of them, or one after a word longer than
+  its line that is not broken, and begins the line with the next, or gives
+  the rest a line of their own.
   A line with a character that ends a paragraph but no line here (U+2029,
   U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
   row of a number nested as deep as Unicode lets it is laid out: upstream
