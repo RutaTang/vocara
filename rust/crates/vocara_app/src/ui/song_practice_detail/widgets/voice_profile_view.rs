@@ -22,7 +22,9 @@ use iced::widget::text::Alignment;
 use iced::widget::{canvas as canvas_widget, center, column, container, row, stack, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 use vocara_model::models::audio_track::AudioTrack;
-use vocara_model::models::voice_metrics::{note_name_for_midi, VoiceMetrics, VoiceProfile};
+use vocara_model::models::voice_metrics::{
+    note_name_for_midi, note_span_for_midi, VoiceMetrics, VoiceProfile,
+};
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 use vocara_services::monitor_service::MonitorService;
 
@@ -60,12 +62,13 @@ pub const RANGE_SHARE: &str = "90% of singing";
 /// The Range tab with no range to show.
 pub const RANGE_EMPTY_HINT: &str = "Sing a passage to map your range.";
 
-/// A range's width under its notes: "12 semitones", "1 semitone".
+/// A range's width under its notes: "12 semitones", "1 semitone", and "one
+/// note" for a range of none.
 pub fn semitones_label(span: i64) -> String {
-    if span == 1 {
-        "1 semitone".to_string()
-    } else {
-        format!("{span} semitones")
+    match span {
+        0 => "one note".to_string(),
+        1 => "1 semitone".to_string(),
+        _ => format!("{span} semitones"),
     }
 }
 
@@ -131,27 +134,21 @@ pub fn range_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
 
 fn range_body<'a, M: 'a>(p: &Arc<VoiceProfile>, low: i64, high: i64) -> Element<'a, M> {
     let mut stats = row![readout(
-        Readout::new(
-            "Range",
-            format!("{} – {}", note_name_for_midi(low), note_name_for_midi(high)),
-        )
-        .whole()
-        .swatch(Swatch::Block(RANGE_BAND))
-        .sub(format!(
-            "{} \u{00b7} {RANGE_SHARE}",
-            semitones_label(high - low)
-        )),
+        Readout::new("Range", note_span_for_midi(low, high))
+            .whole()
+            .swatch(Swatch::Block(RANGE_BAND))
+            .sub(format!(
+                "{} \u{00b7} {RANGE_SHARE}",
+                semitones_label(high - low)
+            )),
     )]
     .spacing(READOUT_GAP);
     if let (Some(lo), Some(hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
         stats = stats.push(readout(
-            Readout::new(
-                "Tessitura",
-                format!("{} – {}", note_name_for_midi(lo), note_name_for_midi(hi)),
-            )
-            .whole()
-            .swatch(Swatch::Block(TESSITURA_BAND))
-            .sub("comfortable zone"),
+            Readout::new("Tessitura", note_span_for_midi(lo, hi))
+                .whole()
+                .swatch(Swatch::Block(TESSITURA_BAND))
+                .sub("comfortable zone"),
         ));
     }
     if let Some(passaggio) = p.passaggio_midi {

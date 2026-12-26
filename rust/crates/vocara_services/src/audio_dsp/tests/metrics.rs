@@ -11,9 +11,9 @@ use vocara_model::models::voice_metrics::{
 };
 
 use super::super::lpc::ordered_formants;
+use super::super::metrics::quick_moves;
 use super::super::{
     compute_spectrogram, compute_voice_metrics, AnalysisParams, StreamingTakeAnalyzer,
-    MAX_ANALYSIS_SAMPLE_RATE,
 };
 use super::support::{
     assert_bits_eq, assert_close, assert_scalar_eq, finite_sorted, median, noise, sung_vowel,
@@ -217,29 +217,19 @@ fn loudness_tracks_signal_amplitude() {
 }
 
 #[test]
-fn max_analysis_sample_rate_pins_the_yin_envelope() {
-    // Voiced at the ceiling, structurally unvoiced past the dead bound. The
-    // YIN slice spans fftSize / sampleRate seconds while the fmin search lag
-    // is a fixed 1/63 s, so past ~129 kHz yin_pitch bails out unvoiced for
-    // EVERY frame regardless of content — the reason the admission gate
-    // refuses rates above MAX_ANALYSIS_SAMPLE_RATE.
+fn a_window_too_short_for_the_lowest_pitch_voices_nothing() {
+    // The YIN slice spans fftSize / sampleRate seconds while the fmin search
+    // lag is a fixed 1/63 s, so past ~129 kHz yin_pitch bails out unvoiced for
+    // EVERY frame regardless of content — the reason a take of a high rate is
+    // brought down before its analysis (spectrogram_service).
     let tone = |sr: i64| -> Vec<f32> {
         (0..sr as usize)
             .map(|i| (0.6 * (2.0 * PI * 220.0 * i as f64 / sr as f64).sin()) as f32)
             .collect()
     };
     let voiced = |m: &VoiceMetrics| m.f0.iter().filter(|f| !f.is_nan()).count();
-    let at_ceiling = metrics(&tone(MAX_ANALYSIS_SAMPLE_RATE), MAX_ANALYSIS_SAMPLE_RATE);
-    assert!(
-        voiced(&at_ceiling) > 0,
-        "the admitted envelope must actually be analyzable"
-    );
-    let dead = metrics(&tone(192000), 192000);
-    assert_eq!(
-        voiced(&dead),
-        0,
-        "192 kHz is past the structural dead bound — what the gate refuses"
-    );
+    assert!(voiced(&metrics(&tone(96000), 96000)) > 0);
+    assert_eq!(voiced(&metrics(&tone(192000), 192000)), 0);
 }
 
 #[test]
@@ -710,13 +700,17 @@ fn a_noisy_room_is_told_with_pauses_and_without() {
     }
 }
 
-/// A breathy voice's breath swells with it, and a long hiss is far louder
-/// than what is under the singing: neither is the room's.
+/// A breathy voice's breath swells with it, a rough one's noise comes and
+/// goes, and a long hiss is far louder than what is under the singing: none
+/// of them is the room's.
 #[test]
 fn the_noise_a_singer_makes_is_not_the_rooms() {
     let (singing, level) = swelling(4.0, 0.0);
     let breathy = in_noise(&singing, |i| 0.5 * level[i]);
     assert!(!breathy.is_low_snr(), "breathy: {} dB", breathy.snr_db);
+    let rough = |i: usize| 0.05 * pow2((2.0 * PI * 3.0 * i as f64 / SR as f64).sin());
+    let rough = in_noise(&singing, rough);
+    assert!(!rough.is_low_snr(), "rough: {} dB", rough.snr_db);
     let hissed = |i: usize| (i as f64 / SR as f64 - 2.0).abs() < 0.25;
     let singing: Vec<f64> = singing
         .iter()
@@ -725,4 +719,206 @@ fn the_noise_a_singer_makes_is_not_the_rooms() {
         .collect();
     let m = in_noise(&singing, |i| if hissed(i) { 0.05 } else { 1e-4 });
     assert!(!m.is_low_snr(), "hissed: {} dB", m.snr_db);
+}
+
+/// `secs` of a voice with `harmonics` of the loudness each has, at the pitch
+/// `hz` gives each second, as loud all the way through (0.1 of full scale).
+fn even_voice(secs: f64, harmonics: &[f64], hz: impl Fn(f64) -> f64) -> Vec<f64> {
+    let sr = SR as f64;
+    let power: f64 = harmonics.iter().map(|a| a * a / 2.0).sum();
+    let mut phase = 0.0;
+    (0..(secs * sr) as usize)
+        .map(|i| {
+            phase += 2.0 * PI * hz(i as f64 / sr) / sr;
+            let voice: f64 = (1..)
+                .zip(harmonics)
+                .map(|(k, a)| a * (f64::from(k) * phase).sin())
+                .sum();
+            0.1 * voice / power.sqrt()
+        })
+        .collect()
+}
+
+/// Harmonics that get softer by the octave, as a voice's do: `count` of them,
+/// each `k` to the power of -`by`.
+fn harmonics(count: i32, by: f64) -> Vec<f64> {
+    (1..=count).map(|k| f64::from(k).powf(-by)).collect()
+}
+
+/// A room 5 dB under the voice was not told in less than a second of singing,
+/// nor under a note held so evenly that nothing swells.
+#[test]
+fn a_noisy_room_is_told_in_a_moment_and_under_an_even_note() {
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for secs in [0.3, 0.5, 1.0] {
+        let m = in_noise(&swelling(secs, 0.0).0, |_| room);
+        assert!(m.is_low_snr(), "{secs} s: {} dB", m.snr_db);
+    }
+    // The harmonics of the lowest two are too close together to look between.
+    for hz in [68.0, 75.0, 110.0, 220.0, 440.0] {
+        let note = even_voice(4.0, &harmonics(10, 1.0), |_| hz);
+        let m = in_noise(&note, |_| 1e-4);
+        assert!(!m.is_low_snr(), "a note of {hz} Hz: {} dB", m.snr_db);
+        if hz > 100.0 {
+            let m = in_noise(&note, |_| room);
+            assert_close(m.snr_db, 6.2, 1.5, "an even note in noise");
+        }
+    }
+}
+
+/// A wide vibrato's harmonics sweep over all that is between them high up,
+/// where a bright voice has much of its loudness: what is there is no noise,
+/// and hides none.
+#[test]
+fn a_wide_vibrato_is_not_noise_and_hides_none() {
+    let bright = harmonics(30, 0.3);
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for hz in [180.0, 300.0, 400.0] {
+        for (secs, rate) in [(0.3, 5.0), (0.3, 6.0), (0.5, 5.5), (1.0, 6.0)] {
+            let wide = |t: f64| hz * pow2(1.2 * (2.0 * PI * rate * t).sin() / 12.0);
+            let sung = even_voice(secs, &bright, wide);
+            let m = in_noise(&sung, |_| 1e-4);
+            assert!(!m.is_low_snr(), "{hz} Hz, {secs} s: {} dB", m.snr_db);
+            let m = in_noise(&sung, |_| room);
+            assert!(m.is_low_snr(), "{hz} Hz, {secs} s, noisy: {} dB", m.snr_db);
+        }
+    }
+}
+
+/// The mains' hum has a pitch: in the pauses it passed for singing, and under
+/// a voice it doesn't show in how evenly that repeats.
+#[test]
+fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
+    for mains in [50.0, 60.0] {
+        // Twice the mains is loudest, as of a lamp or a transformer.
+        let hum = even_voice(4.0, &[0.3, 1.0, 0.2, 0.5, 0.1, 0.3, 0.1, 0.2], |_| mains);
+        for (secs, pause) in [(0.8, 0.0), (4.0, 0.0), (4.0, 0.25)] {
+            let singing = swelling(secs, pause).0;
+            let humming: Vec<f64> = singing.iter().zip(&hum).map(|(v, h)| v + 0.5 * h).collect();
+            let m = in_noise(&humming, |_| 1e-4);
+            assert!(
+                m.is_low_snr(),
+                "{mains} Hz, {secs} s, {pause}: {} dB",
+                m.snr_db
+            );
+            assert!(
+                m.snr_db > 3.0,
+                "{mains} Hz, {secs} s, {pause}: {} dB",
+                m.snr_db
+            );
+        }
+        // Alone it is no singing: in a take that is mostly pauses, a faint one
+        // was as loud as what was taken for the voice.
+        let singing = swelling(4.0, 0.7).0;
+        let humming: Vec<f64> = singing.iter().zip(&hum).map(|(v, h)| v + 0.1 * h).collect();
+        let m = in_noise(&humming, |_| 1e-4);
+        assert_close(m.snr_db, 17.0, 3.0, "a faint hum");
+        // Every line of a note of twice the mains is one of theirs. (66 Hz is
+        // lower than a pitch is looked for: how low the note is isn't known.)
+        for hz in [2.0 * mains, 66.0] {
+            let wavering = |t: f64| hz * pow2(0.2 * (2.0 * PI * 5.0 * t).sin() / 12.0);
+            let m = in_noise(&even_voice(4.0, &harmonics(10, 1.0), wavering), |_| 1e-4);
+            assert!(!m.is_low_snr(), "a note of {hz} Hz: {} dB", m.snr_db);
+        }
+    }
+}
+
+/// A rumble is lower than any voice, and an offset from zero is no rumble.
+#[test]
+fn a_rooms_rumble_is_told_and_an_offset_is_not() {
+    let singing = swelling(4.0, 0.0).0;
+    let rumble = |i: usize| -> f64 {
+        [11.0, 17.0, 22.0]
+            .map(|hz| (2.0 * PI * hz * i as f64 / SR as f64).sin())
+            .iter()
+            .sum::<f64>()
+            * 0.045
+    };
+    let with = |of: &dyn Fn(usize) -> f64| {
+        let samples: Vec<f64> = singing.iter().enumerate().map(|(i, v)| v + of(i)).collect();
+        in_noise(&samples, |_| 1e-4)
+    };
+    let m = with(&rumble);
+    assert!(m.is_low_snr(), "a rumble: {} dB", m.snr_db);
+    let m = with(&|_| 0.05);
+    assert!(!m.is_low_snr(), "an offset: {} dB", m.snr_db);
+}
+
+/// In the middle of a wide, fast vibrato's swing a voice's pitch moves so far
+/// within a frame that its periods don't match, a bright voice's least of all.
+/// The frames there had no pitch, and the note was in pieces.
+#[test]
+fn a_wide_and_fast_vibrato_has_a_pitch_all_through() {
+    for (hz, extent, rate) in [
+        (80.0, 1.5, 7.5),
+        (90.0, 1.25, 6.0),
+        (110.0, 1.5, 6.0),
+        (150.0, 1.5, 7.5),
+    ] {
+        for brightness in [12, 20] {
+            // Held for a moment before and after, for a hole's ends.
+            let sung = |t: f64| {
+                let swung = (t - 0.1).clamp(0.0, 4.0 / 3.0);
+                hz * pow2(extent * (2.0 * PI * rate * swung).sin() / 12.0)
+            };
+            let voice = even_voice(1.6, &harmonics(brightness, 0.0), sung);
+            let voice: Vec<f32> = voice.iter().map(|&v| v as f32).collect();
+            let m = metrics(&voice, SR);
+            for (fr, &f0) in m.f0.iter().enumerate().take(m.frames - 4) {
+                let at = sung((fr * 512 + 1024) as f64 / SR as f64);
+                let off = 12.0 * (f64::from(f0) / at).log2();
+                assert!(
+                    off.abs() < 0.8,
+                    "{hz} Hz, ±{extent} at {rate} Hz, {brightness} harmonics, frame {fr}: {f0} Hz for {at}"
+                );
+            }
+        }
+    }
+}
+
+/// So short a look finds a pitch in a breath and in a room's ring as well:
+/// only what leads quickly from the note before to the one after is the voice.
+#[test]
+fn a_second_look_is_believed_only_between_the_pitches_it_leads_to() {
+    let moves = |midi: &[f64], unheard: &[usize], unseen: &[usize]| {
+        let hz = |m: &f64| (440.0 * pow2((m - 69.0) / 12.0)) as f32;
+        let f0: Vec<f32> = midi.iter().map(hz).collect();
+        let (all, hole) = (0..midi.len(), 2..5);
+        let voiced: Vec<u8> = all.clone().map(|i| u8::from(!hole.contains(&i))).collect();
+        let audible: Vec<u8> = all
+            .clone()
+            .map(|i| u8::from(!unheard.contains(&i)))
+            .collect();
+        let again: Vec<bool> = all.map(|i| !unseen.contains(&i)).collect();
+        let filled = quick_moves(&f0, &voiced, &audible, &again);
+        assert!(filled.iter().all(|frames| *frames == hole), "{filled:?}");
+        !filled.is_empty()
+    };
+    let swing = [56.4, 56.2, 55.6, 54.4, 53.3, 52.9, 53.0];
+    assert!(moves(&swing, &[], &[]));
+    // It may turn on the way.
+    let turning = [56.4, 56.2, 55.0, 54.0, 53.6, 53.9, 54.4];
+    assert!(moves(&turning, &[], &[]));
+
+    assert!(!moves(&swing, &[3], &[]), "silence in it");
+    assert!(!moves(&swing, &[], &[4]), "no pitch in it");
+    assert!(!moves(&swing[..5], &[], &[]), "nothing after it");
+    let octave = [48.0, 48.0, 48.3, 60.4, 48.9, 49.3, 49.3];
+    assert!(!moves(&octave, &[], &[]), "a slip of an octave");
+    let ring = [57.0, 57.0, 57.1, 57.0, 56.9, 57.1, 57.0];
+    assert!(!moves(&ring, &[], &[]), "the ring between two notes");
+    let hiss = [57.0, 57.0, 44.0, 71.0, 50.0, 64.0, 64.0];
+    assert!(!moves(&hiss, &[], &[]), "a hiss between two notes");
+}
+
+/// The noise shows in how far a pitch falls short of repeating, which a second
+/// look at a wide vibrato's swing doesn't tell from the swing.
+#[test]
+fn a_noisy_room_is_told_under_a_low_and_wide_vibrato() {
+    for (secs, rate) in [(1.0, 6.0), (1.0, 7.5), (1.5, 6.0), (1.5, 7.5)] {
+        let wide = |t: f64| 95.0 * pow2(1.5 * (2.0 * PI * rate * t).cos() / 12.0);
+        let sung = even_voice(secs, &harmonics(20, 0.0), wide);
+        let m = in_noise(&sung, |_| 0.08);
+        assert!(m.is_low_snr(), "{secs} s at {rate} Hz: {} dB", m.snr_db);
+    }
 }

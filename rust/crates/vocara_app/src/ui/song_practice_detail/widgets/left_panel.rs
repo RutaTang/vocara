@@ -67,7 +67,7 @@ use vocara_model::models::audio_fx::{TrackSend, MAX_SENDS, SEND_OFF_DB};
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::voice_metrics::{
-    note_name_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
+    note_span_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
@@ -79,7 +79,7 @@ use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
-use super::voice_profile_view::RANGE_SHARE;
+use super::voice_profile_view::{semitones_label, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
@@ -778,14 +778,15 @@ pub fn quality_warning(m: &VoiceMetrics) -> Option<String> {
     }
 }
 
-/// The sung range ("A3 – E5") and its span in semitones, when the profile
-/// has one.
-pub fn range_line(p: &VoiceProfile) -> Option<(String, i64)> {
+/// The sung range ("A3 – E5") and its span ("19 st"), when the profile has
+/// one: "A3" and "one note" for a take of one.
+pub fn range_line(p: &VoiceProfile) -> Option<(String, String)> {
     let (lo, hi) = (p.low_midi?, p.high_midi?);
-    Some((
-        format!("{} – {}", note_name_for_midi(lo), note_name_for_midi(hi)),
-        hi - lo,
-    ))
+    let span = match hi - lo {
+        0 => semitones_label(0),
+        span => format!("{span} st"),
+    };
+    Some((note_span_for_midi(lo, hi), span))
 }
 
 /// "chest 40 · mix 35 · head 25".
@@ -1943,7 +1944,7 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
                     .tabular()
                     .color(Studio::TEXT_PRIMARY),
                 container(
-                    studio_text(format!("{span} st"))
+                    studio_text(span)
                         .size(studio_theme::type_scale::LABEL)
                         .line_height(Pixels(studio_theme::type_scale::LINE))
                         .color(Studio::TEXT_FAINT),
@@ -1958,15 +1959,11 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
             if let (Some(lo), Some(hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
                 value = value.push(Space::new().width(Length::Fill)).push(
                     container(
-                        studio_text(format!(
-                            "Tessitura {} – {}",
-                            note_name_for_midi(lo),
-                            note_name_for_midi(hi)
-                        ))
-                        .size(studio_theme::type_scale::LABEL)
-                        .line_height(Pixels(studio_theme::type_scale::LINE))
-                        .color(Studio::TEXT_FAINT)
-                        .ellipsis(1),
+                        studio_text(format!("Tessitura {}", note_span_for_midi(lo, hi)))
+                            .size(studio_theme::type_scale::LABEL)
+                            .line_height(Pixels(studio_theme::type_scale::LINE))
+                            .color(Studio::TEXT_FAINT)
+                            .ellipsis(1),
                     )
                     .padding(Padding {
                         bottom: 2.0,

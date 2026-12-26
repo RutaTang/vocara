@@ -3,6 +3,7 @@
 //! windowed streaming analyzer.
 
 use std::f64::consts::LN_10;
+use std::ops::Range;
 
 use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::{steady_frames_of, VoiceMetrics};
@@ -13,13 +14,66 @@ use vocara_model::util::dart_num::{
 use super::fft::{hamming, hanning, RealFft};
 use super::filter::{decimate, StreamDecimator};
 use super::lpc::{assign_formants, harmonic_peak, lpc_formants_padded, ordered_formants};
+use super::noise::NoiseMeter;
 use super::rolling::RollingF32;
 use super::spectrogram::SpectrogramImage;
-use super::yin::yin_pitch;
+use super::yin::{quick_pitch, yin_pitch};
 use super::{
     clamp_int, db20, pad_slice_into, spectrogram_bins, stft_frame_count, AnalysisParams,
     EMIT_BLOCK, VOICED_CONFIDENCE,
 };
+
+/// The least periodicity of a frame that a second look is worth: where the
+/// pitch moves too far within the window for its periods to match, YIN gives
+/// from 0.43 for a dark voice down to 0.1 for a bright one.
+const LEAST_SMEARED: f64 = 0.1;
+
+/// How far the pitch moves in each frame that a second look fills in, in
+/// semitones: at least this on the whole, 23 a second, and never as far as
+/// that, 190 a second. The widest and fastest vibratos move by up to 90.
+const QUICK_STEP: f64 = 0.25;
+const WIDEST_STEP: f64 = 2.0;
+
+/// The runs of audible frames without a pitch whose second look ([again])
+/// leads quickly and smoothly from the pitch before them to the one after: the
+/// middle of a wide, fast vibrato's swing, which was a hole in the note. A gap
+/// that comes back to where it began stays one: it can as well be the ring of
+/// the room between two notes.
+pub(super) fn quick_moves(
+    f0: &[f32],
+    voiced: &[u8],
+    audible: &[u8],
+    again: &[bool],
+) -> Vec<Range<usize>> {
+    let mut moves = Vec::new();
+    let mut fr = 0;
+    while fr < f0.len() {
+        let from = fr;
+        while fr < f0.len() && voiced[fr] == 0 && audible[fr] == 1 && again[fr] {
+            fr += 1;
+        }
+        let filled = from..fr;
+        fr = fr.max(from + 1);
+        if filled.is_empty()
+            || filled.start == 0
+            || filled.end == f0.len()
+            || voiced[filled.start - 1] == 0
+            || voiced[filled.end] == 0
+        {
+            continue;
+        }
+        let mut steps = f0[filled.start - 1..=filled.end]
+            .windows(2)
+            .map(|pair| 12.0 * f64::from(pair[1] / pair[0]).log2());
+        let across: f64 = steps.clone().sum();
+        if across.abs() >= QUICK_STEP * (filled.len() + 1) as f64
+            && steps.all(|step| step.abs() < WIDEST_STEP)
+        {
+            moves.push(filled);
+        }
+    }
+    moves
+}
 
 /// The per-frame metrics computation and its whole-take finish, shared by
 /// the batch [`compute_voice_metrics`] and the windowed
@@ -61,12 +115,17 @@ struct MetricsPass {
     cpp: Vec<f32>,
     loudness: Vec<f32>,
     energy: Vec<f64>,
+    /// YIN's pitch, or, where that isn't a voice's, the one a second look
+    /// found ([`again`](Self::again)).
     rf0: Vec<f32>,
     rf1: Vec<f32>,
     rf2: Vec<f32>,
     rf3: Vec<f32>,
     rh1h2: Vec<f32>,
     per: Vec<f32>,
+    /// Whether the frame has a pitch only at a second look
+    /// ([`quick_pitch`]).
+    again: Vec<bool>,
 
     // Per-frame scratch, reused every frame: the Hann-windowed frame, the dB
     // spectrum mirrored for the cepstrum, the magnitude spectrum (bins
@@ -78,6 +137,9 @@ struct MetricsPass {
     cep_re: Vec<f64>,
 
     max_energy: f64,
+
+    /// What tells the take's noise.
+    noise: NoiseMeter,
 
     /// When > 0, every frame also keeps the first [spectrogram_bins] bins of
     /// its dB spectrum as a spectrogram column ([image]). The spectrogram's
@@ -123,13 +185,15 @@ impl MetricsPass {
         let q_max = clamp_int(ceil_to_i64(sr / 60.0), q_min + 1, half as i64);
         let (q_min, q_max) = (q_min as usize, q_max as usize);
         let cap = |n: usize| Vec::with_capacity(n);
+        let window = hanning(fft_size);
+        let noise = NoiseMeter::new(sr, &window, ds_rate, capacity_frames);
         MetricsPass {
             sample_rate,
             fft_size,
             hop,
             half,
             bin_hz,
-            window: hanning(fft_size),
+            window,
             fft: RealFft::new(fft_size),
             ds_factor,
             yin_factor,
@@ -157,11 +221,13 @@ impl MetricsPass {
             rf3: cap(capacity_frames),
             rh1h2: cap(capacity_frames),
             per: cap(capacity_frames),
+            again: Vec::with_capacity(capacity_frames),
             frame: vec![0.0; fft_size],
             logmag: vec![0.0; fft_size],
             mags: vec![0.0; half + 1],
             cep_re: vec![0.0; q_max - q_min + 1],
             max_energy: 1e-12,
+            noise,
             spectrogram_bins,
             image: (spectrogram_bins > 0)
                 .then(|| SpectrogramImage::new(spectrogram_bins, capacity_frames, true)),
@@ -302,12 +368,18 @@ impl MetricsPass {
         // octave-robust and time-domain, with a periodicity confidence that
         // drives the voicing gate.
         let yin = yin_pitch(yin_padded, self.yin_rate);
-        self.rf0.push(yin.f0 as f32);
+        let again = (LEAST_SMEARED..VOICED_CONFIDENCE)
+            .contains(&yin.periodicity)
+            .then(|| quick_pitch(yin_padded, self.yin_rate))
+            .filter(|look| look.periodicity >= VOICED_CONFIDENCE && look.f0.is_finite());
+        let f0_hz = again.map_or(yin.f0, |look| look.f0);
+        self.rf0.push(f0_hz as f32);
         self.per.push(yin.periodicity as f32);
+        self.again.push(again.is_some());
+        self.noise.add_frame(&self.frame, &self.mags, yin.f0);
 
         // H1−H2 register cue: peak dB at F0 vs at its 2nd harmonic (NaN unless
         // a clear in-band F0 whose 2nd harmonic is below Nyquist).
-        let f0_hz = yin.f0;
         self.rh1h2.push(
             if !f0_hz.is_nan() && f0_hz > 0.0 && 2.0 * f0_hz < self.sample_rate as f64 / 2.0 {
                 h1_minus_h2(&self.mags, f0_hz, self.bin_hz) as f32
@@ -352,11 +424,13 @@ impl MetricsPass {
             mut rf3,
             mut rh1h2,
             per,
+            again,
             max_energy,
             image,
             len,
             peak,
             clipped,
+            noise,
             ..
         } = self;
         let spectrogram = image.map(|image| image.finish(max_hz, sample_rate, fft_size, hop));
@@ -372,15 +446,19 @@ impl MetricsPass {
         let gate = max_energy * 1e-3;
         for fr in 0..n_frames {
             let audible = energy[fr] >= gate;
-            let voiced = audible && f64::from(per[fr]) >= VOICED_CONFIDENCE;
             // [active] tracks audible frames (LTAS); the ring/tilt/CPP timbre
             // averages (below) use only VOICED frames.
-            if audible {
-                active[fr] = 1;
-            }
-            if voiced {
-                voiced_mask[fr] = 1;
-            } else {
+            active[fr] = u8::from(audible);
+            voiced_mask[fr] = u8::from(audible && f64::from(per[fr]) >= VOICED_CONFIDENCE);
+        }
+        // The noise shows between harmonics that stay apart: not in the frames
+        // that a second look fills in, where they sweep over it.
+        let voiced_at_once = voiced_mask.clone();
+        for frames in quick_moves(&rf0, &voiced_mask, &active, &again) {
+            voiced_mask[frames].fill(1);
+        }
+        for fr in 0..n_frames {
+            if voiced_mask[fr] == 0 {
                 rf0[fr] = f32::NAN;
                 rf1[fr] = f32::NAN;
                 rf2[fr] = f32::NAN;
@@ -457,10 +535,11 @@ impl MetricsPass {
         } else {
             clipped as f64 / len as f64
         };
-        let snr_db = snr_db(
+        let snr_db = noise.snr_db(
             &loudness,
             &per,
-            &voiced_mask,
+            &voiced_at_once,
+            &f0,
             sample_rate as f64 / hop as f64,
             fft_size / hop / 2,
         );
@@ -504,117 +583,6 @@ impl MetricsPass {
         ) = metrics.steady_averages();
         (metrics, spectrogram)
     }
-}
-
-/// How long the voice is silent in a pause, in seconds, at least: longer than
-/// in a consonant.
-const PAUSE_SECONDS: f64 = 0.2;
-
-/// Quieter than any room, in dBFS: what a noise gate or an edit leaves.
-const NO_ROOM_DBFS: f64 = -120.0;
-
-/// How much louder the pauses may be than the noise under the singing gets, in
-/// dB, and still be the room's: that measures a few dB under the room's, some
-/// of which passes for the voice, and more where the room rumbles.
-const PAUSE_OVER_SUNG_DB: f64 = 6.0;
-
-/// How far the singing's loudness must swell (its standard deviation, in dB)
-/// to show whether the noise under it swells along, and how much of a swell
-/// of the voice's is too much for a room's noise. Rooms measure 0 to 0.5 of
-/// it, a voice's own breath and roughness 0.7 to 1.2.
-const SWELL_DB: f64 = 1.0;
-const SWELLS_ALONG: f64 = 0.6;
-
-/// The signal-to-noise ratio, in dB: the median loudness of the sung frames
-/// over the room's noise; NaN where that can't be told. The quietest tenth of
-/// the take was the noise once, and in a take with less than a tenth of
-/// pauses that is soft singing: most phrases sung in one breath were said to
-/// be badly recorded.
-///
-/// The noise is the median loudness of the pauses: stretches with no pitch,
-/// too long for a consonant. It is under the singing too, as the part of it
-/// that doesn't repeat from period to period (a share 1 − periodicity of its
-/// power), which is as much as the room can have. So
-/// - pauses much louder than that aren't the room's but whispered, hissed or
-///   growled;
-/// - without a pause that part is the noise, when it stays as it is while the
-///   voice swells. The breath in a breathy voice swells with it.
-fn snr_db(
-    loudness: &[f32],
-    periodicity: &[f32],
-    voiced: &[u8],
-    frames_per_second: f64,
-    half_window: usize,
-) -> f64 {
-    // Each sung frame's loudness, and that of what doesn't repeat in it.
-    let sung: Vec<(f64, f64)> = loudness
-        .iter()
-        .zip(periodicity)
-        .zip(voiced)
-        .filter(|&((db, _), &voiced)| voiced == 1 && db.is_finite())
-        .map(|((&db, &periodicity), _)| {
-            let rest = (1.0 - f64::from(periodicity)).max(1e-9);
-            (f64::from(db), f64::from(db) + 10.0 * rest.log10())
-        })
-        .collect();
-    if sung.len() < 8 {
-        return f64::NAN;
-    }
-    let sorted = |mut of: Vec<f64>| {
-        of.sort_by(|a, b| compare_f64(*a, *b));
-        of
-    };
-    let signal = sorted(sung.iter().map(|s| s.0).collect())[sung.len() / 2];
-    let under = sorted(sung.iter().map(|s| s.1).collect());
-
-    let pitched = |p: &f32| f64::from(*p) >= VOICED_CONFIDENCE;
-    let mut pauses = Vec::new();
-    let mut from = 0;
-    for stretch in periodicity.chunk_by(|a, b| pitched(a) == pitched(b)) {
-        let to = from + stretch.len();
-        if !pitched(&stretch[0]) && stretch.len() as f64 >= PAUSE_SECONDS * frames_per_second {
-            // Less the frames whose windows reach into the singing beside it.
-            let first = if from == 0 { 0 } else { from + half_window };
-            let last = if to == loudness.len() {
-                to
-            } else {
-                to.saturating_sub(half_window)
-            };
-            let pause = &loudness[first.min(last)..last];
-            // Nor those whose windows reach into digital silence: of what a
-            // gate lets through before it closes, the last frame is all but
-            // silent, and passed for a quiet room.
-            let reach = 2 * half_window;
-            let whole = |&at: &usize| {
-                let near = at.saturating_sub(reach)..(at + reach + 1).min(pause.len());
-                pause[near].iter().all(|&db| f64::from(db) > NO_ROOM_DBFS)
-            };
-            let room = (0..pause.len()).filter(whole);
-            pauses.extend(room.map(|at| f64::from(pause[at])));
-        }
-        from = to;
-    }
-    if !pauses.is_empty() {
-        let middle = pauses.len() / 2;
-        let pause = sorted(pauses)[middle];
-        // Its loudest tenth: a street's noise is not always as loud.
-        if pause <= under[under.len() * 9 / 10] + PAUSE_OVER_SUNG_DB {
-            return signal - pause;
-        }
-    }
-
-    let frames = sung.len() as f64;
-    let mean = |of: fn(&(f64, f64)) -> f64| sung.iter().map(of).sum::<f64>() / frames;
-    let (loud, rest) = (mean(|s| s.0), mean(|s| s.1));
-    let (mut swell, mut along) = (0.0, 0.0);
-    for s in &sung {
-        swell += (s.0 - loud).powi(2);
-        along += (s.0 - loud) * (s.1 - rest);
-    }
-    if swell < frames * SWELL_DB.powi(2) || along > SWELLS_ALONG * swell {
-        return f64::NAN;
-    }
-    signal - under[under.len() / 2]
 }
 
 /// CPP from the cepstrum's real parts [cep] over quefrencies
@@ -794,6 +762,7 @@ fn batch_pass(
     } else {
         decimate(samples, pass.yin_factor, sample_rate as f64)
     };
+    pass.noise.add_decimated(&ds);
 
     let mut raw_window = vec![0.0f32; fft_size];
     let mut ds_window = vec![0.0f32; pass.lpc_win + 1];
@@ -868,6 +837,8 @@ pub struct StreamingTakeAnalyzer {
     ds_window: Vec<f32>,
     yin_window: Vec<f32>,
     next_frame: usize,
+    /// How much of the decimated signal the noise's meter has.
+    ds_heard: usize,
 }
 
 impl StreamingTakeAnalyzer {
@@ -905,6 +876,7 @@ impl StreamingTakeAnalyzer {
             ds_window: vec![0.0; pass.lpc_win + 1],
             yin_window: vec![0.0; pass.yin_win],
             next_frame: 0,
+            ds_heard: 0,
             pass,
         }
     }
@@ -919,6 +891,12 @@ impl StreamingTakeAnalyzer {
             self.raw.add_all(block);
             self.ds_dec.feed_all(block, &mut self.ds);
             self.yin_dec.feed_all(block, &mut self.yin);
+            // As far as the batch's decimated signal reaches (`emit_ready`).
+            let ds_len = self.raw.len() / self.pass.ds_factor;
+            self.pass
+                .noise
+                .add_decimated(self.ds.held(self.ds_heard, ds_len));
+            self.ds_heard = ds_len;
             self.emit_ready(false);
         }
     }

@@ -2265,7 +2265,7 @@ fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
         ),
         (
             NoAnalysis::SampleRate,
-            "Only takes of 8 to 96 kHz are analyzed.",
+            "Only takes of 8 to 384 kHz are analyzed.",
         ),
         (
             NoAnalysis::Unreadable,

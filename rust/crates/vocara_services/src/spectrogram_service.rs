@@ -16,6 +16,7 @@ use std::ops::{ControlFlow, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
 
+use vocara_engine::resample::{frames_after, BlockResampler};
 use vocara_model::models::spectrogram::{Spectrogram, LONGEST_ANALYZED};
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, Ltas, VoiceMetrics, VoiceProfile, VoiceProfileOptions,
@@ -24,7 +25,7 @@ use vocara_model::util::analysis_gate::analysis_gate;
 
 use crate::audio_dsp::{
     stft_frame_count, AnalysisParams, PcmAudio, StreamedTakeAnalysis, StreamingSpectrogramBuilder,
-    StreamingTakeAnalyzer, MAX_ANALYSIS_SAMPLE_RATE,
+    StreamingTakeAnalyzer,
 };
 use crate::engine::media::cap_frames;
 
@@ -76,13 +77,23 @@ pub enum NoAnalysis {
     Failed,
 }
 
-/// The sample rates that are analyzed. The upper bound is the ANALYSIS
-/// envelope, not a header-sanity one: above [`MAX_ANALYSIS_SAMPLE_RATE`] the
-/// YIN frame can no longer hold the fmin search lag, so every voice metric
-/// comes back empty while the spectrogram still renders (see the constant's
-/// doc). Admitting was the worse failure — a healthy-looking take whose
-/// analyses are silently blank.
-pub const ANALYZED_RATES: RangeInclusive<i64> = 8000..=MAX_ANALYSIS_SAMPLE_RATE;
+/// The sample rates that are analyzed: up to the highest that audio interfaces
+/// have. The analysis runs at [`analysis_rate`].
+pub const ANALYZED_RATES: RangeInclusive<i64> = 8000..=384_000;
+
+/// The rate that a take of [sample_rate] Hz is analyzed at: halved as often as
+/// 44.1 kHz is left. The analysis takes 2048 samples at a time, whatever time
+/// those are. At 48 kHz they hold nearly three periods of the lowest pitch
+/// that is looked for (63 Hz). At 96 kHz they held one and a third, and many
+/// low or rough notes read wrong; from 129 kHz on it is less than one, and
+/// nothing had a pitch at all.
+fn analysis_rate(sample_rate: u32) -> u32 {
+    let mut rate = sample_rate;
+    while rate / 2 >= 44_100 {
+        rate /= 2;
+    }
+    rate
+}
 
 /// File bytes per decode chunk of [`read_wav_mono_chunked`] (4 MiB).
 const CHUNK_BUDGET: usize = 4 << 20;
@@ -461,6 +472,95 @@ pub fn read_wav_mono_chunked(
     Ok(())
 }
 
+/// Brings a mono signal down to its [`analysis_rate`], one halving after the
+/// other: a single step to a quarter takes the kernel's edge over a wider
+/// band, from 18 to 28 kHz.
+struct Halvings {
+    steps: Vec<BlockResampler>,
+    /// How many frames come out in all, and at which rate.
+    frames: u64,
+    rate: u32,
+}
+
+impl Halvings {
+    fn of(a: &WavAdmission) -> io::Result<Self> {
+        let mut halvings = Halvings {
+            steps: Vec::new(),
+            frames: a.frames as u64,
+            // Admitted, so within ANALYZED_RATES.
+            rate: a.sample_rate as u32,
+        };
+        let to = analysis_rate(halvings.rate);
+        while halvings.rate > to {
+            let (from, to) = (halvings.rate, halvings.rate / 2);
+            let step = BlockResampler::new(from, to, 1, halvings.frames);
+            halvings.steps.push(step.map_err(io::Error::other)?);
+            halvings.frames = frames_after(halvings.frames, from, to);
+            halvings.rate = to;
+        }
+        Ok(halvings)
+    }
+
+    /// What the next [samples] complete.
+    fn push(&mut self, samples: &[f32]) -> io::Result<Vec<f32>> {
+        let mut now: Vec<f64> = samples.iter().map(|&s| f64::from(s)).collect();
+        for step in &mut self.steps {
+            let mut out = Vec::with_capacity(now.len() / 2 + 1);
+            step.push(&now, &mut out).map_err(io::Error::other)?;
+            now = out;
+        }
+        Ok(now.into_iter().map(|s| s as f32).collect())
+    }
+
+    /// The rest, once every frame has been pushed.
+    fn finish(self) -> io::Result<Vec<f32>> {
+        let mut rest = Vec::new();
+        for mut step in self.steps {
+            let mut out = Vec::new();
+            step.push(&rest, &mut out).map_err(io::Error::other)?;
+            step.finish(&mut out).map_err(io::Error::other)?;
+            rest = out;
+        }
+        Ok(rest.into_iter().map(|s| s as f32).collect())
+    }
+}
+
+/// [`read_wav_mono_chunked`] at the [`analysis_rate`], through [halvings]. The
+/// loudest channel's samples stay the file's own, for what is clipped in them
+/// is no more once it is resampled; so the two needn't be as long, and either
+/// may be empty.
+fn read_wav_mono_halved(
+    path: &Path,
+    a: &WavAdmission,
+    mut halvings: Halvings,
+    mut on_chunk: impl FnMut(&[f32], &[f32]) -> ControlFlow<()>,
+) -> io::Result<()> {
+    if halvings.steps.is_empty() {
+        return read_wav_mono_chunked(path, a, on_chunk);
+    }
+    let mut read = 0;
+    let mut failed = None;
+    read_wav_mono_chunked(path, a, |chunk, loudest| {
+        match halvings.push(chunk) {
+            Ok(halved) => on_chunk(&halved, loudest)?,
+            Err(error) => {
+                failed = Some(error);
+                return ControlFlow::Break(());
+            }
+        }
+        read += chunk.len();
+        ControlFlow::Continue(())
+    })?;
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    // One left or cut off meanwhile has no end to wait for.
+    if read == a.frames {
+        let _ = on_chunk(&halvings.finish()?, &[]);
+    }
+    Ok(())
+}
+
 /// Whether a caller that waited its turn at the gate no longer wants the
 /// result (its screen closed, or its file changed): the queued analyses of a
 /// song left with several lanes open each still ran a full-take compute,
@@ -589,15 +689,16 @@ fn spectrogram_of(
     params: AnalysisParams,
     wanted: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Option<Spectrogram>> {
+    let halvings = Halvings::of(admission)?;
     let mut builder = StreamingSpectrogramBuilder::new(
-        admission.sample_rate,
+        i64::from(halvings.rate),
         params,
         // The header gave the frame count: the image is sized once instead
         // of held twice (see StreamingSpectrogramBuilder).
-        stft_frame_count(admission.frames, params.fft_size, params.hop),
+        stft_frame_count(halvings.frames as usize, params.fft_size, params.hop),
     );
     let mut any = false;
-    read_wav_mono_chunked(path, admission, |chunk, _| {
+    read_wav_mono_halved(path, admission, halvings, |chunk, _| {
         any = !unwanted(wanted);
         if !any {
             return ControlFlow::Break(());
@@ -620,11 +721,16 @@ fn take_analysis_of(
     spectrogram: bool,
     wanted: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Option<StreamedTakeAnalysis>> {
-    let expected_frames = stft_frame_count(admission.frames, params.fft_size, params.hop);
-    let mut analyzer =
-        StreamingTakeAnalyzer::new(admission.sample_rate, params, expected_frames, spectrogram);
+    let halvings = Halvings::of(admission)?;
+    let expected_frames = stft_frame_count(halvings.frames as usize, params.fft_size, params.hop);
+    let mut analyzer = StreamingTakeAnalyzer::new(
+        i64::from(halvings.rate),
+        params,
+        expected_frames,
+        spectrogram,
+    );
     let mut any = false;
-    read_wav_mono_chunked(path, admission, |chunk, loudest| {
+    read_wav_mono_halved(path, admission, halvings, |chunk, loudest| {
         any = !unwanted(wanted);
         if !any {
             return ControlFlow::Break(());
@@ -908,24 +1014,119 @@ mod tests {
         assert_eq!(admit_for_analysis(&f), None);
     }
 
+    /// Takes of 176.4 and 192 kHz, which many interfaces record, weren't
+    /// analyzed; and at 88.2 and 96 kHz each window was half as long as it
+    /// has to be for a low voice.
     #[test]
-    fn a_rate_above_the_voice_analysis_envelope_is_refused_192_khz() {
-        // A YIN analysis frame spans fft_size / sample_rate seconds, but the
-        // fmin search lag is a fixed 1/63 s — above ~129 kHz the lag no longer
-        // fits the frame and EVERY frame bails out unvoiced regardless of
-        // content (see MAX_ANALYSIS_SAMPLE_RATE). Admitting such a file used to
-        // render a healthy spectrogram beside silently empty voice analyses;
-        // the gate must refuse it like any other un-analyzable header. Body
-        // present so the refusal is for the rate, not for missing bytes.
-        let declared = 192000 * 2 * 30; // 30 s mono PCM16 @ 192 kHz
-        let header = wav_header(192000, 2, declared, false, false);
-        let (_dir, f) = write(&cat(&header, &zeros(declared as usize)));
-        assert_eq!(admit_for_analysis(&f), None);
-        // ...while the envelope's top rate is admitted.
-        let declared = 96000 * 2;
-        let header = wav_header(96000, 2, declared, false, false);
-        let (_dir, f) = write(&cat(&header, &zeros(declared as usize)));
-        assert!(admit_for_analysis(&f).is_some());
+    fn a_take_of_a_high_rate_is_analyzed_as_one_of_48_khz_is() {
+        for (rate, analyzed) in [
+            (8_000, 8_000),
+            (44_100, 44_100),
+            (48_000, 48_000),
+            (64_000, 64_000),
+            (88_200, 44_100),
+            (96_000, 48_000),
+            (176_400, 44_100),
+            (192_000, 48_000),
+            (352_800, 44_100),
+            (384_000, 48_000),
+        ] {
+            assert_eq!(analysis_rate(rate), analyzed, "{rate}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let of = |rate: u32| {
+            // A bass's glide with a vibrato, over two seconds and a half.
+            let mut phase = 0.0;
+            let samples: Vec<f64> = (0..rate * 5 / 2)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(rate);
+                    let hz = 75.0 * 2f64.powf(t / 2.5 + 0.03 * (2.0 * PI * 5.5 * t).sin());
+                    phase += 2.0 * PI * hz / f64::from(rate);
+                    let voice = (1..=20).map(|k| (f64::from(k) * phase).sin() / f64::from(k));
+                    0.2 * voice.sum::<f64>()
+                })
+                .collect();
+            let path = dir.path().join(format!("{rate}.wav"));
+            fs::write(&path, write_wav_mono(&samples, i64::from(rate))).unwrap();
+            let path = path.to_string_lossy().into_owned();
+            let both = SpectrogramService::new()
+                .compute_both_from_file(&path, AnalysisParams::default(), None)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{rate} Hz is analyzed"));
+            let alone = SpectrogramService::new()
+                .compute_from_file(&path, AnalysisParams::default(), None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(both.spectrogram.unwrap().db, alone.db, "{rate}");
+            (both.metrics.unwrap(), alone)
+        };
+        for (high, low) in [
+            (88_200, 44_100),
+            (96_000, 48_000),
+            (176_400, 44_100),
+            (192_000, 48_000),
+            (384_000, 48_000),
+        ] {
+            let ((high_metrics, high_image), (metrics, image)) = (of(high), of(low));
+            assert_eq!(high_metrics.sample_rate, i64::from(low), "{high}");
+            assert_eq!(high_metrics.f0.len(), metrics.f0.len(), "{high}");
+            assert_eq!(high_image.sample_rate, i64::from(low), "{high}");
+            assert_eq!(high_image.frames, image.frames, "{high}");
+            assert_eq!(high_image.bins, image.bins, "{high}");
+            let voiced = |m: &VoiceMetrics| m.f0.iter().filter(|f| !f.is_nan()).count();
+            assert!(voiced(&metrics) * 10 > metrics.f0.len() * 9);
+            assert!(voiced(&high_metrics) + 3 > voiced(&metrics), "{high}");
+            for (frame, (a, b)) in high_metrics.f0.iter().zip(&metrics.f0).enumerate() {
+                // The ends fall between two samples.
+                let cents = 1200.0 * (a / b).log2();
+                assert!(
+                    cents.is_nan() || cents.abs() < 3.0,
+                    "{high}, {frame}: {cents}"
+                );
+            }
+            for (a, b) in high_metrics.loudness.iter().zip(&metrics.loudness) {
+                assert!((a - b).abs() < 0.5, "{high}: {a} dB, {b} dB");
+            }
+        }
+    }
+
+    /// What is above a take's analyzed band is taken out, not folded back into
+    /// it, and what clips in the file is still found clipped.
+    #[test]
+    fn a_take_of_a_high_rate_keeps_its_clipping_and_not_what_is_not_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |name: &str, sample: &dyn Fn(f64) -> f64| {
+            let samples: Vec<f64> = (0..192_000).map(|i| sample(f64::from(i) / 192e3)).collect();
+            let path = dir.path().join(name);
+            fs::write(&path, write_wav_mono(&samples, 192_000)).unwrap();
+            SpectrogramService::new()
+                .compute_metrics_from_file(&path.to_string_lossy(), AnalysisParams::default(), None)
+                .unwrap()
+                .expect("analyzed")
+        };
+        let tone = |hz: f64, t: f64| (2.0 * PI * hz * t).sin();
+        // 47.7 kHz is 300 Hz at 48 kHz, and twice as loud here as the voice.
+        let voice = of("voice.wav", &|t| {
+            0.2 * tone(220.0, t) + 0.4 * tone(47_700.0, t)
+        });
+        let middle = voice.f0.len() / 2;
+        assert!(
+            (voice.f0[middle] - 220.0).abs() < 0.5,
+            "{}",
+            voice.f0[middle]
+        );
+        assert!(
+            (f64::from(voice.loudness[middle]) - 20.0 * (0.2 / 2f64.sqrt()).log10()).abs() < 0.2,
+            "{} dB",
+            voice.loudness[middle]
+        );
+        let clipped = of("clipped.wav", &|t| (1.6 * tone(220.0, t)).clamp(-1.0, 1.0));
+        assert!(
+            clipped.clipped_fraction > 0.3,
+            "{}",
+            clipped.clipped_fraction
+        );
+        assert!(clipped.is_clipped() && clipped.peak_dbfs <= 0.0);
     }
 
     /// A file of [header] and then [len] bytes that take no room on the disk
@@ -956,6 +1157,12 @@ mod tests {
                 "an hour at 96 kHz",
                 wav_header(96000, 2, minutes(60, 96000, 2), false, false),
                 minutes(60, 96000, 2),
+                true,
+            ),
+            (
+                "an hour at 192 kHz",
+                wav_header(192000, 2, minutes(60, 192000, 2), false, false),
+                minutes(60, 192000, 2),
                 true,
             ),
             (
@@ -992,7 +1199,7 @@ mod tests {
         let (_dir, cut_off) = sparse(&header(44100, OVER_CAP), UNDER_CAP);
         assert_eq!(admit_for_analysis(&cut_off), None);
         assert_eq!(why_not_admitted(&cut_off), NoAnalysis::Unreadable);
-        for rate in [192_000, 176_400, 7_999] {
+        for rate in [384_001, 768_000, 7_999] {
             let (_dir, f) = sparse(&header(rate, 9_000), 9_000);
             assert_eq!(why_not_admitted(&f), NoAnalysis::SampleRate, "{rate}");
         }

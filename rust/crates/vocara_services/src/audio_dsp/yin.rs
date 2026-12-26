@@ -83,6 +83,40 @@ pub fn yin_pitch(frame: &[f32], sample_rate: f64) -> YinEstimate {
     yin_pitch_with(frame, sample_rate, YinParams::default())
 }
 
+/// How long the stretch is that [`quick_pitch`] compares with itself, in
+/// seconds. A take's frame compares 27 ms, over which a vibrato of ±150 cents
+/// at 6 Hz moves by one and a half semitones and hardly repeats. Under 9 ms a
+/// low note's period is the longer.
+const QUICK_SECONDS: f64 = 0.012;
+
+/// The span that [`quick_pitch`] averages over, twice, before it looks, in
+/// seconds. A harmonic moves as many times as far as the pitch as its number
+/// says: a bright voice's upper ones are out of step long before the lowest
+/// few. This leaves those up to 500 Hz or so.
+const QUICK_LOW_PASS_SECONDS: f64 = 0.0007;
+
+/// [`yin_pitch`] for a pitch on the move: over the middle of [frame] alone, no
+/// more of it than the longest lag and [`QUICK_SECONDS`], and by its lowest
+/// harmonics. So short a look finds a pitch in noise as well, so it is to be
+/// believed only beside others.
+pub(crate) fn quick_pitch(frame: &[f32], sample_rate: f64) -> YinEstimate {
+    let over = ((QUICK_LOW_PASS_SECONDS * sample_rate) as usize).max(1);
+    let low = averaged(&averaged(frame, over), over);
+    let longest_lag = 1.0 / (YinParams::default().fmin * 0.9);
+    let samples = ((longest_lag + QUICK_SECONDS) * sample_rate) as usize;
+    let aside = low.len().saturating_sub(samples) / 2;
+    yin_pitch(&low[aside..low.len() - aside], sample_rate)
+}
+
+/// The mean of every [over] samples in a row: as many fewer than [samples] at
+/// both ends together, so the middle stays the middle.
+fn averaged(samples: &[f32], over: usize) -> Vec<f32> {
+    samples
+        .windows(over)
+        .map(|few| few.iter().sum::<f32>() / over as f32)
+        .collect()
+}
+
 /// YIN fundamental-frequency estimate (de Cheveigné & Kawahara, 2002) for
 /// one time-domain [frame] sampled at [sample_rate]. Returns the pitch in Hz
 /// plus a periodicity confidence in [0, 1] (1 = perfectly periodic); the

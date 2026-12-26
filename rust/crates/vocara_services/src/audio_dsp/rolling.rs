@@ -63,6 +63,11 @@ impl RollingF32 {
         self.base = target;
     }
 
+    /// The samples `[from, to)`, all of them still held.
+    pub(crate) fn held(&self, from: usize, to: usize) -> &[f32] {
+        &self.buf[from - self.base..to - self.base]
+    }
+
     /// Zero-padded window copy into [out] (the window is its length, the
     /// caller's buffer reused frame after frame); [max_len] caps the readable
     /// length (indices at or past it read 0 — the batch-equivalent signal

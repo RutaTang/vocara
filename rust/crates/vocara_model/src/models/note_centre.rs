@@ -13,9 +13,12 @@
 //! 1. the pitch's turning points ([`TurnFinder`]), and the cycles between
 //!    them;
 //! 2. a cycle counts when its rate, its size and its evenness are a vibrato's
-//!    ([`half_swing`]), and two or more in a row are one ([`LEAST_CYCLES`]);
+//!    ([`half_swing`]), and two or more in a row are one, or one that is all of
+//!    a short note ([`LEAST_CYCLES`]);
 //! 3. the turns of a trill look the same but for its shape: it stays on each
-//!    of its notes where a vibrato swings through ([`ROUND`]);
+//!    of its notes where a vibrato swings through ([`roundest`]). One no
+//!    quicker than a run of notes may be a trill that swings as well, and is
+//!    told by the notes it goes between ([`SLOW_HZ`]);
 //! 4. each frame of a vibrato is given the mean of the cycle round it, and a
 //!    change of note is looked for by comparing the cycle after a frame with
 //!    the one before ([`STEP`]), so that no mean takes in two notes.
@@ -51,22 +54,46 @@ const WIDEST: f64 = 3.6;
 const UNEVEN: f64 = 2.5;
 
 /// The fewest cycles in a row that are a vibrato. One alone is as often a
-/// passing note and back.
+/// passing note and back, but not when it is all there is between two silences:
+/// then it is a short note, which had no time for more.
 const LEAST_CYCLES: usize = 2;
 
-/// The largest [`Cycle::shape`] of a vibrato, over the whole of it and
-/// ([`ROUND_NEARBY`]) over any three cycles of it. A sine's is 0.64 and a
-/// square's 1. The vibratos of VocalSet and vocadito measure 0.59 to 0.76,
-/// but for one at 0.80; a trill that is on the move between its two notes for
-/// up to two fifths of the time 0.78 and more, one that is for seven tenths of
-/// it as little as 0.73. So a trill that rests on each of its notes for some
-/// half their length or longer stays two notes in turn, and one that swings
-/// through them is a vibrato.
-const ROUND: f64 = 0.76;
+/// The largest [`Cycle::shape`] of a vibrato of `hz` cycles a second. A sine's
+/// is 0.64 and a square's 1; measured frame by frame it is 0.66 at 4 Hz and
+/// 0.71 at 7, as few frames see the ends of a quick swing. The vibratos that
+/// VocalSet's singers hold measure up to 0.72 below 5.5 Hz and up to 0.77
+/// above, but for one of ±20 cents at 0.78. A trill that is on the move between
+/// its two notes for two fifths of the time measures 0.81 and more, for three
+/// fifths 0.75, for four fifths 0.71. So one that rests on each of its notes
+/// for some two fifths of their length or longer stays two notes in turn,
+/// however quick, and one that swings through them is a vibrato, unless it is
+/// as slow as notes are.
+fn roundest(hz: f64) -> f64 {
+    let quick = ((hz - 4.8) / (5.6 - 4.8)).clamp(0.0, 1.0);
+    0.735 + (0.76 - 0.735) * quick
+}
 
-/// [`ROUND`] over three cycles, which leaves out a trill or a quick figure
-/// that follows a long vibrato without a break.
-const ROUND_NEARBY: f64 = 0.78;
+/// How much more than [`roundest`] any three cycles of a vibrato may measure:
+/// enough for its own waver, and not for a trill or a quick figure that
+/// follows a long vibrato without a break.
+const NEARBY: f64 = 0.02;
+
+/// Below this rate, in cycles a second, a swing may be two notes in turn at
+/// eight a second or fewer, which a singer hears as notes, and whose shape is a
+/// vibrato's when the voice glides from each to the next. It is taken for them
+/// when it goes between two notes ([`Stretch::between_notes`]). Hardly any
+/// vibrato is that slow: one of the 140 in the recordings of VocalSet and
+/// vocadito that this was measured on.
+const SLOW_HZ: f64 = 4.3;
+
+/// How far from a semitone or a whole tone apart, and from a semitone of the
+/// scale, the two ends of a trill may be, in semitones.
+const OFF_NOTE: f64 = 0.2;
+
+/// How long the pitch before a trill or a vibrato is held, in seconds, to tell
+/// which it is: a trill begins on one of its two notes, and a vibrato in the
+/// middle of its swing.
+const HELD_SECONDS: f64 = 0.08;
 
 /// The change of level between one cycle and the next, in semitones, that is
 /// a change of note. (0.4 to 0.7 all do; without it a mean takes in two
@@ -113,8 +140,8 @@ impl CentreLine {
                 .iter()
                 .filter_map(|&midi| finder.add(midi))
                 .collect();
-            // Two cycles have four turns.
-            if turns.len() < LEAST_CYCLES + 2 {
+            // A cycle has three turns.
+            if turns.len() < 3 {
                 continue;
             }
             let pitch = Stretch::new(stretch);
@@ -235,6 +262,29 @@ impl Cycle {
     }
 }
 
+/// What cycles in a row measure on average.
+struct Swing {
+    hz: f64,
+    centre: f64,
+    half: f64,
+    shape: f64,
+}
+
+impl Swing {
+    fn of(cycles: &[Option<Cycle>], frames_per_second: f64) -> Swing {
+        let mean = |of: fn(&Cycle) -> f64| {
+            let cycles = cycles.iter().flatten();
+            cycles.clone().map(of).sum::<f64>() / cycles.count() as f64
+        };
+        Swing {
+            hz: frames_per_second / mean(|c| c.frames() as f64),
+            centre: mean(|c| c.centre),
+            half: mean(|c| c.half),
+            shape: mean(|c| c.shape),
+        }
+    }
+}
+
 /// Cycles in a row, over the frames `from..to`: theirs, and those before the
 /// first turn and after the last that swing no further.
 struct Run {
@@ -311,13 +361,10 @@ impl Stretch {
             .windows(3)
             .map(|w| self.cycle([w[0], w[1], w[2]], frames_per_second))
             .collect();
-        let shape = |of: &[Option<Cycle>]| {
-            let of = of.iter().flatten();
-            of.clone().map(|c| c.shape).sum::<f64>() / of.count() as f64
-        };
         let round = |i: usize| {
             let nearby = &cycles[i.saturating_sub(1)..(i + 2).min(cycles.len())];
-            cycles[i].is_some() && shape(nearby) <= ROUND_NEARBY
+            let swing = Swing::of(nearby, frames_per_second);
+            cycles[i].is_some() && swing.shape <= roundest(swing.hz) + NEARBY
         };
         let mut runs: Vec<Run> = Vec::new();
         let mut next = 0;
@@ -328,16 +375,61 @@ impl Stretch {
             }
             let run = &cycles[first..next];
             next = next.max(first + 1);
-            if run.len() < LEAST_CYCLES || shape(run) > ROUND {
+            if run.is_empty() {
                 continue;
             }
-            let mut run = self.widened(run.iter().flatten().copied().collect());
+            let swing = Swing::of(run, frames_per_second);
+            let run: Vec<Cycle> = run.iter().flatten().copied().collect();
+            if swing.shape > roundest(swing.hz)
+                || swing.hz < SLOW_HZ && self.between_notes(run[0].from, &swing, frames_per_second)
+            {
+                continue;
+            }
+            let mut run = self.widened(run);
+            let whole_note = run.from == 0 && run.to == self.midi.len();
+            if run.cycles.len() < LEAST_CYCLES && !(whole_note && swing.hz >= SLOW_HZ) {
+                continue;
+            }
             if let Some(before) = runs.last_mut() {
                 self.part(before, &mut run);
             }
             runs.push(run);
         }
         runs
+    }
+
+    /// Whether a `swing` whose first turn is at `first` goes between two notes
+    /// rather than round one. What is held before it tells, when that is in the
+    /// middle of it or at one of its ends. Otherwise two notes are a semitone
+    /// or a whole tone apart, and semitones of the scale.
+    fn between_notes(&self, first: usize, swing: &Swing, frames_per_second: f64) -> bool {
+        let period = frames_per_second / swing.hz;
+        let held = (HELD_SECONDS * frames_per_second).round() as usize;
+        // It ends a quarter of a cycle before the first turn, or a slower one
+        // earlier; what is further off is another note's.
+        let earliest = held.max(first.saturating_sub((1.5 * period) as usize));
+        let latest = (first + 1).saturating_sub((0.25 * period) as usize);
+        let level = (earliest..latest).rev().find_map(|end| {
+            let part = &self.midi[end - held..end];
+            let high = part.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let low = part.iter().copied().fold(f64::INFINITY, f64::min);
+            (high - low < TURN).then_some((high + low) / 2.0)
+        });
+        let apart = 2.0 * swing.half;
+        if let Some(level) = level {
+            let off = (level - swing.centre).abs() / swing.half;
+            if off < 0.4 {
+                return false;
+            }
+            if (0.75..1.25).contains(&off) && apart > 1.0 - OFF_NOTE {
+                return true;
+            }
+        }
+        let notes = apart.round();
+        let low = swing.centre - notes / 2.0;
+        (1.0..=2.0).contains(&notes)
+            && (apart - notes).abs() <= OFF_NOTE
+            && (low - low.round()).abs() <= OFF_NOTE
     }
 
     /// `cycles` with the frames either side that swing no further: a note
