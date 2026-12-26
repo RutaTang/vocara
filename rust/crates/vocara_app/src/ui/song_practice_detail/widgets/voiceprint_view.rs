@@ -90,7 +90,7 @@ use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
-use crate::ui::core::widgets::controls::{labelled, meter_color};
+use crate::ui::core::widgets::controls::{choice_label, labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::keyed::keyed;
@@ -1121,16 +1121,7 @@ fn toggle_segment<'a>(
     if live_dot {
         face = face.push(dot(Studio::RECORD, 6.0));
     }
-    face = face.push(
-        studio_text(label)
-            .size(theme::type_scale::LABEL)
-            .line_height(Pixels(theme::type_scale::LINE))
-            .font(if selected {
-                font::MEDIUM
-            } else {
-                font::REGULAR
-            }),
-    );
+    face = face.push(choice_label(label, type_scale::LABEL, selected));
     button(container(face).center_y(Length::Fill))
         .padding(Padding::from([0, 9]))
         .height(SOURCE_TOGGLE_HEIGHT - 4.0)
