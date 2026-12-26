@@ -173,6 +173,7 @@ pub(super) fn panel_data<'a>(
         selected_track_techniques: &shown.techniques,
         technique_names: &shown.technique_names,
         all_notes: &shown.all_notes,
+        all_techniques: &shown.all_techniques,
         under_dialog,
         revision: vm.revision(),
     }
@@ -204,6 +205,15 @@ impl Shown {
                 track_id: e.track_id,
                 track_name: e.track_name,
                 note: e.note,
+            })
+            .collect();
+        self.all_techniques = vm
+            .all_techniques()
+            .into_iter()
+            .map(|e| lyrics_panel::TechniqueRef {
+                track_id: e.track_id,
+                track_name: e.track_name,
+                marker: e.marker,
             })
             .collect();
         self.summary = vm.with_analysis(|a, h| bottom_dock::SummaryData {

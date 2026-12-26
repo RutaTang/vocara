@@ -236,6 +236,7 @@ struct Vm {
     revision: u64,
     track: Option<AudioTrack>,
     all_notes: Vec<NoteRef>,
+    all_techniques: Vec<TechniqueRef>,
     technique_names: TechniqueNames,
 }
 
@@ -271,6 +272,7 @@ impl Vm {
             revision: 0,
             track: None,
             all_notes: Vec::new(),
+            all_techniques: Vec::new(),
             technique_names: TechniqueNames::default(),
         }
     }
@@ -343,6 +345,7 @@ impl Vm {
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
             technique_names: &self.technique_names,
             all_notes: &self.all_notes,
+            all_techniques: &self.all_techniques,
             under_dialog: self.under_dialog,
             revision: self.revision,
         }
@@ -2257,13 +2260,58 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
     )
     .is_some());
     vm.tab = RightTab::Techniques;
+    assert!(bounds_of(&mut ui, &state, &vm, "All techniques").is_some());
     assert!(bounds_of(
         &mut ui,
         &state,
         &vm,
-        "Select a take to see the techniques it uses."
+        "Select a take and pin techniques on the timeline."
     )
     .is_some());
+}
+
+// With a bus selected (no take) Notes listed every take's notes and
+// Techniques said to select a take, as if there were none.
+#[test]
+fn every_technique_of_the_song_is_listed_as_its_notes_are() {
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    take.notes.clear();
+    let marker = take.technique_markers[0].clone();
+    let at = Duration::from_millis(marker.position_ms as u64);
+    let name = marker.technique_name.clone();
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Techniques;
+    vm.all_techniques = vec![TechniqueRef {
+        track_id: "t1".into(),
+        track_name: "Take 1".into(),
+        marker,
+    }];
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    for label in ["All techniques", "Take 1", "1"] {
+        assert!(bounds_of(&mut ui, &state, &vm, label).is_some(), "{label}");
+    }
+    let to_it = bounds_of(&mut ui, &state, &vm, &name)
+        .expect("the tile")
+        .bounds()
+        .center();
+    let tapped = with_data!(vm, data, {
+        ui.run(
+            right_panel(&state, data),
+            [
+                Event::Mouse(mouse::Event::CursorMoved { position: to_it }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        )
+    });
+    assert_eq!(
+        tapped,
+        [Message::SelectTrack("t1".into()), Message::Seek(at)]
+    );
+    // The backing, which takes none, counts none, as Notes does.
+    vm.track = Some(annotated_take(AudioTrackKind::Accompaniment));
+    assert!(bounds_of(&mut ui, &state, &vm, "1").is_none());
 }
 
 #[test]

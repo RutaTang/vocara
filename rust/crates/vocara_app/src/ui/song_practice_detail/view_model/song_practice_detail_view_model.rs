@@ -71,6 +71,7 @@
 //! `selected_clip_id`, `selected_bus_id`, `selected_bus`, `selected_track`,
 //! `track_by_id`,
 //! `selected_track_notes`, `selected_track_techniques`, `all_notes`,
+//! `all_techniques`,
 //! `active_backing`, `lyrics_open`, `inspector_open`, `right_tab`, `lyrics`,
 //! `has_lyrics`, `lyrics_mode`, `lyrics_edit_session`, `lyrics_draft`,
 //! `lyrics_focus`, `sync_index`, `current_lyric_index(position_ms)`,
@@ -962,6 +963,15 @@ pub struct NoteEntry {
     pub track_id: String,
     pub track_name: String,
     pub note: PracticeNote,
+}
+
+/// What [`SongPracticeDetailViewModel::all_techniques`] lists: a technique
+/// marker with its owning lane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TechniqueEntry {
+    pub track_id: String,
+    pub track_name: String,
+    pub marker: TechniqueMarker,
 }
 
 /// What was selected before an empty take selected itself (Dart's
@@ -2954,33 +2964,50 @@ impl SongPracticeDetailViewModel {
 
     /// All notes across every track, with their owning track, sorted by time.
     pub fn all_notes(&self) -> Vec<NoteEntry> {
-        let Some(practice) = self.c.practice.as_deref() else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        let mut collect = |t: &AudioTrack| {
-            for n in &t.notes {
-                out.push(NoteEntry {
-                    track_id: t.id.clone(),
-                    track_name: t.display_name.clone(),
-                    note: n.clone(),
-                });
-            }
+        self.each_shown_track(|t| {
+            out.extend(t.notes.iter().map(|n| NoteEntry {
+                track_id: t.id.clone(),
+                track_name: t.display_name.clone(),
+                note: n.clone(),
+            }));
+        });
+        out.sort_by_key(|e| e.note.position_ms);
+        out
+    }
+
+    /// All technique markers across every track, as [`Self::all_notes`].
+    pub fn all_techniques(&self) -> Vec<TechniqueEntry> {
+        let mut out = Vec::new();
+        self.each_shown_track(|t| {
+            out.extend(t.technique_markers.iter().map(|m| TechniqueEntry {
+                track_id: t.id.clone(),
+                track_name: t.display_name.clone(),
+                marker: m.clone(),
+            }));
+        });
+        out.sort_by_key(|e| e.marker.position_ms);
+        out
+    }
+
+    /// `each` of the song's tracks whose marks the right panel lists with no
+    /// take selected.
+    fn each_shown_track(&self, mut each: impl FnMut(&AudioTrack)) {
+        let Some(practice) = self.c.practice.as_deref() else {
+            return;
         };
         if let Some(acc) = &practice.accompaniment {
-            collect(acc);
+            each(acc);
         }
         // The reference lane too: update_track routes note updates to it, so
         // reference notes (e.g. arriving via sync) must show up here —
         // mirroring SongPractice::note_count / active_note_count.
         if let Some(r) = &practice.reference {
-            collect(r);
+            each(r);
         }
         for v in practice.active_vocal_tracks() {
-            collect(&v);
+            each(&v);
         }
-        out.sort_by_key(|e| e.note.position_ms);
-        out
     }
 
     /// Switches the backing lane between the accompaniment and the original

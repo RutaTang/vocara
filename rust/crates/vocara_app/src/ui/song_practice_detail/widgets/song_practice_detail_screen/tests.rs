@@ -4257,6 +4257,44 @@ fn a_note_added_from_a_header_is_in_the_list_of_its_take() {
     assert_eq!(h.vm().selected_track_id(), Some("t2"));
 }
 
+// With a bus selected Notes listed every take's notes, and Techniques told
+// the singer to select a take: each lists every take's now.
+#[test]
+fn with_a_bus_selected_notes_and_techniques_both_list_every_takes() {
+    let marked = |id: &str, name: &str, technique: &str, position_ms| AudioTrack {
+        technique_markers: vec![TechniqueMarker {
+            id: format!("{id}-m"),
+            position_ms,
+            end_ms: None,
+            technique_id: String::new(),
+            technique_name: technique.into(),
+            created_at: at(),
+            updated_at: at(),
+        }],
+        ..take(id, name)
+    };
+    let mut song = practice(vec![
+        marked("t1", "Take 1", "Twang", 800),
+        marked("t2", "Take 2", "Belt", 400),
+    ]);
+    song.fx_buses = vec![Arc::new(FxBus::new("b1", "Bus 1", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: song,
+        ..Setup::default()
+    });
+    let tab = |tab| Message::Lyrics(lyrics_panel::Message::SetRightTab(tab));
+    h.send(Message::SelectBus("b1".into()));
+    h.send(tab(lyrics_panel::RightTab::Notes));
+    assert!(h.shows("All notes"));
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    assert!(h.shows("All techniques") && h.shows("Twang") && h.shows("Belt"));
+    // One tapped opens its take, at its time.
+    h.click("Twang");
+    assert_eq!(h.vm().selected_track_id(), Some("t1"));
+    assert_eq!(h.vm().position(), Duration::from_millis(800));
+    assert!(!h.shows("All techniques") && !h.shows("Belt"));
+}
+
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
 // marker reads its technique's name now, and one whose technique was
