@@ -1217,9 +1217,12 @@ impl Screen for SongPracticeDetailScreen {
         step.into_update()
     }
 
-    /// The song, a take being recorded, or the microphone seen live.
+    /// The song, a take being recorded, or the microphone seen or heard live.
     fn sounds(&self) -> bool {
-        self.engine.is_playing() || self.vm.take_in_flight() || self.vm.analysis().live_monitor()
+        self.engine.is_playing()
+            || self.vm.take_in_flight()
+            || self.vm.analysis().live_monitor()
+            || self.vm.recording().input_monitor_enabled()
     }
 
     /// The page left the stack: a drag whose release will never come is

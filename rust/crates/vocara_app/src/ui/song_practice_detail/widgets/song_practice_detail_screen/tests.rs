@@ -728,6 +728,14 @@ impl EngineBindings for GraphBindings {
         Ok(())
     }
 
+    fn start_monitor(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn stop_monitor(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
     fn input_stream_state(&self) -> u64 {
         0
     }
@@ -5924,6 +5932,12 @@ fn the_page_sounds_as_a_take_starts_and_until_it_has_landed_and_as_it_plays() {
     press(&mut h, detail_transport_bar::Message::TogglePlay);
     assert!(h.screen.sounds());
     press(&mut h, detail_transport_bar::Message::TogglePlay);
+    assert!(!h.screen.sounds());
+    // The singer hears themselves, with nothing else on.
+    press(&mut h, detail_transport_bar::Message::ToggleInputMonitor);
+    h.pump_until(|h| h.vm().recording().input_monitor_enabled());
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::ToggleInputMonitor);
     assert!(!h.screen.sounds());
 }
 
