@@ -619,6 +619,14 @@ impl SongPracticeDetailScreen {
                 self.menu = Some(OpenMenu::Track(track_id));
                 return;
             }
+            track_row::Message::DeleteClip(clip_id) => {
+                let fx = self.vm.select_clip(id, &clip_id);
+                self.absorb(fx, step);
+                return self.ask_delete_clip(track_id, clip_id, step);
+            }
+            track_row::Message::DeleteNote(note_id) => {
+                return self.ask_delete_note(track_id, note_id, step)
+            }
             track_row::Message::EditNote(note_id) => {
                 return self.edit_note(track_id, &note_id, step)
             }

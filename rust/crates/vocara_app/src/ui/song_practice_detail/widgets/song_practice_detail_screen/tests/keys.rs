@@ -186,6 +186,63 @@ fn delete_and_backspace_ask_to_delete_the_selected_clip_as_its_menu_does() {
         .is_none_or(|t| t.clip_by_id(&clip).is_none()));
 }
 
+// It is about the clip or the note that has the ring, as the cards' is about the
+// card: it asked about the clip selected, on another take.
+#[test]
+fn delete_asks_about_what_has_the_ring() {
+    let mut second = take("t2", "Take 2");
+    second.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 5000,
+        end_ms: None,
+        content: "Breath".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), second]),
+        ..Setup::default()
+    });
+    let clip = |h: &Harness, take: &str| h.track(take).clips[0].id.clone();
+    let select = |h: &mut Harness| {
+        let message = track_row::Message::SelectClip(clip(h, "t1"));
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message,
+        });
+    };
+    select(&mut h);
+    let mut ui = LiveUi::new(h.size);
+    let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+
+    for delete in [Named::Delete, Named::Backspace] {
+        focus_ring::give(format!("clip {}", clip(&h, "t2")));
+        let _ = ui.run(page_scope(h.screen.view()), [redraw(Instant::now())]);
+        let _ = key(&mut h, &mut ui, keys::key(delete));
+        let Dialog::Confirm(asked) = h.dialog().clone() else {
+            panic!("a confirmation");
+        };
+        let about = asked.body.expect("what goes");
+        assert!(
+            about.contains("Take 2") && !about.contains("Take 1"),
+            "{about}"
+        );
+        let selected = clip(&h, "t2");
+        assert_eq!(h.vm().selected_clip_id(), Some(selected.as_str()));
+        h.answer(DialogResult::Confirmed(false));
+
+        select(&mut h);
+        focus_ring::give("note n1");
+        let _ = ui.run(page_scope(h.screen.view()), [redraw(Instant::now())]);
+        let _ = key(&mut h, &mut ui, keys::key(delete));
+        let Dialog::Confirm(asked) = h.dialog().clone() else {
+            panic!("a confirmation");
+        };
+        assert_eq!(asked.title, "Delete this note?");
+        h.answer(DialogResult::Confirmed(false));
+    }
+}
+
 #[test]
 fn delete_with_no_clip_selected_does_nothing() {
     let mut h = Harness::open(Setup::default());

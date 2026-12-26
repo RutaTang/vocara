@@ -109,7 +109,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{stop, DELETE_KEYS};
 use crate::ui::core::widgets::gesture::{is_double, pointer, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -489,6 +489,9 @@ pub enum Message {
     MoveCommit,
     /// A right-click on a clip (its id): the clip menu, at the press.
     ClipContextMenu(String),
+    /// ⌫ on the clip (its id) with the keyboard's ring: delete it, whichever
+    /// is selected, asked first.
+    DeleteClip(String),
     /// A right-click on the lane, or the ⋯ button: the lane menu, at the
     /// press.
     ContextMenu,
@@ -498,6 +501,8 @@ pub enum Message {
     EditNote(String),
     /// A right-click on a note marker (the note's id): its menu.
     NoteContextMenu(String),
+    /// ⌫ on the marker of a note (its id): delete it, asked first.
+    DeleteNote(String),
     AddNote,
     AddTechnique,
     ToggleMute,
@@ -1321,7 +1326,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             let region = stop(region)
                 .named(format!("clip {}", clip.id))
                 .radius(radius::SMALL)
-                .press(vec![Message::SelectClip(clip.id.clone())]);
+                .press(vec![Message::SelectClip(clip.id.clone())])
+                .key(DELETE_KEYS, Message::DeleteClip(clip.id.clone()));
             layers.push(pin(region).x(v.left as f32).y(CLIP_INSET).into());
         }
         // The selected clip's outline again, over the clips after it: one
@@ -1360,7 +1366,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             let at = note_box(note_x(note.position_ms, dur, view_start, width), size);
             let marker = stop(note_marker())
                 .named(format!("note {}", note.id))
-                .press(vec![Message::EditNote(note.id.clone())]);
+                .press(vec![Message::EditNote(note.id.clone())])
+                .key(DELETE_KEYS, Message::DeleteNote(note.id.clone()));
             layers.push(pin(marker).x(at.x).y(at.y).into());
         }
         layers.push(
