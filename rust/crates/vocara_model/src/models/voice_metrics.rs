@@ -124,6 +124,36 @@ impl VoiceMetrics {
         self.snr_db.is_finite() && self.snr_db < 10.0
     }
 
+    /// `frames` frames, framed as `like`, in which nothing was measured: they
+    /// read as the gaps between a lane's clips do.
+    pub fn of_nothing(frames: usize, like: &VoiceMetrics) -> VoiceMetrics {
+        let gap = || vec![f32::NAN; frames];
+        VoiceMetrics {
+            frames,
+            hop: like.hop,
+            fft_size: like.fft_size,
+            sample_rate: like.sample_rate,
+            ring: gap(),
+            tilt: gap(),
+            cpp: gap(),
+            loudness: gap(),
+            f0: gap(),
+            f1: gap(),
+            f2: gap(),
+            f3: gap(),
+            h1h2: gap(),
+            active: vec![0; frames],
+            steady: Some(vec![false; frames]),
+            ring_avg: f64::NAN,
+            tilt_avg: f64::NAN,
+            cpp_avg: f64::NAN,
+            h1h2_avg: f64::NAN,
+            peak_dbfs: f64::NAN,
+            clipped_fraction: 0.0,
+            snr_db: f64::NAN,
+        }
+    }
+
     /// The loudest finite frame of [loudness], or `None` for a recording of
     /// nothing but silence ([`VoiceMetrics::SILENCE_DBFS`]).
     pub fn loudest(&self) -> Option<f64> {

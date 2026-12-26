@@ -540,6 +540,12 @@ fixes it rather than port the bug, and says so where the fix lives:
   hold the revive, and through the ack watermark the whole ledger, forever
   (`verification/VocaraVerify/Oplog.lean`, `carryOld_breaks_the_gate`). Only
   the local ledger is affected; the data stays compatible both ways.
+- A take's merged analysis is silent under a clip that has no analysis, its
+  file missing, say (`Unanalyzed` in `analysis_cache/job.rs`). The Dart merge
+  left the clip out, and so showed the pitch of the phrase sung over, which
+  nobody hears: the clip on top hides it from playback all the same
+  (`verification/VocaraVerify/Lanes.lean`, `shown_is_heard`, holds only of
+  clips that all have one).
 
 Where iced or the platform layer has no counterpart, the difference is kept
 small and written down in the module that has it:

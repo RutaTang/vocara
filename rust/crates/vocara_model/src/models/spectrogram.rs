@@ -100,6 +100,25 @@ pub struct Spectrogram {
     pub max_db: f64,
 }
 
+impl Spectrogram {
+    /// `frames` columns of silence, laid out as those of `like`, that say
+    /// nothing of a lane's levels.
+    pub fn of_nothing(frames: usize, like: &Spectrogram) -> Spectrogram {
+        Spectrogram {
+            frames,
+            bins: like.bins,
+            max_hz: like.max_hz,
+            sample_rate: like.sample_rate,
+            fft_size: like.fft_size,
+            hop: like.hop,
+            db: vec![SILENCE_DB as f32; frames * like.bins],
+            loudest: Vec::new(),
+            min_db: f64::INFINITY,
+            max_db: f64::NEG_INFINITY,
+        }
+    }
+}
+
 /// What the analysis makes of silence, in every bin (dB): the least it gives
 /// (`20·log10(0 + 1e-9)`).
 pub const SILENCE_DB: f64 = -180.0;

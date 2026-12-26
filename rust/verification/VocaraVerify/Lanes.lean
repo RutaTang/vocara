@@ -30,6 +30,10 @@ Times are whole milliseconds. Proved:
   half, a hop and a millisecond (33 ms at 48 kHz), and the frame is of the
   part of its file that is heard there, to half a hop (`shown_part`).
 
+Taken for granted of the merged analysis: that every clip has one of its own.
+For one that has none, its file missing, say, `vocara_app`'s `analysis_cache`
+lays silence over what it hides (a test there).
+
 Not modelled: the sound itself (the fade's curve, the engine), and where the
 frames of a clip of another sample rate than the lane's first one lie
 (`PartFrames` by time); the merge lays them down in the same order.
