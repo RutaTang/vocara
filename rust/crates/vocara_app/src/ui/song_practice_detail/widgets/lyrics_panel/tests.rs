@@ -2864,6 +2864,7 @@ fn a_held_card_has_the_pointer_alone() {
     assert_held_alone(Size::new(300.0, 40.0), &[Point::new(150.0, 12.0)], || {
         let menu = Message::SetLyricsFocus(true);
         tap_tile(
+            "note",
             text("A note").into(),
             ltrb(10.0, 5.0, 5.0, 5.0),
             vec![Message::TogglePlay],

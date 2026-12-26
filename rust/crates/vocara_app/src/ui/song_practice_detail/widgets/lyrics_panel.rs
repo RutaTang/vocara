@@ -2234,6 +2234,7 @@ fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Mess
 /// `BORDER_STRONG` outline. It showed nothing, though a tap opens or seeks.
 /// A right-click reports `on_menu`.
 fn tap_tile<'a>(
+    id: &str,
     content: Element<'a, Message>,
     padding: Padding,
     on_tap: Vec<Message>,
@@ -2242,6 +2243,7 @@ fn tap_tile<'a>(
     let lift = container(Space::new().width(Length::Fill).height(Length::Fill))
         .style(|_| boxed(Some(TILE_HOVER), radius::CARD, Some(Studio::BORDER_STRONG)));
     container(tap_area(
+        format!("card {id}"),
         hover(tile(content, padding), lift),
         on_tap,
         on_menu,
@@ -2292,7 +2294,8 @@ fn note_tile<'a>(
         Space::new().width(8),
         words
     ];
-    tap_tile(content.into(), Padding::from([9, 10]), on_tap, on_menu)
+    let padding = Padding::from([9, 10]);
+    tap_tile(&note.id, content.into(), padding, on_tap, on_menu)
 }
 
 /// The name of the take a card's mark is on, in a list of every take's: cut
@@ -2449,14 +2452,17 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), on_tap, on_menu)
+    let padding = ltrb(10.0, 5.0, 5.0, 5.0);
+    tap_tile(&marker.id, content.into(), padding, on_tap, on_menu)
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and
 /// release over `content` that nothing inside it took (a button within)
 /// reports `messages`, in order, as do Space and Return while it has the
-/// keyboard's ring; a right press, `on_menu`.
+/// keyboard's ring; a right press, `on_menu`. The ring stays on what is called
+/// `name` from the list of every take's to that of the take it selects.
 fn tap_area<'a>(
+    name: String,
     content: Element<'a, Message>,
     messages: Vec<Message>,
     on_menu: Message,
@@ -2493,7 +2499,7 @@ fn tap_area<'a>(
             .is_over(bounds)
             .then_some(mouse::Interaction::Pointer)
     }));
-    stop(area).press(pressed_by_key).into()
+    stop(area).named(name).press(pressed_by_key).into()
 }
 
 // -------------------------------------------------------------- Focus view

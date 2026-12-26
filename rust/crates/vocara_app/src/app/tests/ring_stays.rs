@@ -175,6 +175,8 @@ presses_all! {
     in_the_mixer: on_a_song(&["Show analysis panel", "Mixer", "Loop"]), Some(&SONG);
     in_the_analysis_panel: on_a_song(&["Show analysis panel", "Pitch"]), Some(&SONG);
     with_a_bus: on_a_song(&["Bus 1"]), Some(&SONG);
+    with_every_takes_notes: on_a_song(&["Bus 1", "Notes"]), Some(&SONG);
+    with_every_takes_techniques: on_a_song(&["Bus 1", "Techniques"]), Some(&SONG);
 }
 
 impl User {
