@@ -46,6 +46,7 @@ use iced::{
 };
 
 use vocara_model::models::audio_track::AudioTrack;
+use vocara_model::models::note_centre::{self, CentreLine};
 use vocara_model::models::spectrogram::AnalysisFraming;
 use vocara_model::models::voice_metrics::{analyze_vibrato, Vibrato, VibratoOptions, VoiceMetrics};
 use vocara_model::util::dart_num::{ceil_to_i64, compare_f64, floor_to_i64, round_to_i64};
@@ -218,7 +219,8 @@ pub fn lane_visible_frames(
 
 /// A detected sung note: a run of voiced frames quantized to one
 /// [`semitone`](Self::semitone), with the median cents deviation of the
-/// take's actual pitch within it.
+/// take's actual pitch within it (of the centre it swings round, under a
+/// vibrato).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PitchNote {
     pub start_frame: usize,
@@ -235,6 +237,12 @@ impl PitchNote {
     pub fn in_tune(&self) -> bool {
         self.median_cents.abs() <= IN_TUNE_CENTS
     }
+
+    /// Its pitch: its semitone's, off by its deviation.
+    pub fn hz(&self) -> f64 {
+        let midi = self.semitone as f64 + self.median_cents / 100.0;
+        440.0 * 2f64.powf((midi - 69.0) / 12.0)
+    }
 }
 
 /// [`segment_pitch_notes`]' default shortest note, in frames.
@@ -242,7 +250,7 @@ pub const MIN_NOTE_FRAMES: usize = 7;
 
 /// [`segment_pitch_notes`]' default longest dropout a note bridges, in
 /// frames.
-pub const MAX_NOTE_GAP: usize = 3;
+pub const MAX_NOTE_GAP: usize = note_centre::MAX_NOTE_GAP;
 
 /// Sticky band: a frame stays in the current note while within ±(0.5 + 0.1)
 /// semitone of it. Without the hysteresis, a note sung right at a semitone
@@ -251,15 +259,28 @@ pub const MAX_NOTE_GAP: usize = 3;
 /// worst notes would vanish and bias the in-tune% upward.
 const BAND: f64 = 0.6;
 
+/// How far, in cents, the centre of a vibrato may wander from the note's own
+/// level and still be in it, wherever the semitones lie. [`BAND`] alone cut a
+/// note swinging a quarter tone off in two, its centre being surer than a
+/// frame but never quite still: of VocalSet's 68 held notes with a vibrato
+/// it left 62% with nine tenths of their frames in one bar, and with this
+/// 76%. At 40, a slow drift of a quarter tone or more reads as one note under
+/// a vibrato oftener than the same drift does sung straight.
+const OWN_LEVEL_CENTS: f64 = 30.0;
+
 /// The note being built while [`segment_pitch_notes`] walks the frames.
 struct Segmenter {
     out: Vec<PitchNote>,
     /// -1 while no note is open.
     start_fr: i64,
     end_fr: i64,
+    /// The semitone of the note's first frame, which `cents` are from.
     semi: i64,
     gap: usize,
     cents: Vec<f64>,
+    cents_sum: f64,
+    /// Whether any of its frames are within a vibrato.
+    vibrato: bool,
     min_frames: usize,
 }
 
@@ -270,11 +291,13 @@ impl Segmenter {
             && !self.cents.is_empty()
         {
             self.cents.sort_by(|a, b| compare_f64(*a, *b));
+            let median = self.cents[self.cents.len() / 2];
+            let off = self.semitones_off(median);
             self.out.push(PitchNote {
                 start_frame: self.start_fr as usize,
                 end_frame: self.end_fr as usize,
-                semitone: self.semi,
-                median_cents: self.cents[self.cents.len() / 2],
+                semitone: self.semi + off,
+                median_cents: median - 100.0 * off as f64,
             });
         }
         self.start_fr = -1;
@@ -282,22 +305,57 @@ impl Segmenter {
         self.gap = 0;
     }
 
-    fn start(&mut self, fr: usize, midi: f64) {
+    fn start(&mut self, fr: usize, midi: f64, vibrato: bool) {
         self.start_fr = fr as i64;
-        self.end_fr = fr as i64;
         self.semi = round_to_i64(midi);
-        self.gap = 0;
         self.cents.clear();
-        self.cents.push((midi - self.semi as f64) * 100.0);
+        self.cents_sum = 0.0;
+        self.vibrato = false;
+        self.take(fr, midi, vibrato);
+    }
+
+    /// Whether a frame at `midi` is of the open note.
+    fn holds(&self, midi: f64, vibrato: bool) -> bool {
+        let level = self.cents_sum / self.cents.len() as f64;
+        let semi = self.semi + self.semitones_off(level);
+        (midi - semi as f64).abs() < BAND
+            || ((self.vibrato || vibrato) && (self.cents_of(midi) - level).abs() < OWN_LEVEL_CENTS)
+    }
+
+    fn take(&mut self, fr: usize, midi: f64, vibrato: bool) {
+        self.end_fr = fr as i64;
+        self.gap = 0;
+        let cents = self.cents_of(midi);
+        self.cents.push(cents);
+        self.cents_sum += cents;
+        self.vibrato |= vibrato;
+    }
+
+    fn cents_of(&self, midi: f64) -> f64 {
+        (midi - self.semi as f64) * 100.0
+    }
+
+    /// How many semitones from its first frame's the note is, being at
+    /// `cents` from there. None without a vibrato: a note's first frame names
+    /// it, as it always did. A vibrato's first frames are of its scoop as
+    /// often as not, so the whole of it does.
+    fn semitones_off(&self, cents: f64) -> i64 {
+        if self.vibrato {
+            round_to_i64(cents / 100.0)
+        } else {
+            0
+        }
     }
 }
 
 /// Segments the F0 contour into discrete sung notes: consecutive voiced
 /// frames rounded to the same semitone (tolerating dropouts of up to
-/// `max_gap` frames), dropping runs shorter than `min_frames`. Each note's
+/// `max_gap` frames), dropping runs shorter than `min_frames`. The frames of
+/// a vibrato are read at the centre they swing round ([`CentreLine`]): on
+/// their own pitch, a note held with ±60 cents or more was cut up at every
+/// swing, its pieces mostly too short to count. Each note's
 /// [`median_cents`](PitchNote::median_cents) is the median deviation from its
-/// semitone — robust to vibrato (which swings around it). The defaults are
-/// [`MIN_NOTE_FRAMES`] and [`MAX_NOTE_GAP`].
+/// semitone. The defaults are [`MIN_NOTE_FRAMES`] and [`MAX_NOTE_GAP`].
 pub fn segment_pitch_notes(m: &VoiceMetrics, min_frames: usize, max_gap: usize) -> Vec<PitchNote> {
     let mut s = Segmenter {
         out: Vec::new(),
@@ -306,28 +364,24 @@ pub fn segment_pitch_notes(m: &VoiceMetrics, min_frames: usize, max_gap: usize) 
         semi: 0,
         gap: 0,
         cents: Vec::new(),
+        cents_sum: 0.0,
+        vibrato: false,
         min_frames,
     };
-    for fr in 0..m.frames {
-        let Some(hz) = voiced_hz(f0_at(m, fr)) else {
+    let centre = CentreLine::of(m, max_gap);
+    for (fr, (&midi, &vibrato)) in centre.midi.iter().zip(&centre.vibrato).enumerate() {
+        if midi.is_nan() {
             if s.start_fr >= 0 {
                 s.gap += 1;
                 if s.gap > max_gap {
                     s.flush();
                 }
             }
-            continue;
-        };
-        let midi = hz_to_midi(hz);
-        if s.start_fr < 0 {
-            s.start(fr, midi);
-        } else if (midi - s.semi as f64).abs() < BAND {
-            s.end_fr = fr as i64;
-            s.gap = 0;
-            s.cents.push((midi - s.semi as f64) * 100.0);
+        } else if s.start_fr >= 0 && s.holds(midi, vibrato) {
+            s.take(fr, midi, vibrato);
         } else {
             s.flush();
-            s.start(fr, midi);
+            s.start(fr, midi, vibrato);
         }
     }
     s.flush();

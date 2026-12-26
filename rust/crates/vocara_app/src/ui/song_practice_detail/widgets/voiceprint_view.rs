@@ -81,7 +81,9 @@ use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
-use super::pitch_lane::{cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of};
+use super::pitch_lane::{
+    cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of, PitchNote,
+};
 use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::cap_label::cap_label;
@@ -462,6 +464,20 @@ pub fn vowel_formants(
     }
 }
 
+/// The note under the playhead at `position`.
+pub fn playhead_note(
+    position: Duration,
+    duration_ms: i64,
+    start_ms: i64,
+    m: &Arc<VoiceMetrics>,
+) -> Option<PitchNote> {
+    let fr = local_seconds(position, duration_ms, start_ms).map(|s| m.frame_at_time(s))?;
+    pitch_notes_of(m)
+        .iter()
+        .find(|n| fr >= n.start_frame && fr <= n.end_frame)
+        .copied()
+}
+
 /// The vibrato of the note under the playhead at `position`, memoized per
 /// note: a take's vibrato doesn't change as the playhead moves, so it is not
 /// recomputed on position ticks.
@@ -471,11 +487,7 @@ pub fn playhead_vibrato(
     start_ms: i64,
     m: &Arc<VoiceMetrics>,
 ) -> Option<Arc<Vibrato>> {
-    let fr = local_seconds(position, duration_ms, start_ms).map(|s| m.frame_at_time(s))?;
-    pitch_notes_of(m)
-        .iter()
-        .find(|n| fr >= n.start_frame && fr <= n.end_frame)
-        .map(|n| note_vibrato_of(m, n))
+    playhead_note(position, duration_ms, start_ms, m).map(|n| note_vibrato_of(m, &n))
 }
 
 // ------------------------------------------------------------- the guards

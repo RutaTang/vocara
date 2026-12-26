@@ -1138,7 +1138,10 @@ impl SongPracticeDetailScreen {
             let analysis = self.vm.analysis();
             match analysis.live_vocal_tract() {
                 Some(state) => {
-                    let pose = vocal_tract_engine::pose_of(&state);
+                    // The tuner's note, once it has one.
+                    let sung = Some(analysis.monitor().read().tuner_f0());
+                    let sung = sung.filter(|hz| hz.is_finite());
+                    let pose = vocal_tract_engine::pose_of(&state, sung);
                     self.vocal_tract.feed(Some(pose), clock, now);
                 }
                 None if analysis.live_vocal_tract_preparing() => {
@@ -1165,17 +1168,21 @@ impl SongPracticeDetailScreen {
         }
         let fx = self.vm.analysis_do(|a, h| a.ensure_vocal_tract(h));
         self.absorb(fx, step);
-        let (track, state, unavailable, why) = self.vm.with_analysis(|a, h| {
+        let position = self.vm.position();
+        let (track, state, note, unavailable, why) = self.vm.with_analysis(|a, h| {
+            let (start, duration) = (a.analysis_start_ms(h), a.analysis_duration_ms(h));
             (
                 a.selected_vocal_tract(h).is_some(),
                 a.vocal_tract_at_playhead(h),
+                a.selected_metrics(h)
+                    .and_then(|m| voiceprint::playhead_note(position, duration, start, &m)),
                 a.selected_metrics_unavailable(h) || a.vocal_tract_failed(h),
                 a.no_analysis(h),
             )
         });
         match state {
             Some(state) => {
-                let pose = vocal_tract_engine::pose_of(&state);
+                let pose = vocal_tract_engine::pose_of(&state, note.map(|n| n.hz()));
                 self.vocal_tract.feed(Some(pose), clock, now);
             }
             // The playhead outside the take: no voice there.

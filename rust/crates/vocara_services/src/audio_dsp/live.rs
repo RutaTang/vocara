@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::f64::consts::{LN_10, LN_2};
 
+use vocara_model::models::note_centre::LiveCentre;
 use vocara_model::util::dart_num::{
     ceil_to_i64, clamp_i64, compare_f64, floor_to_i64, round_to_i64,
 };
@@ -575,6 +576,9 @@ pub struct TunerOptions {
     pub release: u32,
     /// The EMA glide weight of each new frame.
     pub alpha: f64,
+    /// The frames fed a second, which a vibrato's rate is read by (not
+    /// Dart's: new).
+    pub frames_per_second: f64,
 }
 
 impl Default for TunerOptions {
@@ -584,6 +588,7 @@ impl Default for TunerOptions {
             attack: 5,
             release: 6,
             alpha: 0.13,
+            frames_per_second: 48000.0 / 512.0,
         }
     }
 }
@@ -593,9 +598,15 @@ impl Default for TunerOptions {
 /// `attack` consecutive frames within ~1.5 semitones before it shows — which
 /// suppresses the silence/onset jitter — then it EMA-glides; it releases
 /// back to NaN after `release` unvoiced frames. Pure + deterministic.
+///
+/// Once a vibrato has swung there and back, the glide is to the centre it
+/// swings round ([`LiveCentre`]), not to each frame: the glide alone left a
+/// third of the swing, enough to name the notes beside the one sung from
+/// ±60 cents or so, and at ±150 each swing passed for a jump to a new note.
 #[derive(Clone, Debug)]
 pub struct TunerTracker {
     opts: TunerOptions,
+    centre: LiveCentre,
     ema: f64,
     hold: u32,
     silent: u32,
@@ -611,6 +622,7 @@ impl TunerTracker {
     pub fn new(opts: TunerOptions) -> Self {
         TunerTracker {
             opts,
+            centre: LiveCentre::new(opts.frames_per_second),
             ema: f64::NAN,
             hold: 0,
             silent: 0,
@@ -629,20 +641,24 @@ impl TunerTracker {
             attack,
             release,
             alpha,
+            frames_per_second: _,
         } = self.opts;
         let voiced = !f0.is_nan() && f0 > 0.0 && confidence >= min_confidence;
+        self.centre.add(if voiced { f0 } else { f64::NAN });
         if voiced {
             if self.ema.is_nan() {
                 self.ema = f0;
                 self.hold = 1;
             } else {
                 let semis = (12.0 * ((f0 / self.ema).ln() / LN_2)).abs();
-                if semis < 1.5 {
-                    self.ema = self.ema * (1.0 - alpha) + f0 * alpha;
+                if semis < 1.5 + self.centre.half() {
+                    let to = self.centre.hz().unwrap_or(f0);
+                    self.ema = self.ema * (1.0 - alpha) + to * alpha;
                     self.hold = self.hold.saturating_add(1);
                 } else {
                     self.ema = f0; // jumped to a new note — re-lock (re-attack)
                     self.hold = 1;
+                    self.centre.start_note();
                 }
             }
             self.silent = 0;
@@ -651,6 +667,7 @@ impl TunerTracker {
             if self.silent > release {
                 self.ema = f64::NAN;
                 self.hold = 0;
+                self.centre = LiveCentre::new(self.opts.frames_per_second);
             }
         }
         if self.hold >= attack {
@@ -661,8 +678,6 @@ impl TunerTracker {
     }
 
     pub fn reset(&mut self) {
-        self.ema = f64::NAN;
-        self.hold = 0;
-        self.silent = 0;
+        *self = TunerTracker::new(self.opts);
     }
 }

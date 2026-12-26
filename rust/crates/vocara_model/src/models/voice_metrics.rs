@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{LN_10, LN_2, SQRT_2};
 use std::sync::Arc;
 
+use super::note_centre::{CentreLine, MAX_NOTE_GAP};
 use super::spectrogram::{
     can_lay_out, is_silent, lane_is_too_long, AnalysisFraming, PartFrames, Spectrogram,
 };
@@ -2119,7 +2120,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[lo] * (hi as f64 - idx) + sorted[hi] * (idx - lo as f64)
 }
 
-fn hz_to_midi(hz: f64) -> f64 {
+pub(super) fn hz_to_midi(hz: f64) -> f64 {
     69.0 + 12.0 * ((hz / 440.0).ln() / LN_2)
 }
 
@@ -2153,17 +2154,15 @@ impl Default for VoiceProfileOptions {
 
 /// Summarizes a take's [`VoiceMetrics`] into a [`VoiceProfile`]: range/tessitura
 /// from voiced F0, a passaggio estimate from the largest upward H1−H2 step
-/// between adjacent semitone bins, and dynamics from the audible loudness. Pure.
+/// between adjacent semitone bins, and dynamics from the audible loudness. A
+/// vibrato counts as the note it swings round ([`CentreLine`]): frame by
+/// frame, one note held with ±100 cents read as a range of two semitones.
+/// Pure.
 pub fn analyze_voice_profile(m: &VoiceMetrics, opts: VoiceProfileOptions) -> VoiceProfile {
     // Range + tessitura from voiced F0 (in continuous MIDI). Needs enough voiced
     // frames to be meaningful — a 1-frame take is not a "range".
-    let mut pitches = Vec::new();
-    for i in 0..m.frames {
-        let hz = f64::from(m.f0[i]);
-        if !hz.is_nan() && hz > 0.0 {
-            pitches.push(hz_to_midi(hz));
-        }
-    }
+    let sung = CentreLine::of(m, MAX_NOTE_GAP).midi;
+    let mut pitches: Vec<f64> = sung.iter().copied().filter(|midi| !midi.is_nan()).collect();
     let (mut low_midi, mut high_midi, mut tess_lo, mut tess_hi) = (None, None, None, None);
     if pitches.len() >= opts.min_frames {
         sort_doubles(&mut pitches);
@@ -2179,13 +2178,12 @@ pub fn analyze_voice_profile(m: &VoiceMetrics, opts: VoiceProfileOptions) -> Voi
     // can't put the marker off the range bar.
     let mut bin_vals: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
     if let (Some(lo), Some(hi)) = (low_midi, high_midi) {
-        for i in 0..m.frames {
-            let hz = f64::from(m.f0[i]);
-            let h = f64::from(m.h1h2[i]);
-            if hz.is_nan() || hz <= 0.0 || h.is_nan() {
+        for (&midi, &h) in sung.iter().zip(&m.h1h2) {
+            let h = f64::from(h);
+            if midi.is_nan() || h.is_nan() {
                 continue;
             }
-            let mr = round_to_i64(hz_to_midi(hz));
+            let mr = round_to_i64(midi);
             if mr < lo || mr > hi {
                 continue;
             }
