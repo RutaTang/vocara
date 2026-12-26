@@ -776,6 +776,162 @@ def json : String :=
 
 end AppVectors
 
+/-! ## A take, from REC until it is in the song -/
+
+namespace RecordingVectors
+open Vocara.Recording
+
+def lane : Lane → String
+  | .had n => s!"t{n}" | .made op => s!"made{op}"
+
+def laneOr (l : Option Lane) (none : String) : String := (l.map lane).getD none
+
+def sign (b : Bool) : String := if b then "+" else "-"
+
+def event : Event → String
+  | .record => "rec" | .stop => "stop" | .back => "back" | .lost => "lost" | .dispose => "gone"
+  | .quitCancel => "quit start" | .quitStop => "quit take"
+  | .edit on => "edit " ++ sign on
+  | .granted yes => "mic " ++ sign yes
+  | .setUp selected => "setup " ++ laneOr selected "-"
+  | .created ok => "lane " ++ sign ok
+  | .sounds yes => "sound " ++ sign yes
+  | .started => "started"
+  | .discarded op => s!"discarded {op}"
+  | .resynced op ok => s!"synced {op} " ++ sign ok
+  | .placed => "placed" | .retry => "retry"
+  | .read r there => "read " ++ (match r with
+      | .clean => "clean" | .partly => "partly" | .unreadable => "unreadable" | .held => "held"
+      | .threw => "threw") ++ " " ++ sign there
+  | .saved ok kept there => "saved " ++ sign ok ++ sign kept ++ sign there
+
+def startText (x : Start) : String :=
+  toString x.op ++ (match x.stage with
+    | .arming => "a" | .resyncing => "y" | .discarding => "d") ++
+  (if x.awaitingMic then "w" else "") ++ (if x.creating then "c" else "") ++
+  (if x.setUp then "s" else "") ++ (if x.created.isSome then "l" else "")
+
+def stopText (x : Stop) : String :=
+  s!"{x.op}:{x.take}" ++ (match x.stage with
+    | .placing => "p" | .awaitingGate => "g" | .reading => "r" | .saving .first => "1"
+    | .saving .retry => "2" | .saving .last => "3" | .resyncing => "y") ++
+  " " ++ laneOr x.target "-" ++ "/" ++ laneOr x.staged "-"
+
+def waiterText : Waiter → String
+  | .leave .. => "b" | .quitCancel .. => "c" | .quitStop _ => "q"
+
+/-- What became of take [t]: it records, it lands, it is in the song (and in
+which lane), its file is left, or was deleted. -/
+def whereText (s : State) (t : Nat) : String :=
+  toString t ++
+    (if s.records = some t then "r" else if s.landing = some t then "l"
+      else match s.song.find? (·.1 = t) with
+        | some (_, l) => "@" ++ laneOr l "new"
+        | none => if s.left.contains t then "f" else if s.dropped.contains t then "x" else "?")
+
+/-- The state in a line: the flags (starting, cancelling, stopping, leaving, the
+start position held), the lane and generation of the last setup, the starts,
+the stop, who waits, how often the page left, the lanes taken back, and every
+take. -/
+def digest (s : State) : String :=
+  let flag (b : Bool) (c : String) := if b then c else ""
+  "|".intercalate [
+    flag s.starting "s" ++ flag (s.cancelling || s.starts.any (·.stage = .discarding)) "c" ++
+      flag s.stopping "p" ++ flag s.leaving "l" ++ flag s.held "h",
+    laneOr s.target "-" ++ s!" {s.generation}",
+    " ".intercalate (s.starts.map startText),
+    (s.stop.map stopText).getD "",
+    String.join (s.waiters.map waiterText) ++ s!" {s.leaves}",
+    " ".intercalate (s.discarded.reverse.map fun (_, l) => lane l),
+    " ".intercalate (s.recorded.reverse.map (whereText s))]
+
+/-- The answers that [s] waits for, each with something to say from [x]. -/
+def awaited (s : State) (x : Nat) : List Event :=
+  let yes k := decide (draw x k 8 ≠ 0)
+  let lanes : List (Option Lane) :=
+    [some (.had 1), some (.had 1), some (.had 2), none, none, none] ++ s.song.map (·.2)
+  let read : Read := pick [.clean, .clean, .clean, .clean, .partly, .unreadable, .held, .threw]
+    (draw x 21 97) .clean
+  let answers : List Event := [.granted (yes 22), .setUp (pick lanes (draw x 23 97) none),
+    .created (yes 24), .sounds (yes 25), .started, .placed, .retry, .read read (yes 26),
+    .saved (draw x 27 4 ≠ 0) (draw x 28 4 ≠ 0) (draw x 29 4 ≠ 0)]
+  (answers ++ (List.range s.nextOp).flatMap fun op =>
+    [Event.discarded op, .resynced op (yes (30 + op))]).filter (owes s)
+
+/-- A press, an answer, or now and then an answer that nobody waits for. -/
+def next (s : State) (x : Nat) : Event :=
+  let owed := awaited s x
+  let kind := draw x 1 100
+  let op := draw x 2 (s.nextOp + 1)
+  if kind < 68 ∧ owed ≠ [] then pick owed (draw x 3 97) .record
+  else if 68 ≤ kind ∧ kind < 76 then
+    pick [.discarded op, .resynced op true, .resynced op false, .placed, .retry, .started,
+      .created true, .created false, .saved true true true, .granted true, .sounds true,
+      .setUp (some (.had 2))] (draw x 4 97) .record
+  else pick [.record, .record, .record, .record, .record, .record, .stop, .stop, .stop, .back,
+    .quitCancel, .quitStop, .lost, .edit true, .edit false,
+    if draw x 5 3 = 0 then .dispose else .record] (draw x 6 97) .record
+
+/-- Answers until nothing is awaited. -/
+def finish : Nat → Nat → State → List Event
+  | 0, _, _ => []
+  | n + 1, x, s =>
+    match awaited s (x + 7919 * n) with
+    | [] => []
+    | e :: es =>
+      let e := pick (e :: es) (draw (x + 7919 * n) 7 97) e
+      e :: finish n x (step s e)
+
+def course (x : Nat) : List Event :=
+  let (es, s) := (List.range 24).foldl (fun (es, s) n =>
+    let e := next s (x + 104729 * (n + 1))
+    (es ++ [e], step s e)) (([] : List Event), fresh)
+  es ++ Event.edit false :: finish 40 x (step s (.edit false))
+
+/-- The courses of the module's examples, and each way that a take's end can
+go. -/
+def told : List (List Event) :=
+  let one := [Event.record, .granted true, .setUp (some (.had 1)), .sounds true, .started]
+  [armed 1 ++ [.stop] ++ landed,
+    [.record, .granted true, .setUp (some (.had 1)), .setUp (some (.had 2)), .sounds true, .started,
+      .stop, .setUp (some (.had 2))] ++ landed,
+    [.record, .granted true, .setUp none, .stop, .back, .created true, .sounds true, .started,
+      .discarded 1],
+    armed 1 ++ [.stop, .placed, .read .clean true, .saved false false true, .saved true false true,
+      .saved false false true],
+    armed 1 ++ [.quitStop] ++ landed,
+    armed 1 ++ [.dispose, .quitCancel],
+    one ++ [.stop] ++ landed ++ [.record, .granted true, .setUp none, .created true, .resynced 1 true,
+      .quitCancel, .sounds true, .started, .discarded 3],
+    one ++ [.back] ++ landed ++ [.record, .resynced 1 true, .record],
+    -- An earlier take's players fail to come in step while the next records.
+    one ++ [.stop] ++ landed ++ one ++ [.resynced 1 false, .stop] ++ landed,
+    one ++ [.stop] ++ landed ++ one ++ [.resynced 1 false, .resynced 3 false],
+    -- Back again and again while the first waits.
+    [.record, .back, .back, .granted true, .back, .started, .back],
+    one ++ [.resynced 1 true, .back, .back, .placed, .back, .read .clean true, .back,
+      .saved true true true]] ++
+  ([Read.clean, .partly, .unreadable, .held, .threw].flatMap fun r => [true, false].map fun there =>
+    one ++ [.resynced 1 true, .lost, .edit true, .placed, .retry, .edit false, .retry, .read r there,
+      .saved true true true, .resynced 2 true]) ++
+  ([(true, true), (true, false), (false, true), (false, false)].flatMap fun (ok, kept) =>
+    [true, false].flatMap fun there => [(true, true), (true, false), (false, true),
+      (false, false)].map fun (ok', kept') =>
+      one ++ [.quitStop, .placed, .read .clean true, .saved ok kept there, .saved ok' kept' true,
+        .saved true true true])
+
+/-- Each event with the state after it, where that changed. -/
+def courseJson (es : List Event) : String :=
+  let (out, _) := es.foldl (fun (out, s) e =>
+    let s' := step s e
+    (out ++ [jarr [jstr (event e), jstr (if s' = s then "" else digest s')]], s')) ([], fresh)
+  jarr out
+
+def json : String :=
+  "[" ++ ",\n".intercalate ((told ++ (nums 43 240).map course).map courseJson) ++ "]"
+
+end RecordingVectors
+
 def main (args : List String) : IO Unit := do
   let dir := args.headD "vectors"
   IO.FS.createDirAll dir
@@ -788,7 +944,7 @@ def main (args : List String) : IO Unit := do
     ("lrc_roundtrip.json", lrcRoundtripJson), ("lrc_parse.json", lrcParseJson),
     ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson),
     ("sweep.json", SweepVectors.json), ("replace_library.json", LibraryVectors.json),
-    ("replace_app.json", AppVectors.json)]
+    ("replace_app.json", AppVectors.json), ("recording.json", RecordingVectors.json)]
   for (name, body) in files do
     IO.FS.writeFile (dir ++ "/" ++ name) (body ++ "\n")
     IO.println s!"wrote {dir}/{name}"

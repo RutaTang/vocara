@@ -523,6 +523,9 @@ the proofs are about the code that ships, not a lookalike. Targets:
   short, by a crash or a power cut, there is the whole old one or the whole
   new one; of the app, on a volume without an exchange, for one step beside
   its place; and never an older version.
+- Recording a take: whatever is pressed and whatever fails, never two at once,
+  each in the song, in the lane it was begun on, or its file left for the next
+  start; and no state from which nothing goes on.
 
 `verification/README.md` lists each module, its theorems and its replay.
 

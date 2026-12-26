@@ -43,6 +43,8 @@ use vocara_services::waveform_service::WaveformResult;
 use super::*;
 use crate::util::busy_gate::BusyGate;
 
+mod lean_vectors;
+
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
