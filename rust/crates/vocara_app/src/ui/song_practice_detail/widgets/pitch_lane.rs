@@ -1268,6 +1268,9 @@ fn body<'a, M: 'a>(
             "Pitch is available for recorded WAV takes.",
         ));
     };
+    if notes.is_empty() {
+        return hint(super::voiceprint_view::NOTHING_SUNG_HINT);
+    }
     // The notes are their own layers, under the playhead: a playhead tick
     // redraws only the playhead.
     let painter = PitchLanePainter {

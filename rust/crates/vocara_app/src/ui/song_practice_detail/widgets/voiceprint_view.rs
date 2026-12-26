@@ -537,6 +537,10 @@ fn with_metrics<'a>(
         return studio_hint(ANALYZING_HINT).spinner(true).into();
     }
     match src.selected_metrics() {
+        // Every tab of a silent take was an empty plot and a row of dashes.
+        Some(m) if m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr)) => {
+            studio_hint(nothing_sung()).into()
+        }
         Some(m) if m.frames > 0 => build(m, track),
         _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
     }
@@ -890,12 +894,9 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
             src.analysis_start_ms(),
             &m,
         );
-        let hint = if pitch_notes_of(&m).is_empty() {
-            NOTHING_SUNG_HINT
-        } else if longest_note_vibrato(&m).is_none() {
-            NO_NOTE_HELD_HINT
-        } else {
-            FIND_HELD_NOTE_HINT
+        let hint = match longest_note_vibrato(&m) {
+            Some(_) => FIND_HELD_NOTE_HINT,
+            None => NO_NOTE_HELD_HINT,
         };
         vibrato_body(v, false, hint)
     })

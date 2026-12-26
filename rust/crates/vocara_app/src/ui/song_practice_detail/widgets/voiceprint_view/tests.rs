@@ -1628,7 +1628,8 @@ fn the_vibrato_tab_says_vibrato_once() {
 /// A take of nothing (macOS with the microphone not allowed) had numbers: its
 /// LTAS was one block with two readings of 0 dB, and it was a straight tone.
 /// What gives none says that nothing was sung, and not "Sing a passage…": in
-/// front of a recording that was an order to sing at it.
+/// front of a recording that was an order to sing at it. Pitch, Timbre and
+/// Vowel said nothing: an empty plot beside a row of dashes.
 #[test]
 fn a_silent_take_has_no_readings_in_any_tab() {
     let mut src = analyzed(&vec![0.0; SR as usize * 3]);
@@ -1636,16 +1637,9 @@ fn a_silent_take_has_no_readings_in_any_tab() {
     let state = VoiceprintState::new();
     let nothing_sung = "No singing found in this recording.";
     let or_live = format!("{nothing_sung}\n{LIVE_HINT}");
-    for (tab, says) in [
-        (ltas as Tab, or_live.clone()),
-        (register as Tab, or_live),
-        (vibrato as Tab, NO_HELD_NOTE.to_string()),
-        (vibrato as Tab, nothing_sung.to_string()),
-    ] {
+    for tab in [ltas as Tab, register, vibrato, pitch, timbre, vowel] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
-        assert!(shown.contains(&says), "{says} in {shown:?}");
-        let reads = |t: &String| t.contains("0 dB") || t.contains('%') || t == "straight tone";
-        assert!(!shown.iter().any(reads), "{shown:?}");
+        assert_eq!(shown, [or_live.as_str()]);
     }
     let (spec, m) = (src.spectrogram.unwrap(), src.metrics.unwrap());
     let (column, formants) = power_readout(src.position, 3000, 0, &spec, Some(&m));

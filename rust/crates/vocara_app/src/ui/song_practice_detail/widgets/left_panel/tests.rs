@@ -1413,6 +1413,37 @@ fn the_summary_says_why_it_shows_nothing() {
     assert!(summary_texts(summary(&empty)).contains(&"No audio in this take yet.".to_string()));
 }
 
+/// A silent take's summary was "No pitch detected" and six dashes. One with
+/// no pitch but a loudness (a breath) still has cards.
+#[test]
+fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
+    let take = vocal("t1");
+    let texts_of = |samples: &[f32]| {
+        let got = compute_voice_metrics_and_spectrogram(samples, SR, AnalysisParams::default());
+        let m = Arc::new(got.metrics);
+        let p = analyze_voice_profile(&m, VoiceProfileOptions::default());
+        summary_texts(VoiceSummary {
+            metrics: Some(&m),
+            profile: Some(&p),
+            ..summary(&take)
+        })
+    };
+    let silent = texts_of(&vec![0.0; SR as usize * 3]);
+    assert_eq!(silent, [voiceprint_view::NOTHING_SUNG_HINT]);
+    // White noise from a fixed seed.
+    let mut seed = 1u32;
+    let breath: Vec<f32> = (0..SR * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            0.05 * (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32
+        })
+        .collect();
+    let breath = texts_of(&breath);
+    for card in ["No pitch detected", "Dynamics"] {
+        assert!(breath.iter().any(|t| t == card), "{card} in {breath:?}");
+    }
+}
+
 /// The six cards of what the real analysis makes of `samples`, what each
 /// reads and where on its bar.
 fn cards_of(samples: &[f32]) -> Vec<(String, Option<f32>)> {

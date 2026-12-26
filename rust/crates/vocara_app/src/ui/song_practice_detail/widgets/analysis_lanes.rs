@@ -1292,6 +1292,9 @@ pub const NO_POWER_HINT: &str = "Power spectrum is available for recorded WAV ta
 /// The hint of a loudness lane whose take has no metrics.
 pub const NO_LOUDNESS_HINT: &str = "Loudness is available for recorded WAV takes.";
 
+/// The hint of the loudness lane of a take of nothing but silence.
+pub const SILENT_HINT: &str = "This recording is silent.";
+
 /// A lane's hint while its analysis computes.
 pub const ANALYZING_HINT: &str = "Analyzing…";
 
@@ -1533,6 +1536,7 @@ fn loudness_part<'a>(
     let body = match metrics {
         _ if !track.has_clip() => hint(NO_AUDIO_HINT),
         _ if loading => hint(ANALYZING_HINT),
+        Some(m) if m.frames > 0 && peak.is_none() => hint(SILENT_HINT),
         Some(m) if m.frames > 0 => stack![
             well_fill(),
             TakeLoudness {
@@ -1576,8 +1580,8 @@ pub fn signed_db(db: f64) -> String {
 // identity is the key, held weakly so the entry goes with its take.
 static PEAK_MEMO: Mutex<Vec<(Weak<VoiceMetrics>, Option<f64>)>> = Mutex::new(Vec::new());
 
-/// The loudest finite frame of `m`'s loudness, or `None`: computed once per
-/// take.
+/// The loudest finite frame of `m`'s loudness, or `None` for a take of
+/// nothing but silence ([`SILENCE_DBFS`]): computed once per take.
 pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
     let mut table = PEAK_MEMO.lock().unwrap_or_else(|e| e.into_inner());
     table.retain(|(k, _)| k.strong_count() > 0);
@@ -1592,12 +1596,18 @@ pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
     peak
 }
 
+/// Under this a frame holds no sound: a recording of nothing (the
+/// microphone not allowed) is measured at −180 dBFS, and drawn under its own
+/// peak it was as loud from end to end as a take can be. Noise, however
+/// faint, lies far over it: a 16-bit file's least is at −96.
+const SILENCE_DBFS: f64 = -120.0;
+
 /// The loudest finite frame (uncached).
 fn loudness_peak(m: &VoiceMetrics) -> Option<f64> {
     let mut peak: Option<f64> = None;
     for &v in &m.loudness {
         let v = f64::from(v);
-        if v.is_finite() && peak.is_none_or(|p| v > p) {
+        if v.is_finite() && v > SILENCE_DBFS && peak.is_none_or(|p| v > p) {
             peak = Some(v);
         }
     }
