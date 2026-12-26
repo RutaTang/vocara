@@ -1199,7 +1199,8 @@ fn fx_view(vm: &Vm) -> Element<'_, Message> {
         iced::widget::column![
             text("FX"),
             container(
-                studio_fader(0.5, Fx::Level, Fx::End).map(|_| Message::ShowDockTab(DockTab::Mixer))
+                Element::from(studio_fader(0.5, Fx::Level, Fx::End))
+                    .map(|_| Message::ShowDockTab(DockTab::Mixer))
             )
             .width(200),
         ]
@@ -1872,8 +1873,8 @@ fn the_send_fader_maps_minus_48_to_0_db_and_its_bottom_is_off() {
     assert_eq!(send_fader_value(-24.0), 0.5);
     assert_eq!(send_fader_value(SEND_OFF_DB), 0.0);
     assert_eq!(fmt_send_db(SEND_OFF_DB), "-∞");
-    assert_eq!(fmt_send_db(-12.5), "-13");
-    assert_eq!(fmt_send_db(0.0), "0");
+    assert_eq!(fmt_send_db(-12.5), "-12.5");
+    assert_eq!(fmt_send_db(0.0), "0.0");
 }
 
 #[test]
@@ -2070,7 +2071,7 @@ fn the_keys_move_the_volume_the_pan_and_a_sends_level() {
 
     let mut take = with_sends(vocal("t1"), &["a"]);
     (take.volume, take.pan) = (0.5, 0.0);
-    take.sends[0].level_db = -47.0;
+    take.sends[0].level_db = -47.5;
     let vm = Vm::new().track(take).buses(vec![bus("a", "Reverb")]);
     let mut ui = ui();
     let volume = bounds(&mut ui, &vm, "\u{2212}6.0 dB");
@@ -2084,9 +2085,9 @@ fn the_keys_move_the_volume_the_pan_and_a_sends_level() {
     window.reach(send);
     let level = |sent: Vec<Message>| send_levels(&sent);
     let near = |sent: &[f64], to: f64| matches!(sent, [at] if (at - to).abs() < 1e-4);
-    // Whole dB, as it reads; under its last, off.
-    assert!(near(&level(window.does(key(Named::ArrowUp))), -46.0));
-    assert!(near(&level(window.does(shift(Named::ArrowUp))), -42.0));
+    // By as much as every fader; under its last, off.
+    assert!(near(&level(window.does(key(Named::ArrowUp))), -47.0));
+    assert!(near(&level(window.does(shift(Named::ArrowUp))), -45.0));
     assert_eq!(level(window.does(key(Named::ArrowDown))), [SEND_OFF_DB]);
     assert_eq!(level(window.does(key(Named::End))), [0.0]);
     assert_eq!(window.wait(4 * RUN_END), [], "the key is held down");
@@ -2121,11 +2122,11 @@ fn the_volume_and_a_sends_level_can_be_typed() {
 
     let mut take = with_sends(vocal("t1"), &["a"]);
     take.volume = 0.5;
-    take.sends[0].level_db = -47.0;
+    take.sends[0].level_db = -7.5;
     let vm = Vm::new().track(take).buses(vec![bus("a", "Reverb")]);
     let mut ui = ui();
     let volume = bounds(&mut ui, &vm, "\u{2212}6.0 dB");
-    let send = bounds(&mut ui, &vm, "\u{2212}47 dB").center();
+    let send = bounds(&mut ui, &vm, "\u{2212}7.5 dB").center();
     let mut window = Window::new(WINDOW, || page_scope(vm.view()));
     for (text, to) in [("-12", -12.0), ("+3 dB", 0.0), ("-60", SEND_OFF_DB)] {
         let sent = window.type_over(send, text);

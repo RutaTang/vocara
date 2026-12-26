@@ -2020,6 +2020,34 @@ fn a_notes_or_techniques_card_lifts_under_the_pointer() {
     }
 }
 
+/// It was the one field with the same outline whether it had the keyboard or
+/// not.
+#[test]
+fn the_editors_outline_says_whether_it_has_the_keyboard() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let (vm, mut state) = (Vm::editing(), LyricsPanelState::new());
+    let _ = with_data!(vm, data, { state.sync_requests(&data) });
+    let as_text = || vm.text.clone();
+    let view = || page_scope(right_panel(&state, vm.data(&as_text)));
+    let mut window = Window::new(PANEL, view);
+    let at = |window: &mut Window<_>| {
+        let stops = window.stops::<Message>();
+        stops.into_iter().find(|stop| stop.field).expect("the text")
+    };
+    let field = at(&mut window).drawn;
+    // (`drawn` is where its text is.)
+    let edge = Point::new(field.center_x(), field.y - 13.0);
+    let without = window.frames.pixel(edge);
+    while !at(&mut window).focused {
+        window.does::<Message>(key(Named::Tab));
+    }
+    window.wait::<Message>(std::time::Duration::ZERO);
+    assert_ne!(window.frames.pixel(edge), without);
+}
+
 // A line, a note and a technique answered a click alone.
 #[test]
 fn the_keyboard_presses_the_panels_lines_and_tiles() {
@@ -2836,6 +2864,7 @@ fn a_held_card_has_the_pointer_alone() {
     assert_held_alone(Size::new(300.0, 40.0), &[Point::new(150.0, 12.0)], || {
         let menu = Message::SetLyricsFocus(true);
         tap_tile(
+            "note",
             text("A note").into(),
             ltrb(10.0, 5.0, 5.0, 5.0),
             vec![Message::TogglePlay],

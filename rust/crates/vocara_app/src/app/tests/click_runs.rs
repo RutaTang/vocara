@@ -252,7 +252,7 @@ impl Screen {
     }
 
     /// Moves the pointer to `to` at `at`, if it is not there.
-    fn move_to(&mut self, to: Point, at: Instant) {
+    pub(super) fn move_to(&mut self, to: Point, at: Instant) {
         self.drawn(at);
         if self.pointer != to {
             self.pointer = to;
@@ -282,7 +282,7 @@ impl Screen {
     }
 
     /// [`Screen::click_held`] for 40 ms.
-    fn click_with(&mut self, button: Button, to: Point, at: Instant) {
+    pub(super) fn click_with(&mut self, button: Button, to: Point, at: Instant) {
         self.click_held(button, to, at, 40);
     }
 
@@ -307,6 +307,24 @@ impl Screen {
     /// Runs `operation` over the window's widgets.
     pub(super) fn operate(&mut self, operation: &mut dyn Operation) {
         self.window.operate(self.app.view(), operation);
+    }
+
+    /// Each text that shows, and where.
+    pub(super) fn texts(&mut self) -> Vec<(String, Rectangle)> {
+        let mut shown = Vec::new();
+        let mut note = |candidate: Candidate<'_>| {
+            if let Candidate::Text {
+                content,
+                visible_bounds: Some(bounds),
+                ..
+            } = candidate
+            {
+                shown.push((content.to_string(), bounds));
+            }
+            None::<()>
+        };
+        self.operate(&mut black_box(&mut (&mut note).find()));
+        shown
     }
 
     /// Where each text reading `label` shows ([`noting`]).

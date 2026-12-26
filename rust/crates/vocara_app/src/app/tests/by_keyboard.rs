@@ -2,7 +2,7 @@
 //! (`focus_ring`), where the arrow keys and Tab take it, and what its keys do.
 
 use iced::keyboard::key::Named;
-use iced::{Point, Rectangle};
+use iced::{mouse, Point, Rectangle};
 use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
@@ -18,15 +18,16 @@ use super::click_runs::{day, home, id, opened, techniques, Opened, Screen, WIDTH
 use super::keyboard_back::User;
 use super::*;
 use crate::ui::core::widgets::animated::testing::MS;
-use crate::ui::core::widgets::focus_ring::{self, testing as keys};
-use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, Stop};
+use crate::ui::core::widgets::focus_ring::{self, testing as keys, Along};
+use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, toward, Stop};
 use crate::ui::core::widgets::slide;
 use crate::ui::home::home_screen;
+use crate::ui::settings::{licenses, settings_screen};
 use crate::ui::song_practice_detail;
 
 impl User {
     /// What the ring goes round.
-    fn ring(&mut self) -> Option<Rectangle> {
+    pub(super) fn ring(&mut self) -> Option<Rectangle> {
         let at = self.later();
         self.screen.drawn(at);
         ring(|operation| self.screen.operate(operation))
@@ -46,11 +47,11 @@ impl User {
         self.screen.feed_in(&[keys::repeat(key)], at);
     }
 
-    fn dialogs(&self) -> usize {
+    pub(super) fn dialogs(&self) -> usize {
         self.screen.app.dialogs()
     }
 
-    fn routes(&self) -> usize {
+    pub(super) fn routes(&self) -> usize {
         self.screen.app.routes().len()
     }
 }
@@ -233,7 +234,18 @@ fn the_card_the_arrow_keys_reach_is_scrolled_into_view() {
 /// A practice with something of everything on its page: takes long enough to
 /// analyze, with notes, techniques and effects, a backing track, a bus, and
 /// lyrics, some of them timed.
-fn full_song() -> Opened {
+pub(super) fn full_song() -> Opened {
+    song_with(&["Twang"], false)
+}
+
+/// `full_song`, whose second take's file is missing and which has an empty one.
+pub(super) fn song_without_audio() -> Opened {
+    song_with(&["Twang"], true)
+}
+
+/// `full_song`, with these techniques in the library, and what
+/// `song_without_audio` has if `lacks`.
+fn song_with(names: &[&str], lacks: bool) -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -284,8 +296,14 @@ fn full_song() -> Opened {
         created_at: day(),
         updated_at: day(),
     }];
+    let mut takes = vec![Arc::new(take), Arc::new(track(2))];
+    if lacks {
+        let mut empty = track(3);
+        empty.clips.clear();
+        takes.push(Arc::new(empty));
+    }
     let practice = SongPractice {
-        vocal_tracks: vec![Arc::new(take), Arc::new(track(2))],
+        vocal_tracks: takes,
         lyrics: vec![
             LyricLine::new("First line", Some(100)),
             LyricLine::new("Second line", Some(900)),
@@ -295,11 +313,18 @@ fn full_song() -> Opened {
         ..created.clone()
     };
     library.song_repo.save_practice(&practice).expect("saved");
-    let technique = Technique::new(id("technique", 1), "Twang", day(), day());
-    library
-        .technique_repo
-        .save_technique(&technique)
-        .expect("saved");
+    if lacks {
+        let saved = library.song_repo.get_practice(&created.id).expect("it");
+        let file = &saved.vocal_tracks[1].clips[0].audio_file_path;
+        std::fs::remove_file(file).expect("removed");
+    }
+    for (n, name) in (1..).zip(names) {
+        let technique = Technique::new(id("technique", n), *name, day(), day());
+        library
+            .technique_repo
+            .save_technique(&technique)
+            .expect("saved");
+    }
     let app = opened(library, &crate::router::song_practice(&created.id));
     Opened {
         app,
@@ -308,7 +333,7 @@ fn full_song() -> Opened {
 }
 
 /// A technique with everything filled in, and an example of each kind.
-fn full_technique(edit: bool) -> Opened {
+pub(super) fn full_technique(edit: bool) -> Opened {
     let library = Arc::new(Library::in_memory());
     let dir = tempfile::tempdir().expect("a temp dir");
     let example = |n: i64, file: &str, kind: TechniqueMediaKind| {
@@ -345,25 +370,25 @@ fn full_technique(edit: bool) -> Opened {
 }
 
 /// The page `open` opens, and what is clicked on it, one after another.
-struct State {
-    open: fn() -> Opened,
-    clicks: &'static [&'static str],
+pub(super) struct State {
+    pub(super) open: fn() -> Opened,
+    pub(super) clicks: &'static [&'static str],
 }
 
-const fn state(open: fn() -> Opened, clicks: &'static [&'static str]) -> State {
+pub(super) const fn state(open: fn() -> Opened, clicks: &'static [&'static str]) -> State {
     State { open, clicks }
 }
 
-const fn on_a_song(clicks: &'static [&'static str]) -> State {
+pub(super) const fn on_a_song(clicks: &'static [&'static str]) -> State {
     state(full_song, clicks)
 }
 
-fn settings() -> Opened {
+pub(super) fn settings() -> Opened {
     techniques(|_| crate::router::SETTINGS.to_string())
 }
 
 /// Each page, with what can be on it.
-const OPEN_PAGES: [State; 10] = [
+const OPEN_PAGES: [State; 11] = [
     state(home, &[]),
     state(settings, &[]),
     state(|| full_technique(false), &[]),
@@ -374,6 +399,7 @@ const OPEN_PAGES: [State; 10] = [
     on_a_song(&["Enter focus view"]),
     on_a_song(&["Show analysis panel", "Mixer", "Loop"]),
     on_a_song(&["Show analysis lanes", "Notes", "Techniques"]),
+    state(song_without_audio, &["Take 2"]),
 ];
 
 /// The menus and the dialogs that come up over them.
@@ -391,7 +417,7 @@ const OPEN_OVER: [State; 10] = [
 ];
 
 impl State {
-    fn user(&self) -> User {
+    pub(super) fn user(&self) -> User {
         let mut user = User::of((self.open)().app);
         focus_ring::set_navigates(true);
         for label in self.clicks {
@@ -404,9 +430,14 @@ impl State {
 
 impl User {
     /// All that comes of the last thing done has: the page is in.
-    fn settles(&mut self) {
+    pub(super) fn settles(&mut self) {
         let slid = std::time::Instant::now() + slide::PAGE_TRANSITION;
         self.screen.take_in(vec![Message::Frame(slid)]);
+        if let Some((id, Page::Settings(_))) = self.screen.app.top() {
+            // The licenses, which slide over them.
+            let slid = settings_screen::Message::Frame(slid);
+            self.screen.take_in(vec![Message::Settings(id, slid)]);
+        }
         for _ in 0..2 {
             let at = self.later();
             self.screen.drawn(at);
@@ -414,31 +445,61 @@ impl User {
     }
 
     /// Clicks the last `label`: what is over the page comes after it.
-    fn clicks_the_last(&mut self, label: &str) {
+    pub(super) fn clicks_the_last(&mut self, label: &str) {
         self.settles();
         let shown = self.screen.all(label);
         let on = shown.last().unwrap_or_else(|| panic!("no {label}"));
         self.clicks_at(on.center());
     }
 
-    fn stops(&mut self) -> Vec<Stop> {
+    pub(super) fn stops(&mut self) -> Vec<Stop> {
         stops(|operation| self.screen.operate(operation))
     }
 
-    /// Which of all the stops Tab goes to, from the first it lands on round
-    /// to it again.
-    fn walk(&mut self) -> Vec<usize> {
+    /// Which of all the stops `key` goes to.
+    fn goes(&mut self, key: Named) -> usize {
+        let at = self.screen.now + 16 * MS;
+        self.screen.feed_in(&[keys::key(key)], at);
+        let has_it = self.stops().iter().position(|stop| stop.focused);
+        has_it.unwrap_or_else(|| panic!("{key:?} lands on something"))
+    }
+
+    /// Which of all the stops the keys go to, from the first that Tab lands on
+    /// round to it again, and how many of them Tab does: the arrow keys go on
+    /// from there where more lie in line with it.
+    fn walk(&mut self) -> (Vec<usize>, usize) {
         let mut walked = Vec::new();
+        let mut tabs = 0;
         loop {
-            let at = self.screen.now + 16 * MS;
-            self.screen.feed_in(&[keys::key(Named::Tab)], at);
-            let has_it = self.stops().iter().position(|stop| stop.focused);
-            let has_it = has_it.expect("Tab lands on something");
+            let has_it = self.goes(Named::Tab);
             if walked.first() == Some(&has_it) {
-                return walked;
+                return (walked, tabs);
             }
             assert!(!walked.contains(&has_it), "round to the first");
             walked.push(has_it);
+            tabs += 1;
+            let group = self.stops()[has_it].group;
+            let Some((_, along)) = group else {
+                continue;
+            };
+            let key = match along {
+                Along::Row => Named::ArrowRight,
+                Along::Column => Named::ArrowDown,
+            };
+            loop {
+                let next = self.goes(key);
+                if walked.last() == Some(&next) {
+                    break;
+                }
+                if self.stops()[next].group != group {
+                    // On to the one after, and back.
+                    let back = self.goes(Named::ArrowUp);
+                    assert_eq!(walked.last(), Some(&back));
+                    break;
+                }
+                assert!(!walked.contains(&next), "to the end");
+                walked.push(next);
+            }
         }
     }
 }
@@ -459,7 +520,7 @@ fn tab_reaches_all(states: &[State]) {
         let mut user = state.user();
         let clicks = state.clicks;
         let before = user.stops();
-        let mut walked = user.walk();
+        let mut walked = user.walk().0;
         // It began where the dialog put the focus.
         walked.sort_unstable();
         let inside = |stop: &Stop| {
@@ -506,14 +567,15 @@ fn tab_reaches_all_that_a_click_presses_in_menus_and_dialogs_and_nothing_under_t
     tab_reaches_all(&OPEN_OVER);
     for state in OPEN_OVER {
         let mut user = state.user();
-        assert!(user.walk().len() < 20, "{:?}: its own", state.clicks);
+        assert!(user.walk().1 < 20, "{:?}: its own", state.clicks);
     }
 }
 
 // ------------------------------------------------------ menus and dialogs
 
 impl User {
-    /// Tab, until the ring is round `label`, the last that shows: the
+    /// Tab, and the arrow keys, until the ring is round `label`, the last that
+    /// shows: the
     /// smallest control it lies on, not the card or the row round that.
     fn tabs_to(&mut self, label: &str) {
         let on = *self.screen.all(label).last().expect(label);
@@ -523,8 +585,8 @@ impl User {
     fn tabs_into(&mut self, on: Rectangle) {
         let target = stop_at(&self.stops(), on.center());
         while !self.stops()[target].focused {
-            let at = self.screen.now + 16 * MS;
-            self.screen.feed_in(&[keys::key(Named::Tab)], at);
+            let key = toward(&self.stops(), target);
+            self.goes(key);
         }
         self.at = self.at.max(self.screen.now);
     }
@@ -578,6 +640,47 @@ fn a_menu_opened_with_a_key_is_used_with_the_keys_and_gives_the_ring_back() {
     user.tap(Named::Space);
     user.clicks_the_last("Bright Lead");
     assert_eq!(user.ring(), None);
+}
+
+/// The tag menu of the technique library took no key but Escape: nothing in it
+/// had the ring.
+#[test]
+fn the_tag_menu_is_used_with_the_keys() {
+    let library = Arc::new(Library::in_memory());
+    for (n, tag) in [(1, Some("Bright")), (2, Some("Dark")), (3, None)] {
+        let technique = Technique {
+            tags: tag.into_iter().map(String::from).collect(),
+            ..Technique::new(id("technique", n), "Twang", day(), day())
+        };
+        let saved = library.technique_repo.save_technique(&technique);
+        saved.expect("saved");
+    }
+    let mut user = User::of(opened(library, crate::router::TECHNIQUE_LIBRARY));
+    focus_ring::set_navigates(true);
+    user.tabs_to("All tags");
+    let trigger = user.ring();
+    user.tap(Named::Space);
+    assert!(user.is_on_the_last("All tags"), "its current row");
+    for (key, on) in [
+        (Named::ArrowDown, "Untagged"),
+        (Named::ArrowDown, "Bright"),
+        (Named::End, "Dark"),
+        (Named::Home, "All tags"),
+        (Named::ArrowUp, "All tags"),
+    ] {
+        user.tap(key);
+        assert!(user.is_on_the_last(on), "{key:?}: {on}");
+    }
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), trigger, "closed");
+    for key in [Named::Space, Named::End, Named::Enter] {
+        user.tap(key);
+    }
+    user.settles();
+    assert_eq!(user.screen.all("1 of 3").len(), 1, "filtered");
+    assert!(user.is_on("Dark"), "on the button, which reads it");
+    user.tap(Named::Space);
+    assert!(user.is_on_the_last("Dark"), "its current row");
 }
 
 impl User {
@@ -710,4 +813,236 @@ fn what_a_key_presses_has_the_ring_still() {
     for on in on {
         assert!(presses(&song, on), "{on:?} is where it was");
     }
+}
+
+/// A control takes Return alone, and a dialog's default button any Return:
+/// ⇧Return on Cancel created the practice.
+#[test]
+fn return_with_shift_on_cancel_is_not_the_default_buttons() {
+    let Opened { app, left } = home();
+    let mut user = User::of(app);
+    focus_ring::set_navigates(true);
+    let before = left();
+    user.tabs_to("New practice");
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!(user.dialogs(), 1);
+    user.types("Song");
+    user.tabs_to("Cancel");
+    user.press(iced::keyboard::Key::Named(Named::Enter), true);
+    user.settles();
+    assert_eq!(left(), before, "nothing created");
+}
+
+/// The keys a card's menu names are the card's: pressed while the menu is open,
+/// and after Escape has closed it. They did nothing in either place unless an
+/// arrow key had chosen the card.
+#[test]
+fn the_keys_a_cards_menu_names_do_what_it_says() {
+    for Cards {
+        open,
+        name,
+        renames_in_a_dialog,
+    } in PAGES
+    {
+        for escaped in [false, true] {
+            let menu_of = |n: usize| {
+                let mut user = User::of(open().app);
+                focus_ring::set_navigates(false);
+                user.settles();
+                let card = user.screen.all(&name(n))[0];
+                let at = user.later();
+                (user.screen).click_with(mouse::Button::Right, card.center(), at);
+                assert!(!user.screen.all("\u{232B}").is_empty(), "its menu");
+                if escaped {
+                    user.tap(Named::Escape);
+                    assert!(user.screen.all("\u{232B}").is_empty(), "closed");
+                    assert!(user.is_on(&name(n)), "chosen");
+                }
+                user
+            };
+            let mut user = menu_of(5);
+            user.holds(Named::Backspace);
+            assert_eq!(user.dialogs(), 1, "asks to delete, {escaped}");
+            assert!(user.screen.all("\u{232B}").is_empty(), "and closes");
+            user.tap(Named::Escape);
+            assert!(user.is_on(&name(5)));
+
+            let mut user = menu_of(5);
+            user.tap(Named::F2);
+            let renames = (user.dialogs(), user.routes());
+            let asked = if renames_in_a_dialog { (1, 1) } else { (0, 2) };
+            assert_eq!(renames, asked, "renames, {escaped}");
+        }
+    }
+}
+
+/// Escape takes the ring away, and Tab goes on from there: the next control, or
+/// with ⇧ the one before. Once the pointer has been pressed it begins
+/// again.
+#[test]
+fn tab_goes_on_from_where_escape_took_the_ring() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    user.tabs_to("Loop");
+    let at = |user: &mut User| user.stops().iter().position(|stop| stop.focused);
+    let on = at(&mut user).expect("a ring");
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), None);
+    user.tap(Named::Tab);
+    assert_eq!(at(&mut user), Some(on + 1));
+    user.tap(Named::Escape);
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert_eq!(at(&mut user), Some(on));
+    // The next one has nothing to do with it.
+    user.tap(Named::Escape);
+    user.clicks_at(Point::new(700.0, 20.0));
+    user.tap(Named::Tab);
+    assert_eq!(at(&mut user), Some(0));
+}
+
+/// Each take was a stop of Tab's for every button of its header, no key went
+/// from one take to the next, and the panel under 24 of them was the 270th
+/// stop.
+#[test]
+fn a_takes_header_is_one_stop_of_tabs_and_f6_goes_past_them_all() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    let menus = user.screen.all("Track menu");
+    let [first, second, bus] = menus[..] else {
+        panic!("a menu for each take and the bus: {menus:?}");
+    };
+    user.tabs_into(first);
+    for (key, on) in [(Named::ArrowDown, second), (Named::ArrowDown, bus)] {
+        user.tap(key);
+        assert!(user.stays(&on), "{key:?}");
+    }
+    user.tap(Named::ArrowUp);
+    assert!(user.stays(&second));
+    // Its menu opens there, and gives the ring back.
+    user.tap(Named::Space);
+    assert!(!user.screen.all("Rename\u{2026}").is_empty(), "its menu");
+    user.tap(Named::Escape);
+    user.settles();
+    assert!(user.stays(&second));
+
+    // To each panel once, and back to it.
+    let f6 = iced::keyboard::Key::Named(Named::F6);
+    let mut at = Vec::new();
+    for _ in 0..5 {
+        user.press(f6.clone(), false);
+        at.push(user.ring().expect("a ring"));
+    }
+    assert!(user.stays(&second), "{at:?}");
+    for (n, ring) in at.iter().enumerate() {
+        assert!(!at[..n].contains(ring), "{at:?}");
+    }
+    user.press(f6, true);
+    assert_eq!(user.ring(), at.get(3).copied(), "back");
+
+    // One of Tab's each: the header, and what lies in the lane.
+    user.tabs_into(first);
+    user.tap(Named::Tab);
+    assert!(user.ring().is_some_and(|ring| ring.x > first.x), "the clip");
+    user.tap(Named::Tab);
+    let header = user.ring().expect("a ring");
+    assert!(header.contains(second.center()) && header.width > 150.0);
+}
+
+/// From the search field no key went to what it had found but Tab, past all
+/// that lies between.
+#[test]
+fn down_and_return_go_from_the_search_to_the_first_card() {
+    for key in [Named::ArrowDown, Named::Enter] {
+        let library = || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string());
+        let mut user = state(library, &[]).user();
+        let field = |user: &mut User| user.stops().iter().any(|stop| stop.field && stop.focused);
+        while !field(&mut user) {
+            user.goes(Named::Tab);
+        }
+        user.types("Technique 12");
+        user.settles();
+        assert_eq!(user.ring(), None);
+        user.tap(Named::ArrowUp);
+        assert!(field(&mut user), "its own");
+        user.tap(key);
+        assert!(user.is_on("Technique 12"), "{key:?}");
+        user.press(iced::keyboard::Key::Named(Named::Tab), true);
+        user.tap(Named::Escape);
+        user.settles();
+    }
+}
+
+/// Each of the hundreds of packages was a stop of Tab's, and no key scrolled the
+/// text of one.
+#[test]
+fn the_licenses_are_a_list_and_a_text_that_the_keys_go_through() {
+    let mut user = state(settings, &[]).user();
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    user.tap(Named::Space);
+    user.settles();
+    let data = licenses::license_data();
+    // One whose text is longer than the page.
+    let long = |name: &String| {
+        let text = |entry: &&licenses::LicenseEntry| entry.text.len();
+        data.licenses_of(name).iter().map(text).sum::<usize>() > 10_000
+    };
+    let n = data.packages().iter().skip(1).position(long).expect("one") + 1;
+    assert_eq!(user.goes(Named::Tab), 0, "Back");
+    user.goes(Named::Tab);
+    let is_on = |user: &mut User, n: usize| user.on().starts_with(&data.packages()[n]);
+    assert!(is_on(&mut user, 0));
+    for _ in 0..=n {
+        user.goes(Named::ArrowDown);
+    }
+    assert!(is_on(&mut user, n + 1));
+    user.goes(Named::ArrowUp);
+    assert!(is_on(&mut user, n));
+    user.tap(Named::Enter);
+    user.settles();
+    user.goes(Named::Tab);
+    let text = user.ring().expect("the text");
+    assert!(text.width > 500.0 && text.height > 500.0, "{text:?}");
+    let before = user.screen.texts();
+    user.tap(Named::End);
+    assert!(user.screen.texts() != before, "scrolled");
+    // Back to the package that shows, not to the first.
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert!(is_on(&mut user, n), "on {}", user.on());
+}
+
+/// The picker has one highlight, and the ring keeps to it: they were on two
+/// rows, and Return picked the one that did not light up.
+#[test]
+fn the_technique_pickers_ring_and_its_highlight_are_on_one_row() {
+    let open = || song_with(&["Belt", "Cry", "Hum", "Sob"], false);
+    let clicks = &["Techniques", "Add technique at playhead"];
+    let mut user = state(open, clicks).user();
+    // From the search field, the highlight alone.
+    user.tap(Named::ArrowDown);
+    assert_eq!(user.ring(), None);
+    for (key, on) in [
+        (Named::Tab, "Cry"),
+        (Named::ArrowDown, "Hum"),
+        (Named::ArrowDown, "Sob"),
+        (Named::Home, "Sob"),
+        (Named::ArrowUp, "Hum"),
+    ] {
+        user.tap(key);
+        assert!(user.is_on_the_last(on), "{key:?}: {on}");
+    }
+    // The pointer takes both along.
+    let belt = user.screen.all("Belt").last().expect("a row").center();
+    let at = user.later();
+    user.screen.move_to(belt, at);
+    user.settles();
+    assert!(user.is_on_the_last("Belt"));
+    // One stop of Tab's: on from the list, and back to the same row.
+    user.tap(Named::Tab);
+    assert!(!user.is_on_the_last("Cry"), "{}", user.on());
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert!(user.is_on_the_last("Belt"));
+    user.tap(Named::ArrowDown);
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!(user.screen.all("Hum").len(), 0, "closed");
+    assert!(!user.screen.all("Cry").is_empty(), "added");
 }

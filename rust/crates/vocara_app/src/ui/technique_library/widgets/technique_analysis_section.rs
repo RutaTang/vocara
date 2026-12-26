@@ -43,6 +43,7 @@
 use crate::ui::core::text;
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
+use crate::ui::core::widgets::focus_ring::{control, stop};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::widget::{canvas as canvas_widget, column, container, row, Row, Space};
@@ -310,6 +311,12 @@ fn dimension<'a>(
 
 // ------------------------------------------------------------ the controls
 
+/// What the recorder is to the keyboard's ring (`focus_ring::control`), from
+/// Record practice through the spinners to Stop: the key that starts a take
+/// ends it. Never Clear or Re-record, which lose the take: the ring goes to the
+/// switch then, on what was just sung.
+const TAKE: &str = "practice take";
+
 /// `_Controls`: the Reference/Practice subject switch, then — flush right —
 /// the record / stop control.
 fn controls(vm: &TechniqueDetailViewModel) -> Element<'_, Message> {
@@ -329,7 +336,11 @@ fn controls(vm: &TechniqueDetailViewModel) -> Element<'_, Message> {
                 .height(METER_HEIGHT),
             )
             .push(Space::new().width(10))
-            .push(rec_button(STOP, RecGlyph::Stop, Some(Message::Stop))),
+            .push(
+                control(rec_button(STOP, RecGlyph::Stop, Some(Message::Stop)))
+                    .named(TAKE)
+                    .or(YOUR_PRACTICE),
+            ),
         RecorderState::Analyzing => bar.push(busy(ANALYZING)),
         // As the example's record row: while the mic starts (the permission
         // prompt, the device opening) it said "Record practice" and ignored
@@ -344,12 +355,15 @@ fn controls(vm: &TechniqueDetailViewModel) -> Element<'_, Message> {
                 // Either loses the take for good, and Re-record comes up
                 // where Stop was: clicked on, nothing seeming to happen, it
                 // recorded over the take just sung.
-                let clear = ghost_button(CLEAR, None, Some(Message::Clear));
+                let clear = control(ghost_button(CLEAR, None, Some(Message::Clear))).or(REFERENCE);
                 bar.push(just_placed_to_destroy(CLEAR, clear))
                     .push(Space::new().width(6))
-                    .push(just_placed_to_destroy(RE_RECORD, record(RE_RECORD)))
+                    .push(just_placed_to_destroy(
+                        RE_RECORD,
+                        control(record(RE_RECORD)).or(TAKE),
+                    ))
             } else {
-                bar.push(record(RECORD_PRACTICE))
+                bar.push(control(record(RECORD_PRACTICE)).named(TAKE))
             }
         }
     };
@@ -357,9 +371,9 @@ fn controls(vm: &TechniqueDetailViewModel) -> Element<'_, Message> {
 }
 
 /// A recorder state that takes no tap: a small spinner and its line, 11 px
-/// `TEXT_FAINT`.
+/// `TEXT_FAINT`. It keeps the keyboard's ring meanwhile.
 fn busy<'a>(label: &'a str) -> Element<'a, Message> {
-    row![
+    let line = row![
         spinner(12.0, 1.6, Studio::TEXT_SECONDARY),
         Space::new().width(8),
         studio_text(label)
@@ -367,8 +381,8 @@ fn busy<'a>(label: &'a str) -> Element<'a, Message> {
             .line_height(Pixels(type_scale::LINE))
             .color(Studio::TEXT_FAINT),
     ]
-    .align_y(Vertical::Center)
-    .into()
+    .align_y(Vertical::Center);
+    control(stop(line)).named(TAKE).or(YOUR_PRACTICE).into()
 }
 
 /// `_SubjectToggle`: the segmented control (`DESIGN.md`): 22 px, radius 6,
@@ -381,18 +395,20 @@ fn subject_toggle<'a>(
     practice_enabled: bool,
 ) -> Element<'a, Message> {
     let segments = row![
-        segment(
+        control(segment(
             REFERENCE,
             subject == TechniqueAnalysisSubject::Reference,
             true,
             Message::Subject(TechniqueAnalysisSubject::Reference),
-        ),
-        segment(
+        ))
+        .named(REFERENCE),
+        control(segment(
             YOUR_PRACTICE,
             subject == TechniqueAnalysisSubject::Practice,
             practice_enabled,
             Message::Subject(TechniqueAnalysisSubject::Practice),
-        ),
+        ))
+        .named(YOUR_PRACTICE),
     ]
     .align_y(Vertical::Center);
     container(segments)

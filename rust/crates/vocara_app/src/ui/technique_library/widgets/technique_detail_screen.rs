@@ -114,6 +114,8 @@ use crate::ui::core::theme::{self, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogResult};
 use crate::ui::core::widgets::controls::{icon_button, primary_button, secondary_button};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::control;
+use crate::ui::core::widgets::focus_traversal::gives_back;
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
 use crate::ui::core::widgets::keyboard_back;
 use crate::ui::core::widgets::keyed::keyed_in_place;
@@ -1271,7 +1273,10 @@ impl TechniqueDetailScreen {
 
     // -------------------------------------------------------------- view
 
+    /// The toolbar. The editor's Cancel and Save leave the keyboard's ring on
+    /// the Edit that comes back, not on the trash beside it.
     fn header(&self) -> Element<'_, Message> {
+        const EDIT: &str = "edit technique";
         let vm = &self.vm;
         let technique = vm.technique();
         let title = if self.editing {
@@ -1304,15 +1309,20 @@ impl TechniqueDetailScreen {
             bar = bar
                 .push(just_placed(
                     "cancel",
-                    secondary_button(
+                    control(secondary_button(
                         "Cancel",
                         (!self.cancel_blocked()).then_some(Message::Cancel),
-                    ),
+                    ))
+                    .or(EDIT),
                 ))
                 .push(Space::new().width(8))
                 .push(just_placed(
                     "save",
-                    primary_button("Save", (!self.save_blocked()).then_some(Message::Save)),
+                    control(primary_button(
+                        "Save",
+                        (!self.save_blocked()).then_some(Message::Save),
+                    ))
+                    .or(EDIT),
                 ));
         } else if technique.is_some() {
             // Edit is shown but disabled while a practice take is recording
@@ -1320,7 +1330,11 @@ impl TechniqueDetailScreen {
             bar = bar
                 .push(just_placed(
                     "edit",
-                    secondary_button("Edit", vm.can_edit().then_some(Message::Edit)),
+                    control(secondary_button(
+                        "Edit",
+                        vm.can_edit().then_some(Message::Edit),
+                    ))
+                    .named(EDIT),
                 ))
                 .push(Space::new().width(6))
                 .push(just_placed_to_destroy(
@@ -1359,7 +1373,8 @@ impl TechniqueDetailScreen {
         // read. They had one scroll position between them, and neither is as
         // long as the other.
         match self.form.as_deref().filter(|_| self.editing) {
-            Some(form) => keyed_in_place("edit", false, self.edit_form(form)),
+            // Left with Escape, it gives the ring back to Edit.
+            Some(form) => keyed_in_place("edit", false, gives_back(self.edit_form(form))),
             None => keyed_in_place("read", true, self.viewer(t)),
         }
     }

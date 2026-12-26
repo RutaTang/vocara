@@ -45,6 +45,7 @@ use crate::ui::core::widgets::controls::{
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_ring::{stop, Step, Steps};
+use crate::ui::core::widgets::focus_traversal::panel;
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
@@ -52,10 +53,11 @@ use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::painter::{color_key, Drawn, KeyedCache};
 use crate::ui::core::widgets::pan_zoom::{self, Held, Scroll};
 use crate::ui::core::widgets::slide::inert;
-use crate::ui::core::widgets::studio_controls::studio_fader;
+use crate::ui::core::widgets::studio_controls::{studio_fader, typed_level};
 use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar::window_backdrop;
+use crate::ui::core::widgets::typed_value::{typed_value, Ask};
 use crate::ui::core::widgets::visible_drop_target::{
     drop_highlight, unclaimed_drop, visible_drop_target,
 };
@@ -96,7 +98,8 @@ use crate::ui::song_practice_detail::widgets::track_context_menu::{
 use crate::ui::song_practice_detail::widgets::track_row::bus_color;
 use crate::ui::song_practice_detail::widgets::track_row::{
     bus_auto_color, colour_menu, header_frame, header_name, header_taps, take_color,
-    track_menu_button, track_row, TIMELINE_H_MARGIN, TRACK_HEADER_W, TRACK_ROW_HEIGHT,
+    track_menu_button, track_row, HEADER_FADER_KEYS, TIMELINE_H_MARGIN, TRACK_HEADER_W,
+    TRACK_ROW_HEIGHT,
 };
 use crate::ui::song_practice_detail::widgets::vocal_tract_view::{self, VocalTract};
 use crate::util::english::count_of;
@@ -268,19 +271,22 @@ impl SongPracticeDetailScreen {
             let max_dock = size.height - MIN_TIMELINE_HEIGHT;
             column![
                 row![
-                    self.left_panel_view(practice),
-                    container(self.center(practice))
+                    panel("inspector", self.left_panel_view(practice)),
+                    container(panel("timeline", self.center(practice)))
                         .width(Length::Fill)
                         .height(Length::Fill),
-                    self.right_panel_view(),
+                    panel("side panel", self.right_panel_view()),
                 ]
                 .height(Length::Fill),
-                self.dock_view(practice, max_dock),
+                panel("dock", self.dock_view(practice, max_dock)),
             ]
             .into()
         });
         let content = column![
-            detail_transport_bar(self.transport_bar(practice)).map(Message::Transport),
+            panel(
+                "toolbar",
+                detail_transport_bar(self.transport_bar(practice)).map(Message::Transport)
+            ),
             catch_up_guard(
                 workspace.into(),
                 vm.catching_up().then(|| vm.imports_ahead())
@@ -1128,7 +1134,14 @@ impl SongPracticeDetailScreen {
         let selected = vm.selected_bus_id() == Some(bus.id.as_str());
         let accent = bus_color(bus);
         let id = bus.id.clone();
-        let fader_id = bus.id.clone();
+        let set = {
+            let bus_id = bus.id.clone();
+            move |volume| Message::SetBusVolumeLive {
+                bus_id: bus_id.clone(),
+                volume,
+            }
+        };
+        let typed = Ask::default();
         let content = column![
             row![
                 header_name(bus.name.as_str(), about.as_deref()),
@@ -1151,17 +1164,14 @@ impl SongPracticeDetailScreen {
                 )
                 .size(20.0, 18.0),
                 Space::new().width(8),
-                container(studio_fader(
-                    bus.volume,
-                    move |volume| Message::SetBusVolumeLive {
-                        bus_id: fader_id.clone(),
-                        volume,
-                    },
-                    Message::CommitFx,
-                ))
+                container(
+                    studio_fader(bus.volume, set.clone(), Message::CommitFx)
+                        .types(typed.clone())
+                        .keys(HEADER_FADER_KEYS)
+                )
                 .width(Length::Fill),
                 Space::new().width(6),
-                level_readout(bus.volume),
+                level_readout(bus.volume, set, Message::CommitFx, typed),
             ]
             .align_y(Vertical::Center),
         ]
@@ -1226,18 +1236,16 @@ impl SongPracticeDetailScreen {
     ) -> Element<'a, Message> {
         let vm = &*self.vm;
         let volume = practice.master_volume;
+        let (set, commit) = (Message::SetMasterVolumeLive, Message::CommitMasterVolume);
+        let typed = Ask::default();
         let content = column![
             header_name("Master", None),
             Space::new().height(Length::Fill),
             row![
-                container(studio_fader(
-                    volume,
-                    Message::SetMasterVolumeLive,
-                    Message::CommitMasterVolume,
-                ))
-                .width(Length::Fill),
+                container(studio_fader(volume, set, commit.clone()).types(typed.clone()))
+                    .width(Length::Fill),
                 Space::new().width(6),
-                level_readout(volume),
+                level_readout(volume, set, commit, typed),
             ]
             .align_y(Vertical::Center),
         ]
@@ -1631,20 +1639,28 @@ pub(super) fn buses_header<'a>(playhead: SectionPlayhead) -> Element<'a, Message
 }
 
 /// A level's readout beside a header's slider: "−0.9 dB", 11 px tabular
-/// `TEXT_FAINT`, right-aligned in 46 px.
-fn level_readout<'a>(volume: f64) -> Element<'a, Message> {
+/// `TEXT_FAINT`, right-aligned in 46 px. It can be typed over
+/// (`typed_value`), as the same level's in the mixer: `set` and then `commit`.
+fn level_readout<'a>(
+    volume: f64,
+    set: impl Fn(f64) -> Message + 'a,
+    commit: Message,
+    ask: Ask,
+) -> Element<'a, Message> {
     use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, FADER_DB_READOUT_WIDTH};
-    container(
-        studio_text(minus_sign(format!("{} dB", fader_db(volume))))
-            .size(theme::type_scale::LABEL)
-            .line_height(iced::Pixels(theme::type_scale::LINE))
-            .tabular()
-            .color(Studio::TEXT_FAINT)
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .width(FADER_DB_READOUT_WIDTH)
-    .align_x(Horizontal::Right)
-    .into()
+    let reading = minus_sign(format!("{} dB", fader_db(volume)));
+    let face = studio_text(reading.clone())
+        .size(theme::type_scale::LABEL)
+        .line_height(iced::Pixels(theme::type_scale::LINE))
+        .tabular()
+        .color(Studio::TEXT_FAINT)
+        .width(Length::Fill)
+        .align_x(Horizontal::Right)
+        .wrapping(iced::widget::text::Wrapping::None);
+    let set = move |level| vec![set(level), commit.clone()];
+    container(typed_value(face, reading, typed_level, set, ask))
+        .width(FADER_DB_READOUT_WIDTH)
+        .into()
 }
 
 /// How long a drop hint's box takes to light up or go back.

@@ -265,13 +265,17 @@ pub fn fmt_hz(f: f64) -> String {
 }
 
 /// `_ReadoutPill`'s text: the dragged band's "freq  ·  ±gain" (a gain just
-/// under zero reads "0.0" as zero does, not "−0.0").
-pub fn readout_pill_text(band: &EqBand) -> String {
-    format!(
-        "{}  ·  {} dB",
-        fmt_hz(band.freq),
-        signed_fixed(band.gain_db, 1)
-    )
+/// under zero reads "0.0" as zero does, not "−0.0"); of the one the keyboard
+/// has (`ringed`) its width too, which its keys set as well.
+pub fn readout_pill_text(band: &EqBand, ringed: bool) -> String {
+    let (freq, gain) = (fmt_hz(band.freq), signed_fixed(band.gain_db, 1));
+    match ringed {
+        true => {
+            let q = to_string_as_fixed(band.q, 2);
+            format!("{freq}  ·  {gain} dB  ·  Q {q}")
+        }
+        false => format!("{freq}  ·  {gain} dB"),
+    }
 }
 
 // --- Spectrum analyzer (FabFilter-style input/output overlay behind the curve) ---
@@ -669,11 +673,12 @@ impl canvas::Program<Vec<Message>> for EqGraph<'_> {
         let mut layers = vec![grid, spectrum, curve];
         // Live freq/gain readout for the band being dragged, or the one the
         // keyboard has.
-        let handled = state.dragging.map(|(i, _)| i).or(self.ringed);
-        if let Some(band) = handled.and_then(|i| self.bands.get(i)) {
+        let dragged = state.dragging.map(|(i, _)| i);
+        if let Some(band) = dragged.or(self.ringed).and_then(|i| self.bands.get(i)) {
             let mut pill = Frame::new(renderer, size);
             let left = freq_to_x(band.freq, f64::from(size.width)) < f64::from(size.width / 2.0);
-            draw_readout_pill(&mut pill, &readout_pill_text(band), left);
+            let reading = readout_pill_text(band, dragged.is_none());
+            draw_readout_pill(&mut pill, &reading, left);
             layers.push(pill.into_geometry());
         }
         layers

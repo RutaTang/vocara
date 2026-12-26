@@ -128,7 +128,7 @@ use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::text::{self as core_text, Renderer as _};
-use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
 use iced::border::Radius;
@@ -146,7 +146,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
-use crate::ui::core::widgets::focus_ring::{self, stop, Step, Steps};
+use crate::ui::core::widgets::focus_ring::{self, from_there, stop, Step, Steps};
 use crate::ui::core::widgets::gesture::{pointer, CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
@@ -878,6 +878,8 @@ pub struct VideoControls<'a, M> {
     stops: Vec<Element<'a, M>>,
     /// The button a key has pressed.
     asked: Rc<Cell<Option<Button>>>,
+    /// What Play is called (`focus_ring::Stop::named`).
+    play: Option<Id>,
 }
 
 /// The controls showing `playback`, reporting through `on_command`.
@@ -892,6 +894,7 @@ pub fn video_controls<'a, M: Clone + 'a>(
         on_command: Rc::new(on_command),
         stops: Vec::new(),
         asked: Rc::default(),
+        play: None,
     };
     controls.stops = controls.stops();
     controls
@@ -902,6 +905,13 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
     fn stops(&self) -> Vec<Element<'a, M>> {
         let one = |at: StopAt| {
             let mut one = stop(Space::new().width(Length::Fill).height(Length::Fill));
+            if let Some(play) = self
+                .play
+                .clone()
+                .filter(|_| at == StopAt::Button(Button::Play))
+            {
+                one = one.named(play);
+            }
             if !self.enabled {
                 return one.into();
             }
@@ -932,6 +942,13 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
         StopAt::ALL.into_iter().map(one).collect()
     }
 
+    /// What Play is called.
+    pub fn play_named(mut self, name: Id) -> Self {
+        self.play = Some(name);
+        self.stops = self.stops();
+        self
+    }
+
     /// Whether the pointer reaches them (`IgnorePointer(ignoring: !enabled)`),
     /// and the keyboard.
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -944,19 +961,8 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
 /// Where a key on the seek bar takes the clip, `duration` long: this one's,
 /// and the audio player's.
 pub(super) fn seek_step(duration: Duration) -> impl Fn(f64, Step) -> f64 {
-    let end = duration.as_secs_f64();
     let (fine, far) = (SEEK_STEP.as_secs_f64(), SEEK_FAR.as_secs_f64());
-    move |at, step| {
-        let to = match step {
-            Step::Up => at + fine,
-            Step::Down => at - fine,
-            Step::FarUp => at + far,
-            Step::FarDown => at - far,
-            Step::Least => 0.0,
-            Step::Most => end,
-        };
-        to.clamp(0.0, end)
-    }
+    from_there(0.0, duration.as_secs_f64(), fine, far)
 }
 
 impl<M> VideoControls<'_, M> {

@@ -762,7 +762,9 @@ fn fader_meters<'a>(
     );
     match used {
         Some((steps, types, tip)) => {
-            material_tooltip(stop(fader).steps(steps).types(types), tip, 6.0).into()
+            material_tooltip(stop(fader).steps(steps).types(types), tip, 6.0)
+                .for_pointer()
+                .into()
         }
         None => fader,
     }
@@ -1236,7 +1238,9 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
         let knob: Element<'a, Message> = match monitor_lock_message(&mic) {
             // Material's tooltip prefers below.
             Some(why) => material_tooltip(knob, why, 0.0).max_width(280.0).into(),
-            None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0).into(),
+            None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0)
+                .with_ring(MONITOR_TIP)
+                .into(),
         };
         vec![
             title("Input", None, false),

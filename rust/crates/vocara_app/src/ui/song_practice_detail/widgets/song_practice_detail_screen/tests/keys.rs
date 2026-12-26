@@ -9,8 +9,9 @@ use iced::keyboard::{self, key::Named};
 use super::super::shortcuts::{shortcut, Shortcut};
 use super::*;
 use crate::ui::core::widgets::animated::testing::redraw;
-use crate::ui::core::widgets::focus_ring::testing as keys;
-use crate::ui::core::widgets::focus_traversal::{page_scope, testing::ring};
+use crate::ui::core::widgets::focus_ring::{self, testing as keys};
+use crate::ui::core::widgets::focus_traversal::page_scope;
+use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, toward};
 use crate::ui::core::widgets::pan_zoom::testing::handled_at;
 use crate::ui::song_practice_detail::view_model::playback_controller::{
     PlaybackController, PlaybackHost,
@@ -186,6 +187,63 @@ fn delete_and_backspace_ask_to_delete_the_selected_clip_as_its_menu_does() {
         .is_none_or(|t| t.clip_by_id(&clip).is_none()));
 }
 
+// It is about the clip or the note that has the ring, as the cards' is about the
+// card: it asked about the clip selected, on another take.
+#[test]
+fn delete_asks_about_what_has_the_ring() {
+    let mut second = take("t2", "Take 2");
+    second.notes = vec![PracticeNote {
+        id: "n1".into(),
+        position_ms: 5000,
+        end_ms: None,
+        content: "Breath".into(),
+        created_at: at(),
+        updated_at: at(),
+    }];
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), second]),
+        ..Setup::default()
+    });
+    let clip = |h: &Harness, take: &str| h.track(take).clips[0].id.clone();
+    let select = |h: &mut Harness| {
+        let message = track_row::Message::SelectClip(clip(h, "t1"));
+        h.send(Message::Row {
+            track_id: "t1".into(),
+            message,
+        });
+    };
+    select(&mut h);
+    let mut ui = LiveUi::new(h.size);
+    let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+
+    for delete in [Named::Delete, Named::Backspace] {
+        focus_ring::give(format!("clip {}", clip(&h, "t2")));
+        let _ = ui.run(page_scope(h.screen.view()), [redraw(Instant::now())]);
+        let _ = key(&mut h, &mut ui, keys::key(delete));
+        let Dialog::Confirm(asked) = h.dialog().clone() else {
+            panic!("a confirmation");
+        };
+        let about = asked.body.expect("what goes");
+        assert!(
+            about.contains("Take 2") && !about.contains("Take 1"),
+            "{about}"
+        );
+        let selected = clip(&h, "t2");
+        assert_eq!(h.vm().selected_clip_id(), Some(selected.as_str()));
+        h.answer(DialogResult::Confirmed(false));
+
+        select(&mut h);
+        focus_ring::give("note n1");
+        let _ = ui.run(page_scope(h.screen.view()), [redraw(Instant::now())]);
+        let _ = key(&mut h, &mut ui, keys::key(delete));
+        let Dialog::Confirm(asked) = h.dialog().clone() else {
+            panic!("a confirmation");
+        };
+        assert_eq!(asked.title, "Delete this note?");
+        h.answer(DialogResult::Confirmed(false));
+    }
+}
+
 #[test]
 fn delete_with_no_clip_selected_does_nothing() {
     let mut h = Harness::open(Setup::default());
@@ -282,7 +340,15 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
         .find(page_scope(h.screen.view()), "0.0 dB")
         .expect("the take's level in the inspector")
         .bounds();
-    ui.point_at(number.center());
+    double_click(&mut h, &mut ui, number.center());
+    let typed = types(&mut h, &mut ui, "-6 dB");
+    assert!(!plays(&typed), "{typed:?}");
+    let volume = h.track("t1").volume;
+    assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
+}
+
+fn double_click(h: &mut Harness, ui: &mut LiveUi, at: Point) {
+    ui.point_at(at);
     let now = std::time::Instant::now();
     for (event, after) in [
         (live_ui::press(), 0),
@@ -291,16 +357,62 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
         (live_ui::release(), 190),
     ] {
         let at = now + std::time::Duration::from_millis(after);
-        handled_at(at, || key(&mut h, &mut ui, event));
+        handled_at(at, || key(h, ui, event));
     }
-    let mut typed: Vec<Message> = Vec::new();
-    for event in keys::typed("-6 dB") {
-        typed.extend(key(&mut h, &mut ui, event));
+}
+
+/// Types `text` and Return: what that published.
+fn types(h: &mut Harness, ui: &mut LiveUi, text: &str) -> Vec<Message> {
+    let mut published = Vec::new();
+    for event in keys::typed(text) {
+        published.extend(key(h, ui, event));
     }
-    assert!(!plays(&typed), "{typed:?}");
-    let _ = key(&mut h, &mut ui, keys::key(Named::Enter));
-    let volume = h.track("t1").volume;
-    assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
+    published.extend(key(h, ui, keys::key(Named::Enter)));
+    published
+}
+
+/// The numbers of the buses and of Master in the timeline took no double
+/// click, as the same ones do in the mixer; and Return on the fader beside
+/// them did nothing.
+#[test]
+fn the_levels_in_the_timelines_headers_can_be_typed() {
+    let mut h = with_buses(&["b1"]);
+    let mut ui = LiveUi::new(h.size);
+    let levels = |h: &Harness| {
+        let practice = h.vm().practice().expect("loaded").clone();
+        (practice.fx_buses[0].volume, practice.master_volume)
+    };
+    let close = |(bus, master): (f64, f64), to: (f64, f64)| {
+        (bus - to.0).abs() < 1e-3 && (master - to.1).abs() < 1e-3
+    };
+    let number = |at: Point| at + iced::Vector::new(75.0, 0.0);
+    let bus = fader_at(&h, "Bus b1", BUS_FADER);
+    let master = fader_at(&h, "Master", BUS_FADER);
+    double_click(&mut h, &mut ui, number(bus));
+    types(&mut h, &mut ui, "-6");
+    double_click(&mut h, &mut ui, number(master));
+    types(&mut h, &mut ui, "-12");
+    assert!(close(levels(&h), (0.5012, 0.2512)), "{:?}", levels(&h));
+
+    for (on, text) in [(bus, "-12"), (master, "-6")] {
+        focus_ring::forget();
+        reaches(&mut h, &mut ui, on);
+        key(&mut h, &mut ui, keys::key(Named::Enter));
+        types(&mut h, &mut ui, text);
+    }
+    assert!(close(levels(&h), (0.2512, 0.5012)), "{:?}", levels(&h));
+}
+
+/// Tab and the arrow keys, until what is at `on` has the ring.
+fn reaches(h: &mut Harness, ui: &mut LiveUi, on: Point) {
+    loop {
+        let all = stops(|operation| ui.operate(page_scope(h.screen.view()), operation));
+        let target = stop_at(&all, on);
+        if all[target].focused {
+            return;
+        }
+        key(h, ui, keys::key(toward(&all, target)));
+    }
 }
 
 /// A fader is moved with the arrow keys while the song plays, and Space, which
@@ -309,15 +421,10 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
 fn space_plays_while_a_fader_has_the_ring() {
     let mut h = Harness::open(Setup::default());
     let mut ui = LiveUi::new(h.size);
-    let mut volume = h.track("t1").volume;
-    for _ in 0..200 {
-        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
-        let _ = key(&mut h, &mut ui, keys::key(Named::ArrowLeft));
-        if h.track("t1").volume < volume {
-            volume = h.track("t1").volume;
-            break;
-        }
-    }
+    let fader = fader_at(&h, "Take 1", TAKE_FADER);
+    reaches(&mut h, &mut ui, fader);
+    let _ = key(&mut h, &mut ui, keys::key(Named::ArrowDown));
+    let volume = h.track("t1").volume;
     assert!(volume < 1.0, "the take's fader has the ring");
     assert!(plays(&key(&mut h, &mut ui, keys::key(Named::Space))));
     assert_eq!(h.track("t1").volume, volume);
@@ -829,4 +936,78 @@ fn escape_leaves_sync() {
     tap(&mut h, &mut ui, Named::Escape);
     assert_eq!(h.vm().selected_clip_id(), None);
     assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync, "kept");
+}
+
+// Sync's hint says to press Space to play, then Space on each line; opened with
+// a key, Sync's button had the ring still, and that Space left Sync.
+#[test]
+fn sync_opened_with_a_key_has_space_to_play_and_to_mark_the_lines() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::LyricsMode;
+    use vocara_model::models::lyric_line::LyricLine;
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    p.lyrics = vec![
+        LyricLine::new("First line", None),
+        LyricLine::new("Second line", None),
+    ];
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    let mut ui = LiveUi::new(h.size);
+    for _ in 0..200 {
+        if rings(&h, &mut ui, lyrics_panel::SYNC_TIP) {
+            break;
+        }
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+    }
+    assert!(rings(&h, &mut ui, lyrics_panel::SYNC_TIP));
+    let _ = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync);
+
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(h.vm().lyrics_mode(), LyricsMode::Sync, "{sent:?}");
+    assert!(plays(&sent), "{sent:?}");
+    let stamps = |sent: &[Message]| {
+        let stamp =
+            |m: &&Message| matches!(m, Message::Lyrics(lyrics_panel::Message::StampNextLyric));
+        sent.iter().filter(stamp).count()
+    };
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!(stamps(&sent), 1, "{sent:?}");
+    // On Tap it marks the last line, and is the song's from then on, though
+    // Tap has greyed under it.
+    for _ in 0..200 {
+        if rings(&h, &mut ui, "Tap") {
+            break;
+        }
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+    }
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!((stamps(&sent), plays(&sent)), (1, false), "{sent:?}");
+    let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+    assert_eq!((stamps(&sent), plays(&sent)), (0, true), "{sent:?}");
+}
+
+// The zoom button greyed at its limit under the key that pressed it, and the
+// next press of that key played the song.
+#[test]
+fn space_on_a_zoom_button_does_not_play_once_it_is_at_its_limit() {
+    for label in ["Zoom in", "Zoom out"] {
+        let mut h = Harness::open(Setup::default());
+        h.send(Message::Transport(
+            detail_transport_bar::Message::SetTimelineZoomLive(0.5),
+        ));
+        let mut ui = LiveUi::new(h.size);
+        for _ in 0..200 {
+            if rings(&h, &mut ui, label) {
+                break;
+            }
+            let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+        }
+        assert!(rings(&h, &mut ui, label), "{label}");
+        for n in 0..60 {
+            let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+            assert!(!plays(&sent), "{label}, press {n}: {sent:?}");
+        }
+    }
 }

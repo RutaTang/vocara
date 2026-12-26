@@ -57,6 +57,7 @@ use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{
     group_button, group_toggle, icon_button, labelled, take_toggle, thin_slider, ToolbarGroup,
 };
+use crate::ui::core::widgets::focus_ring::control;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -580,7 +581,10 @@ fn record_button<'a>(taking: bool, recording: bool, on_press: Message) -> Elemen
             }
         });
     let tip = if taking { "Stop recording" } else { "Record" };
-    container(material_tooltip(take_toggle(taking, target), tip, 6.0))
+    // Another widget as the take starts and as it ends, and one control: the
+    // key that starts it ends it.
+    let target = control(take_toggle(taking, target)).named("record");
+    container(material_tooltip(target, tip, 6.0))
         .padding(Padding {
             top: 1.0,
             right: 1.0,

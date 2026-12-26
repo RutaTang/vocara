@@ -46,7 +46,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::focus_ring::{self, even, stop, Step, Steps};
+use super::focus_ring::{self, control, even, stop, Step, Steps};
 use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
@@ -158,6 +158,7 @@ pub struct IconButton<'a, M> {
     size: IconButtonSize,
     icon_size: Option<f32>,
     tooltip: Option<Cow<'a, str>>,
+    hint: Option<&'static str>,
     active: bool,
     accent: bool,
     view_toggle: bool,
@@ -172,6 +173,7 @@ pub fn icon_button<'a, M>(icon: impl Into<IconSource>, on_press: M) -> IconButto
         size: IconButtonSize::Toolbar,
         icon_size: None,
         tooltip: None,
+        hint: None,
         active: false,
         accent: false,
         view_toggle: false,
@@ -206,6 +208,12 @@ impl<'a, M> IconButton<'a, M> {
     /// The tooltip naming what it does (every icon-only button has one).
     pub fn tooltip(mut self, tip: impl Into<Cow<'a, str>>) -> Self {
         self.tooltip = Some(tip.into());
+        self
+    }
+
+    /// A line of the tooltip's own after what it does.
+    pub fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
         self
     }
 
@@ -306,8 +314,12 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
             // Below the button, its top 6 px clear of it; the tip is also
             // its label for the widget tree.
             Some(tip) => {
-                let tip = tip.into_owned();
-                labelled(material_tooltip(target, tip.clone(), 6.0), tip)
+                let label = tip.into_owned();
+                let tip = match b.hint {
+                    Some(hint) => format!("{label}\n{hint}"),
+                    None => label.clone(),
+                };
+                labelled(material_tooltip(target, tip, 6.0), label)
             }
             None => target,
         }
@@ -569,7 +581,8 @@ pub fn view_toggle<'a, M: 'a>(on: bool, target: impl Into<Element<'a, M>>) -> El
 /// flight, and so comes in as one ends. While one is, every press counts at
 /// once: a Record clicked by mistake is taken back by the click after it.
 /// As it comes in the button's state starts afresh, so a press that came
-/// down on Stop is not let go on Record.
+/// down on Stop is not let go on Record. (The caller names it, for the
+/// keyboard's ring to stay on it: `focus_ring::control`.)
 pub fn take_toggle<'a, M: 'a>(taking: bool, target: impl Into<Element<'a, M>>) -> Element<'a, M> {
     if taking {
         target.into()
@@ -1231,7 +1244,13 @@ pub const KEYS_HINT: &str = "Tab to it to use the arrow keys";
 /// [`KEYS_HINT`]. The one way every such control says it, a fader's, a knob's
 /// or a send's.
 pub fn with_reset_hint(tip: &str) -> String {
-    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), KEYS_HINT)
+    with_reset_and_keys(tip, KEYS_HINT)
+}
+
+/// [`with_reset_hint`] for one of a group's, which Tab does not come to:
+/// `keys` says how to.
+pub fn with_reset_and_keys(tip: &str, keys: &str) -> String {
+    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), keys)
 }
 
 /// `tip`, then `keys` on its own line where Tab goes to controls: with the
@@ -1243,6 +1262,15 @@ pub fn with_keys_hint(tip: &str, keys: &str) -> String {
         tip.to_string()
     }
 }
+
+/// What a control with no number beside it reads in its tooltip while it has the
+/// keyboard's ring: its value after what it is, and that it can be typed.
+pub fn ring_tip(name: &str, reading: &str) -> String {
+    format!("{name}: {reading}\n{TYPE_HINT}")
+}
+
+/// [`ring_tip`]'s last line.
+pub const TYPE_HINT: &str = "Press Return to type a value";
 
 /// A thin slider at `value` (0 to 1).
 pub fn thin_slider<'a, M>(
@@ -1377,7 +1405,7 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             None => slider.into(),
         };
         match tip {
-            Some(tip) => material_tooltip(slider, tip, 6.0).into(),
+            Some(tip) => material_tooltip(slider, tip, 6.0).for_pointer().into(),
             None => slider,
         }
     }
@@ -1939,7 +1967,8 @@ impl<'a, M: Clone + 'a> From<MsrButton<'a, M>> for Element<'a, M> {
             styled(Some(fill), text, radius::SMALL, None)
         });
         let target = match kind {
-            MsrKind::Record => take_toggle(on, target),
+            // One in the window, and another widget while it is on.
+            MsrKind::Record => control(take_toggle(on, target)).named("record arm").into(),
             MsrKind::Mute | MsrKind::Solo => target.into(),
         };
         match tip {
@@ -2369,6 +2398,24 @@ mod tests {
                 window.frame_messages(view(false), &[release()], t0 + 50 * MS)
             });
             assert_eq!(sent, [], "{name}: in one batch");
+        }
+    }
+
+    /// The mixer's R is another widget while a take records (`take_toggle`),
+    /// and has the keyboard's ring through it.
+    #[test]
+    fn the_key_that_starts_a_take_on_the_strips_r_stops_it() {
+        use super::super::focus_ring::testing::key;
+        use super::super::focus_traversal::{page_scope, testing::Window};
+        use iced::keyboard::key::Named;
+        let taking = std::cell::Cell::new(false);
+        let mut window = Window::new(Size::new(120.0, 80.0), || {
+            page_scope(msr_button(MsrKind::Record, taking.get(), Some(Msg::Go)))
+        });
+        window.does(key(Named::Tab));
+        for on in [true, false, true] {
+            assert_eq!(window.does(key(Named::Space)), [Msg::Go]);
+            taking.set(on);
         }
     }
 

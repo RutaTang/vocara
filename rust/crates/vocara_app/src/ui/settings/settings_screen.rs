@@ -97,6 +97,8 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::REVEAL_LIBRARY;
+use crate::ui::core::widgets::focus_ring::control;
+use crate::ui::core::widgets::focus_traversal::focus_scope;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::slide::{cupertino, slide, PAGE_TRANSITION};
@@ -1290,6 +1292,10 @@ impl Screen for SettingsScreen {
             on_escape_back(page, Message::Back)
         };
         let route = self.licenses_route.as_ref().map(|r| cupertino(r, self.now));
+        // The keyboard's ring is back on what opened them once they are gone.
+        let over = |licenses: &'_ LicensesPage| -> Element<'_, Message> {
+            focus_scope(licenses.view().map(Message::Licenses))
+        };
         // Settings is the first of a stack whether a license page slides
         // over it or not: iced keeps a widget's state only while the view
         // keeps its place, so Settings bare once the page had slid out was
@@ -1298,16 +1304,14 @@ impl Screen for SettingsScreen {
             // Sliding in over Settings, which slides a third of the way out.
             (Some(licenses), _, Some((moving, covered, shadow))) => stack![
                 slide(settings(), covered).covered(),
-                slide(licenses.view().map(Message::Licenses), moving).shadow(shadow),
+                slide(over(licenses), moving).shadow(shadow),
             ]
             .into(),
-            (Some(licenses), ..) => licenses.view().map(Message::Licenses),
+            (Some(licenses), ..) => over(licenses),
             // Sliding back out after its Back, Settings sliding back in.
             (None, Some(closed), Some((moving, covered, shadow))) => stack![
                 slide(settings(), covered),
-                slide(closed.view().map(Message::Licenses), moving)
-                    .shadow(shadow)
-                    .inert(),
+                slide(over(closed), moving).shadow(shadow).inert(),
             ]
             .into(),
             (None, ..) => stack![slide(settings(), 0.0)].into(),
@@ -1530,13 +1534,15 @@ impl SettingsScreen {
                 separator(ICON_ROW_INSET),
                 auto_check_row(self.updates.auto_check_enabled()),
                 separator(ICON_ROW_INSET),
-                action_row(
+                control(action_row(
                     Icon::ScrollText,
                     "Licenses",
                     "Open-source components that ship with Vocara.",
                     Some(Message::OpenLicenses),
                     false,
-                ),
+                ))
+                .named("licenses")
+                .into(),
             ]));
 
         // The readable column, centred.

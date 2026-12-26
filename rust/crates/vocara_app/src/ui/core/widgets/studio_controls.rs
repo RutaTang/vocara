@@ -38,14 +38,14 @@ use iced::{
 };
 
 use super::animated::{animated_container, Decoration};
-use super::controls::with_reset_hint;
+use super::controls::{ring_tip, with_reset_and_keys, with_reset_hint, KEYS_HINT};
 use super::each::each;
 use super::focus_ring::{even, stop, Step, Steps};
 use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
-use super::typed_value::decibels;
+use super::typed_value::{self, decibels, typed_over, Ask};
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
@@ -163,6 +163,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         let value = knob.value;
         let on_changed = Rc::new(knob.on_changed);
         let on_commit = knob.on_commit;
+        let (typed_change, typed_commit) = (on_changed.clone(), on_commit.clone());
         let by_key = on_changed.clone();
         let steps = Steps::even(value, (-1.0, 1.0), PAN_STEPS, move |pan| by_key(pan))
             .on_end(on_commit.clone());
@@ -223,7 +224,16 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         }));
         // What it is, as the controls beside it say theirs: in the
         // inspector it shows no label. A double click centres it.
-        material_tooltip(stop(knob).steps(steps), with_reset_hint(PAN_TIP), 6.0).into()
+        let typed = Ask::default();
+        let reading = pan_label(value);
+        let knob = material_tooltip(
+            stop(knob).steps(steps).types(typed.clone()),
+            with_reset_hint(PAN_TIP),
+            6.0,
+        )
+        .with_ring(ring_tip(PAN_TIP, &reading));
+        let set = move |pan| vec![typed_change(pan), typed_commit.clone()];
+        typed_over(knob, reading, typed_value::pan, set, typed)
     }
 }
 
@@ -343,29 +353,71 @@ pub fn fader_value_at(dx: f32, width: f32) -> f64 {
 /// there; the release commits, if the press changed the level. A double
 /// click resets the level to 0 dB (1.0), as the mixer's faders do, which
 /// its tooltip says ([`FADER_TIP`]).
-pub fn studio_fader<'a, M: Clone + 'a>(
+pub fn studio_fader<'a, M>(
     value: f64,
     on_changed: impl Fn(f64) -> M + 'a,
     on_change_end: M,
-) -> Element<'a, M> {
-    let value = value.clamp(0.0, 1.0);
-    let on_changed = Rc::new(on_changed);
-    let by_key = on_changed.clone();
-    let steps =
-        Steps::new(value, level_step, move |level| by_key(level)).on_end(on_change_end.clone());
-    let fader = canvas_widget(Fader {
-        value,
-        on_changed: Box::new(move |level| on_changed(level)),
+) -> StudioFader<'a, M> {
+    StudioFader {
+        value: value.clamp(0.0, 1.0),
+        on_changed: Box::new(on_changed),
         on_change_end,
-    })
-    .width(Length::Fill)
-    .height(FADER_HEIGHT);
-    material_tooltip(
-        stop(each(fader)).steps(steps),
-        with_reset_hint(FADER_TIP),
-        6.0,
-    )
-    .into()
+        types: None,
+        keys: KEYS_HINT,
+    }
+}
+
+/// See [`studio_fader`].
+pub struct StudioFader<'a, M> {
+    value: f64,
+    on_changed: Box<dyn Fn(f64) -> M + 'a>,
+    on_change_end: M,
+    types: Option<Ask>,
+    keys: &'static str,
+}
+
+impl<M> StudioFader<'_, M> {
+    /// Its tooltip says `keys` of how the arrow keys come to set it, not that
+    /// Tab goes to it.
+    pub fn keys(mut self, keys: &'static str) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// Return asks for the field of the number beside it (`typed_value`), not
+    /// for one over the fader.
+    pub fn types(mut self, field: Ask) -> Self {
+        self.types = Some(field);
+        self
+    }
+}
+
+impl<'a, M: Clone + 'a> From<StudioFader<'a, M>> for Element<'a, M> {
+    fn from(f: StudioFader<'a, M>) -> Self {
+        let on_changed = Rc::new(f.on_changed);
+        let by_key = on_changed.clone();
+        let steps = Steps::new(f.value, level_step, move |level| by_key(level))
+            .on_end(f.on_change_end.clone());
+        let (typed_change, typed_end) = (on_changed.clone(), f.on_change_end.clone());
+        let fader = canvas_widget(Fader {
+            value: f.value,
+            on_changed: Box::new(move |level| on_changed(level)),
+            on_change_end: f.on_change_end,
+        })
+        .width(Length::Fill)
+        .height(FADER_HEIGHT);
+        let beside = f.types.is_some();
+        let typed = f.types.unwrap_or_default();
+        let fader = stop(each(fader)).steps(steps).types(typed.clone());
+        let fader = material_tooltip(fader, with_reset_and_keys(FADER_TIP, f.keys), 6.0);
+        if beside {
+            return fader.for_pointer().into();
+        }
+        let reading = minus_sign(format!("{} dB", fader_db(f.value)));
+        let fader = fader.with_ring(ring_tip(FADER_TIP, &reading));
+        let set = move |level| vec![typed_change(level), typed_end.clone()];
+        typed_over(fader, reading, typed_level, set, typed)
+    }
 }
 
 /// How far a key moves a fader, in dB: fine and coarse.
@@ -759,7 +811,11 @@ pub fn fader_db(volume: f64) -> String {
     if volume <= OFF_LEVEL {
         return "-∞".to_string();
     }
-    let db = 20.0 * volume.ln() / std::f64::consts::LN_10;
+    level_db(20.0 * volume.ln() / std::f64::consts::LN_10)
+}
+
+/// A level of up to 0 `db` as every readout has it: with one decimal.
+pub fn level_db(db: f64) -> String {
     if db >= -0.05 {
         "0.0".to_string()
     } else {
@@ -1104,7 +1160,7 @@ mod tests {
         // Its knob, and its track.
         let presses = [Point::new(101.0, 8.0), Point::new(40.0, 8.0)];
         let sent = assert_same_when_scrolled(Size::new(200.0, FADER_HEIGHT), &presses, || {
-            studio_fader(0.5, Msg::Level, Msg::End)
+            studio_fader(0.5, Msg::Level, Msg::End).into()
         });
         assert!(sent.contains(&Msg::Level(FADER_UNITY)), "{sent:?}");
     }
@@ -1757,5 +1813,53 @@ mod tests {
             fader,
             &with_reset_hint(FADER_TIP)
         ));
+    }
+
+    /// A pan in the inspector and a take's level in its header show no number:
+    /// the keys moved them blind, and Return did nothing.
+    #[test]
+    fn a_control_with_no_number_reads_and_is_typed_over_itself_with_the_ring() {
+        use crate::ui::core::widgets::focus_ring::testing::{key, typed};
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        use crate::ui::core::widgets::material_tooltip::RING_TIP_WAIT;
+        use iced::keyboard::key::Named;
+
+        let value = std::cell::Cell::new((0.0, 0.5));
+        let view = || {
+            let (pan, level) = value.get();
+            let knob = studio_pan_knob(pan, Msg::Pan, Msg::Commit).show_label(false);
+            let fader = container(studio_fader(level, Msg::Level, Msg::End)).width(80);
+            page_scope(container(iced::widget::column![knob, fader].spacing(60)).padding(60))
+        };
+        let mut window = Window::new(Size::new(300.0, 300.0), view);
+        let tip = |window: &mut Window<_>, reads: &str| {
+            window.wait::<Msg>(RING_TIP_WAIT);
+            window.wait::<Msg>(Duration::from_millis(200));
+            assert!(window.reads::<Msg>(&format!("{reads}\nPress Return to type a value")));
+        };
+        window.does::<Msg>(key(Named::Tab));
+        tip(&mut window, "Pan: C");
+        let ring = window.ring();
+        assert_eq!(window.does(key(Named::ArrowLeft)), [Msg::Pan(-0.01)]);
+        value.set((-0.01, 0.5));
+        tip(&mut window, "Pan: L1");
+        // The save of the run of keys is the first thing Return sends.
+        assert_eq!(window.does(key(Named::Enter)), [Msg::Commit]);
+        window.wait::<Msg>(Duration::ZERO);
+        for key in typed("c") {
+            window.does::<Msg>(key);
+        }
+        assert_eq!(window.does(key(Named::Enter)), [Msg::Pan(0.0), Msg::Commit]);
+        assert_eq!(window.ring(), ring);
+
+        window.does::<Msg>(key(Named::Tab));
+        tip(&mut window, "Volume: \u{2212}6.0 dB");
+        window.does::<Msg>(key(Named::Enter));
+        window.wait::<Msg>(Duration::ZERO);
+        for key in typed("0") {
+            window.does::<Msg>(key);
+        }
+        assert_eq!(window.does(key(Named::Enter)), [Msg::Level(1.0), Msg::End]);
     }
 }

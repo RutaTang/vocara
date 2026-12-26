@@ -119,19 +119,78 @@ fn a_double_click_on_the_number_types_over_it_and_return_sets_it_once() {
     assert_eq!(app.does(key(Named::Enter)), [Msg::Level(0.0), Msg::Save]);
 }
 
+/// The first key takes the place of the marked value, which has no blinking
+/// caret to draw a frame for: the old value stayed there, whatever was typed,
+/// until an arrow key was pressed.
 #[test]
-fn escape_and_what_is_no_number_leave_the_value() {
+fn each_key_typed_is_drawn_at_once() {
+    let mut app = app();
+    app.click(NUMBER);
+    app.click(NUMBER);
+    let mut keys = typed("-12");
+    keys.push(key(Named::Backspace));
+    for key in keys {
+        app.window.wait::<Msg>(Duration::from_secs(1));
+        assert!(!app.window.redraws(&[]), "nothing moves");
+        assert!(app.window.redraws(std::slice::from_ref(&key)), "{key:?}");
+    }
+}
+
+#[test]
+fn escape_and_the_reading_as_it_was_leave_the_value() {
     let mut app = app();
     app.types("-12");
     assert_eq!(app.does(key(Named::Escape)), []);
     assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
-    app.types("loud");
-    assert_eq!(app.does(key(Named::Enter)), []);
-    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
     // Nor is the number set to what it read, which may be rounded.
     app.types("-6 dB");
     assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
     assert_eq!(*app.strip.0.borrow(), -6.0);
+}
+
+impl<F: Fn() -> Element<'static, Msg>> App<F> {
+    /// Whether the field is outlined in red.
+    fn red(&mut self) -> bool {
+        self.window.wait::<Msg>(Duration::ZERO);
+        let red = |rgba: &[u8; 4]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
+        self.window
+            .frames
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(red)
+    }
+}
+
+/// The field went with Return whatever was in it, and the value stayed as it
+/// was without a word.
+#[test]
+fn what_is_no_number_is_marked_and_stays_to_be_typed_over() {
+    let mut app = app();
+    // What a number begins with is none yet, and no mistake.
+    for text in ["-", "+", "-.", "-12", "-12 dB", "\u{2212}\u{221E}"] {
+        app.types(text);
+        assert!(!app.red(), "{text}");
+        app.does(key(Named::Escape));
+    }
+    app.types("loud");
+    assert!(app.red());
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert!(app.red(), "it is there still");
+    // Selected: a figure takes its place.
+    app.keys("-9");
+    assert!(!app.red());
+    assert_eq!(app.does(key(Named::Enter)), [Msg::Level(-9.0), Msg::Save]);
+    // Nothing at all is no number, and a click elsewhere takes it away.
+    app.types("-");
+    app.does(key(Named::Backspace));
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert_eq!(app.keys("loud"), []);
+    assert_eq!(app.click(NOWHERE), []);
+    assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
+    assert_eq!(*app.strip.0.borrow(), -9.0);
 }
 
 #[test]
@@ -167,6 +226,25 @@ fn return_types_a_value_that_has_the_ring_and_gives_the_ring_back() {
     app.types("-9");
     app.does(key(Named::Enter));
     assert_eq!(app.window.ring(), None);
+}
+
+#[test]
+fn a_pan_is_read_as_it_reads_and_as_a_number() {
+    for (text, to) in [
+        ("L20", -0.2),
+        ("20 r", 0.2),
+        ("-20", -0.2),
+        ("\u{2212}20%", -0.2),
+        ("C", 0.0),
+        ("0", 0.0),
+        ("R250", 1.0),
+        ("l250", -1.0),
+    ] {
+        assert_eq!(pan(text), Some(to), "{text}");
+    }
+    for text in ["", "L", "left", "20 dB", "LR20"] {
+        assert_eq!(pan(text), None, "{text}");
+    }
 }
 
 #[test]

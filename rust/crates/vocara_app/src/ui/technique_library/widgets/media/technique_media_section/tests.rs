@@ -989,6 +989,42 @@ fn the_record_row_follows_the_take() {
     ));
 }
 
+// Whatever the row says, it is one control to the keyboard: the key that starts
+// the recording ends it.
+#[test]
+fn the_key_that_starts_an_examples_recording_ends_it() {
+    use crate::ui::core::widgets::focus_ring::{self, testing::key};
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let page = Page::new(two());
+    let now = Cell::new("idle");
+    let setup = |s: &mut TechniqueMediaSection<'_>| {
+        s.recordable = true;
+        s.is_recording = now.get() == "recording";
+        s.saving_recording = matches!(now.get(), "starting" | "saving");
+        s.starting_recording = now.get() == "starting";
+    };
+    let mut window = Window::new(SIZE, || page_scope(page.view(&setup)));
+    focus_ring::give("record example");
+    let mut presses = |state| {
+        now.set(state);
+        // (It is told of a change as it is drawn next.)
+        window.wait(std::time::Duration::ZERO);
+        assert!(window.ring().is_some(), "{state}");
+        window.does(key(Named::Space))
+    };
+    let sent = presses("idle");
+    assert!(matches!(sent[..], [Host::Media(Message::StartRecord)]));
+    assert!(presses("starting").is_empty());
+    let sent = presses("recording");
+    assert!(matches!(sent[..], [Host::Media(Message::StopRecord)]));
+    assert!(presses("saving").is_empty());
+    let sent = presses("idle");
+    assert!(matches!(sent[..], [Host::Media(Message::StartRecord)]));
+}
+
 #[test]
 fn the_meter_fills_to_the_level() {
     assert_eq!(meter_fill(0.5, 200.0), 100.0);

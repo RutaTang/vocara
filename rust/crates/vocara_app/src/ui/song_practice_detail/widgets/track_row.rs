@@ -110,7 +110,8 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{stop, DELETE_KEYS};
+use crate::ui::core::widgets::focus_traversal::{row_of, timeline_of};
 use crate::ui::core::widgets::gesture::{is_double, pointer, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -490,6 +491,9 @@ pub enum Message {
     MoveCommit,
     /// A right-click on a clip (its id): the clip menu, at the press.
     ClipContextMenu(String),
+    /// ⌫ on the clip (its id) with the keyboard's ring: delete it, whichever
+    /// is selected, asked first.
+    DeleteClip(String),
     /// A right-click on the lane, or the ⋯ button: the lane menu, at the
     /// press.
     ContextMenu,
@@ -499,6 +503,8 @@ pub enum Message {
     EditNote(String),
     /// A right-click on a note marker (the note's id): its menu.
     NoteContextMenu(String),
+    /// ⌫ on the marker of a note (its id): delete it, asked first.
+    DeleteNote(String),
     AddNote,
     AddTechnique,
     ToggleMute,
@@ -822,11 +828,10 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         Space::new().width(4),
         msr_button(MsrKind::Solo, track.soloed, Some(Message::ToggleSolo)).size(20.0, 18.0),
         Space::new().width(8),
-        container(studio_fader(
-            track.volume,
-            Message::Volume,
-            Message::VolumeCommit
-        ))
+        container(
+            studio_fader(track.volume, Message::Volume, Message::VolumeCommit)
+                .keys(HEADER_FADER_KEYS)
+        )
         .width(Length::Fill),
     ]
     .align_y(Vertical::Center);
@@ -892,11 +897,26 @@ pub fn header_taps<'a, M: Clone + 'a>(
         }),
     ))
     .interaction(mouse::Interaction::Pointer);
-    stop(area)
-        .press(vec![select])
-        .key([Named::F2], rename)
-        .into()
+    let header = stop(area).press(vec![select]).key([Named::F2], rename);
+    row_of(
+        HEADERS,
+        material_tooltip(header, HEADER_KEYS, 6.0).for_ring(),
+    )
 }
+
+/// The headers of the takes and the buses, as the keys go from one to the next
+/// (`focus_traversal::row_of`), and what lies in the takes' lanes.
+const HEADERS: &str = "headers";
+const LANES: &str = "lanes";
+
+/// What a header says of the keys while it has the ring: Tab goes on past what
+/// is in it.
+pub const HEADER_KEYS: &str =
+    "\u{2190} and \u{2192} go to its buttons, \u{2191} and \u{2193} to other tracks";
+
+/// How the keys come to set the fader in a header, its tooltip's last line.
+pub const HEADER_FADER_KEYS: &str =
+    "Tab to the track and \u{2192} to this to use \u{2191} and \u{2193}";
 
 /// The armed take's red dot's tooltip (and label): the selected take is
 /// the one Record records into.
@@ -1351,8 +1371,10 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             );
             // From the keyboard, as a click on it does.
             let region = stop(region)
+                .named(format!("clip {}", clip.id))
                 .radius(radius::SMALL)
-                .press(vec![Message::SelectClip(clip.id.clone())]);
+                .press(vec![Message::SelectClip(clip.id.clone())])
+                .key(DELETE_KEYS, Message::DeleteClip(clip.id.clone()));
             layers.push(pin(region).x(v.left as f32).y(CLIP_INSET).into());
         }
         // The selected clip's outline again, over the clips after it: one
@@ -1389,7 +1411,10 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         }
         for note in &track.notes {
             let at = note_box(note_x(note.position_ms, dur, view_start, width), size);
-            let marker = stop(note_marker()).press(vec![Message::EditNote(note.id.clone())]);
+            let marker = stop(note_marker())
+                .named(format!("note {}", note.id))
+                .press(vec![Message::EditNote(note.id.clone())])
+                .key(DELETE_KEYS, Message::DeleteNote(note.id.clone()));
             layers.push(pin(marker).x(at.x).y(at.y).into());
         }
         layers.push(if empty {
@@ -1413,7 +1438,7 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     });
     let geometry = Rc::new(LaneGeometry::of(track, dur, view_start));
     let cursor_geometry = Rc::clone(&geometry);
-    Wrap::<Message, LaneState>::new(
+    let body = Wrap::<Message, LaneState>::new(
         container(lanes)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1430,8 +1455,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             Hit::Note(_) => Some(mouse::Interaction::Pointer),
             Hit::Lane => None,
         }
-    }))
-    .into()
+    }));
+    timeline_of(LANES, body)
 }
 
 /// A `color` box with the region's 1 px outline overlaid (not inset),

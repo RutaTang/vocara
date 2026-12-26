@@ -16,6 +16,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 mod by_keyboard;
 mod click_runs;
 mod keyboard_back;
+mod ring_stays;
 
 fn boot(start: Option<&str>) -> App {
     let mut b = Boot::new(AppEnvironment::Dev);

@@ -261,3 +261,56 @@ fn a_scrolled_dock_answers_as_at_rest() {
         bottom_dock(dock(true, DockTab::Mixer, false))
     });
 }
+
+// The Take/Live control comes and goes before the Mixer tab and the chevron in
+// the strip's row, which are matched by their place: the ring went from the one
+// pressed.
+#[test]
+fn a_key_on_the_mixer_tab_or_the_chevron_leaves_the_ring_there() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let size = Size::new(1400.0, 600.0);
+    let shown = |(open, tab): (bool, DockTab)| {
+        page_scope(bottom_dock(dock(open, tab, tab == DockTab::Pitch)))
+    };
+    let mut lost = Vec::new();
+    for (label, from, to) in [
+        ("Mixer", (true, DockTab::Pitch), (true, DockTab::Mixer)),
+        (
+            "Hide analysis panel",
+            (true, DockTab::Pitch),
+            (false, DockTab::Pitch),
+        ),
+        (
+            "Show analysis panel",
+            (false, DockTab::Pitch),
+            (true, DockTab::Pitch),
+        ),
+        // No Take/Live control either way.
+        (
+            "Hide analysis panel",
+            (true, DockTab::Range),
+            (false, DockTab::Range),
+        ),
+    ] {
+        let at = {
+            let settings = iced::Settings::default();
+            let mut ui = iced_test::Simulator::with_size(settings, size, shown(from));
+            ui.find(label).expect(label).bounds().center()
+        };
+        let now = Cell::new(from);
+        let mut window = Window::new(size, || shown(now.get()));
+        window.reach(at);
+        assert_eq!(window.does(key(Named::Space)).len(), 1, "{label}");
+        now.set(to);
+        window.wait(std::time::Duration::from_secs(1));
+        if window.ring().is_none() {
+            lost.push((label, from, to));
+        }
+    }
+    assert_eq!(lost, []);
+}

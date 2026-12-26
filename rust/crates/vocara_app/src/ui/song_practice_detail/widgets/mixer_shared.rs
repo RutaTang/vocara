@@ -28,6 +28,7 @@ use iced::advanced::layout::{self, flex, Layout};
 use iced::advanced::widget::{operation, tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
+use iced::keyboard::key::Named;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{column, container, row, Column, Space};
 use iced::{
@@ -40,7 +41,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{self, stop};
 use crate::ui::core::widgets::focus_traversal::{self, menu_scope, CurrentRow};
 use crate::ui::core::widgets::gesture::{barrier_holds, pointer};
 use crate::ui::core::widgets::handed_on;
@@ -524,6 +525,15 @@ pub struct PopupMenu<'a, M> {
     opens: Opens,
     /// What it reports as the menu opens.
     on_open: Vec<M>,
+    /// See [`PopupMenu::of_card`].
+    card: Option<Card>,
+}
+
+/// The card a menu is of, and the keys its rows name.
+#[derive(Debug, Clone)]
+struct Card {
+    id: Id,
+    keys: Vec<Named>,
 }
 
 impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
@@ -543,6 +553,7 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
             asked,
             opens,
             on_open: Vec::new(),
+            card: None,
         }
     }
 
@@ -571,7 +582,18 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
             asked,
             opens,
             on_open: Vec::new(),
+            card: None,
         }
+    }
+
+    /// It is the menu of the card `id` (`focus_ring`), whose `keys` its rows
+    /// name: pressed while it is open, one of them closes it and is the card's,
+    /// and Escape leaves the card with the ring, as Finder leaves what was
+    /// right-clicked selected, so that they do there what was read.
+    pub fn of_card(mut self, id: Id, keys: impl Into<Vec<Named>>) -> Self {
+        let keys = keys.into();
+        self.card = Some(Card { id, keys });
+        self
     }
 
     /// Reports `messages` as the menu opens, before any pick (a strip
@@ -895,6 +917,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
                 state,
                 at: layout.bounds().position() + offset + translation,
                 picked: Rc::clone(&self.picked),
+                card: self.card.as_ref(),
                 seen: handed_on::Seen::default(),
             }))),
             None => self.trigger.as_widget_mut().overlay(
@@ -924,6 +947,7 @@ struct MenuOverlay<'a, 'b, M> {
     state: &'b mut PopupState,
     at: Point,
     picked: Rc<Cell<bool>>,
+    card: Option<&'b Card>,
     /// Where the overlays it hands on saw the pointer (`handed_on`).
     seen: handed_on::Seen,
 }
@@ -1034,17 +1058,37 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
             return;
         };
         if let Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            key: keyboard::Key::Named(key),
+            modifiers,
+            repeat,
             ..
         }) = event
         {
-            self.close(shell);
-            shell.capture_event();
-            return;
+            if *key == Named::Escape {
+                self.close(shell);
+                if let Some(card) = self.card {
+                    focus_ring::give(card.id.clone());
+                }
+                shell.capture_event();
+                return;
+            }
+            // (Return is a row's, if one has the ring.)
+            let its = self.card.filter(|card| {
+                card.keys.contains(key) && !(*key == Named::Enter && focus_ring::shows())
+            });
+            if let Some(card) = its.filter(|_| modifiers.is_empty() && !repeat) {
+                self.close(shell);
+                // Which has this key next, as the page is handed it.
+                focus_ring::give(card.id.clone());
+                return;
+            }
         }
         // As a Mac's menu goes with its app's focus.
+        // (Closed, it has the event no more: its scope would come up again, and
+        // take the ring from what the menu gives it back to.)
         if let Event::Window(window::Event::Unfocused) = event {
             self.close(shell);
+            return;
         }
         let (tapped, taken) = self
             .state
@@ -1840,5 +1884,36 @@ mod tests {
             events = rest;
         }
         assert_eq!(did, [Did::Muted]);
+    }
+
+    // Closed as the window lost the focus, the menu had the event
+    // after that, and took the ring again to a row that is not there.
+    #[test]
+    fn a_menu_closed_by_the_window_losing_the_focus_gives_the_ring_back() {
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        use iced::keyboard::key::Named;
+
+        let view = || {
+            let items = vec![MenuItem::new("Effect", vec!["picked"])];
+            let trigger = container(Space::new()).width(80).height(24);
+            let menu = PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap);
+            page_scope(Element::from(menu))
+        };
+        let mut shown = Window::new(Size::new(300.0, 200.0), view);
+        shown.reach(Point::new(40.0, 12.0));
+        let trigger = shown.ring();
+        assert!(trigger.is_some());
+        shown.does(key(Named::Space));
+        shown.wait(std::time::Duration::from_secs(1));
+        assert_ne!(shown.ring(), trigger, "in the menu");
+        shown.does(Event::Window(window::Event::Unfocused));
+        shown.does(Event::Window(window::Event::Focused));
+        assert_eq!(shown.ring(), trigger);
+        // And it opens it again.
+        shown.does(key(Named::Space));
+        shown.wait(std::time::Duration::from_secs(1));
+        assert_eq!(shown.does(key(Named::Enter)), ["picked"]);
     }
 }

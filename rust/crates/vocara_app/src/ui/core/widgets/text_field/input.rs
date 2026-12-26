@@ -83,6 +83,7 @@ pub struct TextInput<'a, Message> {
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_submit: Option<Message>,
     on_escape: Option<Message>,
+    leaves_down: bool,
     caret_color: Color,
     style: StyleFn<'a, Theme>,
     last_status: Option<Status>,
@@ -106,6 +107,7 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
             on_input: None,
             on_submit: None,
             on_escape: None,
+            leaves_down: false,
             caret_color: DEFAULT_CARET,
             style: Box::new(default),
             last_status: None,
@@ -135,6 +137,13 @@ impl<'a, Message: Clone> TextInput<'a, Message> {
     /// focus. Empty, or without one, Escape takes the focus away.
     pub fn on_escape(mut self, message: Message) -> Self {
         self.on_escape = Some(message);
+        self
+    }
+
+    /// ↓ is not its own: what lies round it goes from it to what it has found (a
+    /// search field's, `focus_traversal::card_grid`).
+    pub fn leaves_down(mut self) -> Self {
+        self.leaves_down = true;
         self
     }
 
@@ -1313,7 +1322,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                         // technique page, which turned its volume.
                         keyboard::Key::Named(
                             named @ (key::Named::ArrowUp | key::Named::ArrowDown),
-                        ) => {
+                        ) if !(self.leaves_down
+                            && named == key::Named::ArrowDown
+                            && modifiers.is_empty()) =>
+                        {
                             let cursor_before = state.cursor;
                             let to = if named == key::Named::ArrowUp {
                                 0

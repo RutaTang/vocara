@@ -100,7 +100,8 @@ use crate::ui::core::widgets::controls::{
     icon_button, labelled, primary_button, secondary_button, tab, tab_strip, TabSize,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_ring::{control, stop};
+use crate::ui::core::widgets::focus_traversal::{gives_back, PANELS_HINT};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
@@ -1266,7 +1267,13 @@ fn tab_bar<'a>(active: RightTab, notes: usize, techniques: usize) -> Element<'a,
                 Message::SetRightTab,
             ),
             Space::new().width(Length::Fill),
-            panel_button(glyphs::PANEL_RIGHT, HIDE_TIP, Message::ToggleLyricsPanel),
+            control(
+                icon_button(glyphs::PANEL_RIGHT, Message::ToggleLyricsPanel)
+                    .panel()
+                    .tooltip(HIDE_TIP)
+                    .hint(PANELS_HINT)
+            )
+            .named(FOLD),
         ]
         .align_y(Vertical::Center)
         .height(Length::Fill),
@@ -1275,6 +1282,15 @@ fn tab_bar<'a>(active: RightTab, notes: usize, techniques: usize) -> Element<'a,
     .height(HEADER_HEIGHT - 1.0)
     .into()
 }
+
+/// What controls are to the keyboard's ring (`focus_ring::control`). The button
+/// that hides the panel and the rail that shows it are one, so that the key that
+/// did the one undoes it, as are those that open the Focus view and leave it;
+/// the editor's and the sync list's go back to what opens them.
+const FOLD: &str = "right panel";
+const FOCUS: &str = "lyrics focus";
+const EDIT: &str = "lyrics edit";
+const SYNC: &str = "lyrics sync";
 
 /// `_Rail`: the collapsed panel — a tap anywhere opens it.
 fn rail<'a>() -> Element<'a, Message> {
@@ -1301,7 +1317,8 @@ fn rail<'a>() -> Element<'a, Message> {
             ..theme::bare_button(&Theme::Dark, status)
         })
         .on_press(Message::ToggleLyricsPanel);
-    container(row![vrule(), labelled(open, SHOW_TIP)])
+    let open = control(labelled(open, SHOW_TIP)).named(FOLD);
+    container(row![vrule(), open])
         .width(RAIL_WIDTH)
         .height(Length::Fill)
         .style(fill(Studio::PANEL))
@@ -1478,25 +1495,35 @@ fn lyrics_toolbar<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                 panel_button(panel_glyphs::IMPORT, IMPORT_TIP, Message::BrowseImport),
                 // A double click on Edit or Sync leaves the editor or the
                 // sync list open (`view_toggle`).
-                icon_button(panel_glyphs::EDIT, toggle(LyricsMode::Edit))
-                    .panel()
-                    .tooltip(EDIT_TIP)
-                    .view_toggle(mode == LyricsMode::Edit),
+                control(
+                    icon_button(panel_glyphs::EDIT, toggle(LyricsMode::Edit))
+                        .panel()
+                        .tooltip(EDIT_TIP)
+                        .view_toggle(mode == LyricsMode::Edit)
+                )
+                .named(EDIT),
                 // Nothing saved yet has no lines to sync.
-                icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
-                    .panel()
-                    .tooltip(if data.has_lyrics {
-                        SYNC_TIP
-                    } else {
-                        SYNC_SAVE_FIRST_TIP
-                    })
-                    .view_toggle(mode == LyricsMode::Sync)
-                    .enabled(data.has_lyrics),
-                panel_button(
+                // Opened with a key, it leaves Space to the list, whose hint
+                // asks for it.
+                control(
+                    icon_button(panel_glyphs::SYNC, toggle(LyricsMode::Sync))
+                        .panel()
+                        .tooltip(if data.has_lyrics {
+                            SYNC_TIP
+                        } else {
+                            SYNC_SAVE_FIRST_TIP
+                        })
+                        .view_toggle(mode == LyricsMode::Sync)
+                        .enabled(data.has_lyrics)
+                )
+                .named(SYNC)
+                .leaves_as_pressed(mode != LyricsMode::Sync),
+                control(panel_button(
                     panel_glyphs::FOCUS,
                     FOCUS_TIP,
                     Message::SetLyricsFocus(true)
-                ),
+                ))
+                .named(FOCUS),
             ]
             .spacing(2),
         ]
@@ -1543,7 +1570,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             .color(Studio::TEXT_PRIMARY);
         let buttons = row![
             secondary_button(IMPORT_TIP, Some(Message::BrowseImport)),
-            primary_button("Paste lyrics", Some(Message::PasteLyrics)),
+            control(primary_button("Paste lyrics", Some(Message::PasteLyrics))).or(EDIT),
         ]
         .spacing(8);
         let content = if size.height >= EMPTY_STATE_HEIGHT {
@@ -1757,7 +1784,8 @@ fn lyrics_editor<'a>(
     can_save: bool,
 ) -> Element<'a, Message> {
     let id = state.editor_id();
-    responsive(move |size| {
+    // Closed, it leaves the ring on what a key opened it with.
+    gives_back(responsive(move |size| {
         let compact = size.height < EDITOR_COMPACT_BELOW;
         let within = if compact { 3.0 } else { 7.0 };
         // The field takes the whole well, up to its outline: a press beside
@@ -1775,7 +1803,8 @@ fn lyrics_editor<'a>(
             )
             .height(Length::Fill)
             .caret_color(Studio::ACCENT)
-            .style(editor_style);
+            // Its outline says that it has the keyboard, as every field's does.
+            .style(theme::prose_field);
         let cancel = Message::SetLyricsMode(LyricsMode::Read);
         on_escape_in_field(
             container(
@@ -1784,8 +1813,12 @@ fn lyrics_editor<'a>(
                     Space::new().height(if compact { 6 } else { 10 }),
                     row![
                         Space::new().width(Length::Fill),
-                        secondary_button("Cancel", Some(cancel.clone())),
-                        primary_button("Save", can_save.then_some(Message::ApplyEditedLyrics)),
+                        control(secondary_button("Cancel", Some(cancel.clone()))).or(EDIT),
+                        control(primary_button(
+                            "Save",
+                            can_save.then_some(Message::ApplyEditedLyrics)
+                        ))
+                        .or(EDIT),
                     ]
                     .spacing(8),
                 ]
@@ -1801,21 +1834,7 @@ fn lyrics_editor<'a>(
             .height(Length::Fill),
             cancel,
         )
-    })
-    .into()
-}
-
-/// The editor's text, `Studio.textPrimary`, on the text field's well
-/// (`DESIGN.md`, Text fields): `WELL`, radius 6, an inset outline; the hint
-/// faint, Material's selection.
-fn editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
-    text_editor::Style {
-        background: iced::Background::Color(Studio::WELL),
-        border: boxed(None, radius::WELL, Some(Studio::BORDER_STRONG)).border,
-        placeholder: Studio::TEXT_FAINT,
-        value: Studio::TEXT_PRIMARY,
-        selection: theme::SELECTION,
-    }
+    }))
 }
 
 // ------------------------------------------------------------ the sync view
@@ -1915,14 +1934,21 @@ fn lyrics_sync<'a>(state: &'a LyricsPanelState, data: RightPanelData<'a>) -> Ele
                             .then_some(Message::ClearLyricTimes),
                     ),
                     Space::new().width(Length::Fill),
-                    secondary_button("Done", Some(Message::SetLyricsMode(LyricsMode::Read))),
+                    control(secondary_button(
+                        "Done",
+                        Some(Message::SetLyricsMode(LyricsMode::Read))
+                    ))
+                    .or(SYNC),
                     Space::new().width(8),
                     // Dead with every line stamped, as Clear with none, and
                     // while the song stands at its start or end.
-                    primary_button(
+                    // Past the last line Space is the song's again, with the
+                    // ring on it too.
+                    control(primary_button(
                         "Tap",
                         (line_left && data.times_lyrics).then_some(Message::StampNextLyric),
-                    ),
+                    ))
+                    .leaves_as_greyed(),
                 ])
                 .padding([10, 12]),
             ]
@@ -2208,6 +2234,7 @@ fn tile<'a>(content: Element<'a, Message>, padding: Padding) -> Element<'a, Mess
 /// `BORDER_STRONG` outline. It showed nothing, though a tap opens or seeks.
 /// A right-click reports `on_menu`.
 fn tap_tile<'a>(
+    id: &str,
     content: Element<'a, Message>,
     padding: Padding,
     on_tap: Vec<Message>,
@@ -2216,6 +2243,7 @@ fn tap_tile<'a>(
     let lift = container(Space::new().width(Length::Fill).height(Length::Fill))
         .style(|_| boxed(Some(TILE_HOVER), radius::CARD, Some(Studio::BORDER_STRONG)));
     container(tap_area(
+        format!("card {id}"),
         hover(tile(content, padding), lift),
         on_tap,
         on_menu,
@@ -2266,7 +2294,8 @@ fn note_tile<'a>(
         Space::new().width(8),
         words
     ];
-    tap_tile(content.into(), Padding::from([9, 10]), on_tap, on_menu)
+    let padding = Padding::from([9, 10]);
+    tap_tile(&note.id, content.into(), padding, on_tap, on_menu)
 }
 
 /// The name of the take a card's mark is on, in a list of every take's: cut
@@ -2423,14 +2452,17 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), on_tap, on_menu)
+    let padding = ltrb(10.0, 5.0, 5.0, 5.0);
+    tap_tile(&marker.id, content.into(), padding, on_tap, on_menu)
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and
 /// release over `content` that nothing inside it took (a button within)
 /// reports `messages`, in order, as do Space and Return while it has the
-/// keyboard's ring; a right press, `on_menu`.
+/// keyboard's ring; a right press, `on_menu`. The ring stays on what is called
+/// `name` from the list of every take's to that of the take it selects.
 fn tap_area<'a>(
+    name: String,
     content: Element<'a, Message>,
     messages: Vec<Message>,
     on_menu: Message,
@@ -2467,7 +2499,7 @@ fn tap_area<'a>(
             .is_over(bounds)
             .then_some(mouse::Interaction::Pointer)
     }));
-    stop(area).press(pressed_by_key).into()
+    stop(area).named(name).press(pressed_by_key).into()
 }
 
 // -------------------------------------------------------------- Focus view
@@ -2490,11 +2522,14 @@ pub fn lyrics_focus_overlay<'a>(
         lyrics_reader(state, focus_data(&state.focus_draft, &data), true),
         // The design's 28 px icon button, with its tooltip.
         container(
-            crate::ui::core::widgets::controls::icon_button(
-                Icon::Minimize2,
-                Message::SetLyricsFocus(false)
+            control(
+                crate::ui::core::widgets::controls::icon_button(
+                    Icon::Minimize2,
+                    Message::SetLyricsFocus(false)
+                )
+                .tooltip(EXIT_FOCUS_TIP)
             )
-            .tooltip(EXIT_FOCUS_TIP)
+            .named(FOCUS)
         )
         .padding(Padding {
             top: 12.0,

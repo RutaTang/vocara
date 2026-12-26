@@ -90,11 +90,14 @@ use crate::ui::core::widgets::controls::{
     PARAMETER_VALUE_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::control;
+use crate::ui::core::widgets::focus_traversal::PANELS_HINT;
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::{
-    fader_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
+    fader_db, level_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
+    LEVEL_STEPS,
 };
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -521,21 +524,19 @@ pub fn send_name(bus_id: &str, targets: &[&FxBus]) -> String {
         .map_or_else(|| "—".to_string(), |b| b.name.clone())
 }
 
-/// A send level as its readout shows it: "-∞" when off, else whole dB.
+/// A send level as its readout shows it: "-∞" when off, else as every other
+/// level (in whole dB, −7.5 read as −8, and what was typed was not what one
+/// read).
 pub fn fmt_send_db(db: f64) -> String {
     if db <= SEND_OFF_DB {
         "-∞".to_string()
     } else {
-        round_to_i64(db).to_string()
+        level_db(db)
     }
 }
 
 /// The bottom of a send's fader, where it is off.
 const SEND_LEAST_DB: f64 = -48.0;
-
-/// How far a key moves a send's fader, in dB, fine and coarse: it reads whole
-/// ones.
-const SEND_STEPS: (f64, f64) = (1.0, 6.0);
 
 /// The send level at fader position `v`: -48 dB to 0 dB, and the bottom
 /// off. The bottom sent at -48 dB under a "-∞" label, so a send pulled all
@@ -866,6 +867,10 @@ pub fn left_panel<'a, M: Clone + 'a>(
         .into()
 }
 
+/// What the button that hides the inspector and the rail that shows it are to
+/// the keyboard: one control, so that the key that did the one undoes it.
+const FOLD: &str = "inspector";
+
 /// `_Rail`: the thin collapsed rail (mirrors the right panel's rail,
 /// flipped) — the show-inspector icon over "Inspector" turned a quarter
 /// clockwise; a press anywhere on it opens the strip.
@@ -907,17 +912,15 @@ fn rail<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
             }
         })
         .on_press(on(Message::ToggleInspectorPanel));
-    container(row![
-        labelled(
-            material_tooltip(face, "Show inspector", 6.0),
-            "Show inspector"
-        ),
-        vline()
-    ])
-    .width(RAIL_WIDTH)
-    .height(Length::Fill)
-    .style(fill(Studio::PANEL))
-    .into()
+    let show = labelled(
+        material_tooltip(face, format!("Show inspector\n{PANELS_HINT}"), 6.0),
+        "Show inspector",
+    );
+    container(row![control(show).named(FOLD), vline()])
+        .width(RAIL_WIDTH)
+        .height(Length::Fill)
+        .style(fill(Studio::PANEL))
+        .into()
 }
 
 /// The rail's "Inspector": 11 px semibold `TEXT_SECONDARY` (`DESIGN.md`,
@@ -965,9 +968,13 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
                 .line_height(Pixels(type_scale::LINE))
                 .color(Studio::TEXT_PRIMARY),
             Space::new().width(Length::Fill),
-            icon_button(glyphs::PANEL_LEFT, on(Message::ToggleInspectorPanel))
-                .panel()
-                .tooltip("Hide inspector"),
+            control(
+                icon_button(glyphs::PANEL_LEFT, on(Message::ToggleInspectorPanel))
+                    .panel()
+                    .tooltip("Hide inspector")
+                    .hint(PANELS_HINT)
+            )
+            .named(FOLD),
         ]
         .align_y(Vertical::Center),
     )
@@ -1277,7 +1284,7 @@ pub fn footer_db(volume: f64) -> String {
     minus_sign(format!("{} dB", fader_db(volume)))
 }
 
-/// A send's level readout: "−10 dB", "−∞ dB" when off.
+/// A send's level readout: "−10.0 dB", "−∞ dB" when off.
 pub fn send_db_label(level_db: f64) -> String {
     minus_sign(format!("{} dB", fmt_send_db(level_db)))
 }
@@ -1527,7 +1534,7 @@ fn routing_rows<'a, M: Clone + 'a>(
             on(Message::CommitFx),
         )
         .reset_to(send_fader_value(0.0) as f32)
-        .stepping((SEND_LEAST_DB, 0.0), SEND_STEPS)
+        .stepping((SEND_LEAST_DB, 0.0), LEVEL_STEPS)
         .types(typed)
         .tip(SEND_LEVEL_TIP)
         .into();
@@ -1536,6 +1543,13 @@ fn routing_rows<'a, M: Clone + 'a>(
             .icon_size(12.0)
             .tooltip(REMOVE_SEND)
             .into();
+        // Added, removed or fed to another bus, a send is another row, and the
+        // ring stays on its slot: on the X of the next one, the same key once
+        // more would remove that.
+        let target = control(target).named(slot_name(i)).into();
+        let remove = control(remove)
+            .named(format!("remove send {}", send.bus_id))
+            .or(slot_name(i));
         rows.push(
             column![
                 routing_row(if i == 0 { "Send" } else { "" }, target, level),
@@ -1571,9 +1585,10 @@ fn routing_rows<'a, M: Clone + 'a>(
             },
             SEND_MENU_WIDTH,
         );
+        let slot = menu_popup(EMPTY_SLOT.to_string(), None, true, menu, opened, on);
         rows.push(routing_row(
             if sends.is_empty() { "Send" } else { "" },
-            menu_popup(EMPTY_SLOT.to_string(), None, true, menu, opened, on),
+            control(slot).named(slot_name(sends.len())).into(),
             Space::new().into(),
         ));
         rows_height += height::CONTROL;
@@ -1613,6 +1628,12 @@ fn routing_rows<'a, M: Clone + 'a>(
         sends: rows,
         output,
     }
+}
+
+/// The pop-up of the send in slot `i`, or of the empty slot there, to the
+/// keyboard's ring.
+fn slot_name(i: usize) -> String {
+    format!("send {i}")
 }
 
 /// The empty send slot's pop-up text.

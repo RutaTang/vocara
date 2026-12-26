@@ -167,11 +167,11 @@ fn the_keys_move_the_playhead_and_the_loops_edges() {
     let sent = window.does(key(Named::ArrowLeft));
     assert_eq!(starts(&sent), [1_900]);
     let sent = window.does(key(Named::End));
-    assert_eq!(starts(&sent), [6_000], "no further than the end");
+    assert_eq!(starts(&sent), [5_850], "as short as a loop can be");
     let edge = window.to(key(Named::Tab)).expect("the end");
     assert!((edge.center_x() - at(6_000.0).x).abs() < 1.0, "{edge:?}");
     let sent = window.all(&[key(Named::PageUp), key(Named::Home)]);
-    assert_eq!(ends(&sent), [7_000, 2_000]);
+    assert_eq!(ends(&sent), [7_000, 2_150]);
 
     // With no loop there is the playhead alone.
     let r = not_looping(2_000, 6_000);
@@ -579,4 +579,40 @@ fn a_handle_drag_adds_the_whole_distance_not_each_rounded_tick() {
     assert_eq!(last, 8000 + (60.0 * ms_per_px).round() as i64);
     // Rounding each quarter pixel on its own would never have moved it.
     assert_eq!((0.25f64 * ms_per_px).round(), 0.0);
+}
+
+// A key took the playhead to a whole second (⇧: to a multiple of ten): while
+// the song played, ← went to the start of the second it was in and never past
+// it.
+#[test]
+fn the_keys_go_back_past_the_second_that_plays() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift};
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let position = Cell::new(4_300);
+    let mut window = Window::new(Size::new(SCREEN_W, 100.0), || {
+        page_scope(ruler_bar(RulerBar {
+            position: Duration::from_millis(position.get()),
+            song_end_ms: 60_000,
+            ..not_looping(0, 60_000)
+        }))
+    });
+    window.does(key(Named::Tab));
+    // Pressed twice a second as it plays on.
+    let mut went = Vec::new();
+    for _ in 0..3 {
+        let to = seeks(&window.does(key(Named::ArrowLeft)))[0];
+        went.push(to);
+        position.set(u64::try_from(to).unwrap() + 500);
+    }
+    assert!(went[1] < went[0] && went[2] < went[1], "{went:?}");
+    // On by about a second, not by what is left of this one.
+    position.set(4_900);
+    let on = seeks(&window.does(key(Named::ArrowRight)))[0];
+    assert!(on >= 5_500, "{on}");
+    position.set(31_000);
+    let back = seeks(&window.does(shift(Named::ArrowLeft)))[0];
+    assert!(back <= 25_000, "{back}");
 }

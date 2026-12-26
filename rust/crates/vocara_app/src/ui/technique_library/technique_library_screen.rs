@@ -78,7 +78,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{list_unread, REVEAL_LIBRARY};
-use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener};
+use crate::ui::core::widgets::focus_ring::DELETE_KEYS;
 use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
@@ -91,7 +91,7 @@ use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{
-    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, DELETE_KEYS, FILL_HOVERED, RENAME_KEY,
+    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, FILL_HOVERED, RENAME_KEY,
 };
 use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
@@ -189,9 +189,6 @@ pub struct TechniqueLibraryScreen {
     /// (the pages beneath are not drawn), so its pop puts the offset back.
     grid_id: iced::widget::Id,
     grid_scroll: f32,
-    /// The card a key opened last, which has the ring again once its page is
-    /// left.
-    opener: Option<Opener>,
     /// What the sync engine announces after applying remote rows (the
     /// library's broadcast): a freshness reload.
     remote_applied: Arc<RemoteAppliedBroadcast>,
@@ -351,7 +348,6 @@ impl TechniqueLibraryScreen {
         let screen = Self {
             vm: Box::new(vm),
             opening: false,
-            opener: None,
             grid_id: iced::widget::Id::unique(),
             grid_scroll: 0.0,
             remote_applied: services.library.remote_applied.clone(),
@@ -540,10 +536,6 @@ impl TechniqueLibraryScreen {
             return None;
         }
         self.opening = true;
-        self.opener = match &route {
-            Route::Technique { id } | Route::TechniqueEdit { id } => opened_by_key(card_id(id)),
-            _ => None,
-        };
         Some(Navigation::Push(route))
     }
 
@@ -856,9 +848,7 @@ impl Screen for TechniqueLibraryScreen {
     fn returned(&mut self, _services: &Services) -> Update<Message> {
         let reload = self.vm.refresh();
         self.opening = false;
-        // Back where it was, and the card a key opened with the ring: the
-        // technique page took the grid's widgets.
-        let ring = self.opener.take().map_or_else(Task::none, Opener::back);
+        // Back where it was: the technique page took the grid's widgets.
         let restore = iced::widget::operation::scroll_to(
             self.grid_id.clone(),
             iced::widget::scrollable::AbsoluteOffset {
@@ -866,9 +856,7 @@ impl Screen for TechniqueLibraryScreen {
                 y: Some(self.grid_scroll),
             },
         );
-        Step::effect(reload)
-            .into_update()
-            .and_task(restore.chain(ring))
+        Step::effect(reload).into_update().and_task(restore)
     }
 
     fn dispose(&mut self, _services: &Services) {
@@ -914,12 +902,14 @@ pub fn clear_label(searching: bool, filtering: bool) -> &'static str {
 /// well (its outline the accent at 60 % while focused), a 13 px search
 /// glyph in `TEXT_FAINT` inside it at the left, 12 px text. While it holds
 /// a search, a clear button sits inside its right end, and Escape in it
-/// clears it too, as in a macOS search field.
+/// clears it too, as in a macOS search field. ↓ and Return go from it to the
+/// first card.
 fn search_field(query: &str) -> Element<'_, Message> {
     let input = text_input("Search techniques", query)
         .id(SEARCH)
         .on_input(Message::Query)
         .on_escape(Message::Query(String::new()))
+        .leaves_down()
         .size(theme::FIELD_TEXT_SIZE)
         .line_height(iced::Pixels(type_scale::LINE))
         .padding(Padding {
@@ -1166,6 +1156,7 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     .width(Length::Fill)
     .align_x(Horizontal::Right);
     with_card_menu(
+        &t.id,
         hover(card, trash),
         vec![
             StudioMenuItem::new(OPEN, Message::Open(t.id.clone()))
@@ -1179,6 +1170,7 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
                 .key(DELETE_KEY)
                 .danger(true),
         ],
+        vec![Named::Enter, Named::F2],
     )
 }
 

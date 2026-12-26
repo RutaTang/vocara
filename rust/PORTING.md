@@ -541,8 +541,10 @@ small and written down in the module that has it:
   Space or Return presses it (`focus_ring`, `focus_traversal`), where
   Flutter's stopped on Material's focusable widgets. On macOS that follows
   the system's "Keyboard navigation" setting; without it Tab goes between
-  text fields. The arrow keys move among a library's cards and set the value
-  of the slider, fader or knob that has the ring, none of which Flutter had.
+  text fields. The arrow keys move among a library's cards, a track's header
+  and an effect (each one Tab stop), and set the value of the slider, fader or
+  knob that has the ring; F6 goes from one of the song page's panels to the
+  next. Flutter had none of these.
 - A press on a shown scrollbar's track pages at once, where Flutter's tap
   waited out the gesture arena (to the release, or 100 ms) when a
   recognizer above the view wanted the press too: iced has no arena
