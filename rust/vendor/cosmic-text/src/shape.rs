@@ -1183,7 +1183,12 @@ impl ShapeLine {
     /// (<https://www.unicode.org/reports/tr9/#L1>). Upstream leaves them in
     /// the word before them: where that reads the other way than the
     /// paragraph, the space stood at the line's margin and the word off it.
-    fn set_spaces_at_the_end(&self, line: &[VlRange]) -> (Vec<VlRange>, Vec<unicode_bidi::Level>) {
+    /// And how wide those spaces are, at `font_size`.
+    fn set_spaces_at_the_end(
+        &self,
+        line: &[VlRange],
+        font_size: f32,
+    ) -> (Vec<VlRange>, Vec<unicode_bidi::Level>, f32) {
         let own = if self.rtl {
             unicode_bidi::Level::rtl()
         } else {
@@ -1192,8 +1197,14 @@ impl ShapeLine {
         let level = |range: &VlRange| self.spans[range.0].level;
         let mut ranges = line.to_vec();
         let mut spaces: Vec<VlRange> = Vec::new();
+        let mut spaces_w = 0.0;
         while let Some((span_index, start, end)) = ranges.pop() {
             let span = &self.spans[span_index];
+            // None of a word that is cut to the width of a line: there was no
+            // room for a letter of it.
+            if (start.0 + 1, 0) == end && start.1 == span.words[start.0].glyphs.len() {
+                continue;
+            }
             // Its last word, the words of a span that reads the other way
             // counted from its end.
             let forward = self.rtl == span.level.is_rtl();
@@ -1211,6 +1222,7 @@ impl ShapeLine {
                 break;
             };
             spaces.push((span_index, (space, 0), (space + 1, 0)));
+            spaces_w += span.words[space].width(font_size);
             let rest = if forward {
                 (start, (space, 0))
             } else {
@@ -1221,12 +1233,12 @@ impl ShapeLine {
             }
         }
         if spaces.iter().all(|space| level(space) == own) {
-            return (line.to_vec(), line.iter().map(level).collect());
+            return (line.to_vec(), line.iter().map(level).collect(), spaces_w);
         }
         let mut levels: Vec<_> = ranges.iter().map(level).collect();
         levels.resize(ranges.len() + spaces.len(), own);
         ranges.extend(spaces.into_iter().rev());
-        (ranges, levels)
+        (ranges, levels, spaces_w)
     }
 
     pub fn layout(
@@ -1424,6 +1436,13 @@ impl ShapeLine {
                 );
             }
         } else {
+            // vocara: whether a space at `line`'s start is one the line above
+            // it has no room for, which no line shows: a wrapped line starts
+            // with a word, as in a browser. Upstream left out one or two such
+            // spaces, and began the line with the next.
+            let hangs = |line: &VisualLine, above: &[VisualLine]| {
+                wrap != Wrap::Glyph && line.ranges.is_empty() && !above.is_empty()
+            };
             for (span_index, span) in self.spans.iter().enumerate() {
                 let mut word_range_width = 0.;
                 let mut width_before_last_blank = 0.;
@@ -1434,6 +1453,13 @@ impl ShapeLine {
                     // incongruent directions
                     let mut fitting_start = (span.words.len(), 0);
                     for (i, word) in span.words.iter().enumerate().rev() {
+                        if word.blank
+                            && fitting_start == (i + 1, 0)
+                            && hangs(&current_visual_line, &visual_lines)
+                        {
+                            fitting_start = (i, 0);
+                            continue;
+                        }
                         let word_width = word.width(font_size);
 
                         // Addition in the same order used to compute the final width, so that
@@ -1574,6 +1600,13 @@ impl ShapeLine {
                     // congruent direction
                     let mut fitting_start = (0, 0);
                     for (i, word) in span.words.iter().enumerate() {
+                        if word.blank
+                            && fitting_start == (i, 0)
+                            && hangs(&current_visual_line, &visual_lines)
+                        {
+                            fitting_start = (i + 1, 0);
+                            continue;
+                        }
                         let word_width = word.width(font_size);
                         if current_visual_line.w + (word_range_width + word_width)
                             <= width_opt.unwrap_or(f32::INFINITY)
@@ -1733,7 +1766,8 @@ impl ShapeLine {
                 continue;
             }
             // vocara: the line's spaces at its end apart, at its own level.
-            let (ranges, levels) = self.set_spaces_at_the_end(&visual_line.ranges);
+            let (ranges, levels, spaces_w) =
+                self.set_spaces_at_the_end(&visual_line.ranges, font_size);
             let new_order = self.reorder(&levels);
             let mut glyphs = cached_glyph_sets
                 .pop()
@@ -1744,13 +1778,17 @@ impl ShapeLine {
             let mut max_descent: f32 = 0.;
             // vocara: the line's runs, as SkParagraph measures them.
             let mut runs: Vec<RunMetrics> = Vec::new();
+            // vocara: by its words, as a browser does: the spaces it ends
+            // with stand past them, where upstream moved the words half
+            // their width off the center, or all of it off the right margin.
+            let words_w = visual_line.w - spaces_w;
             let alignment_correction = match (align, self.rtl) {
-                (Align::Left, true) => line_width - visual_line.w,
+                (Align::Left, true) => line_width - words_w,
                 (Align::Left, false) => 0.,
                 (Align::Right, true) => 0.,
-                (Align::Right, false) => line_width - visual_line.w,
-                (Align::Center, _) => (line_width - visual_line.w) / 2.0,
-                (Align::End, _) => line_width - visual_line.w,
+                (Align::Right, false) => line_width - words_w,
+                (Align::Center, _) => (line_width - words_w) / 2.0,
+                (Align::End, _) => line_width - words_w,
                 (Align::Justified, _) => 0.,
             };
 

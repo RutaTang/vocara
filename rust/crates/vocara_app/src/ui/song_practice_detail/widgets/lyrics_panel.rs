@@ -83,8 +83,8 @@ use iced::widget::{
     Space,
 };
 use iced::{
-    keyboard, mouse, widget, Border, Color, Element, Event, Length, Padding, Pixels, Point,
-    Rectangle, Renderer, Task, Theme, Vector,
+    keyboard, mouse, widget, Color, Element, Event, Length, Padding, Pixels, Point, Rectangle,
+    Renderer, Task, Theme, Vector,
 };
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::lyric_line::LyricLine;
@@ -1748,29 +1748,23 @@ fn lyrics_editor<'a>(
     let id = state.editor_id();
     responsive(move |size| {
         let compact = size.height < EDITOR_COMPACT_BELOW;
-        let field = text_editor(&editor.content)
+        let within = if compact { 3.0 } else { 7.0 };
+        // The field takes the whole well, up to its outline: a press beside
+        // the text is a press in it.
+        let well = text_editor(&editor.content)
             .id(id.clone())
             .placeholder(EDITOR_PLACEHOLDER)
             .on_action(Message::EditorAction)
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
-            .padding(theme::FIELD_PADDING)
+            .padding(
+                Padding::default()
+                    .vertical(theme::FIELD_PADDING.top + within)
+                    .horizontal(theme::FIELD_PADDING.left + 5.0),
+            )
             .height(Length::Fill)
             .caret_color(Studio::ACCENT)
             .style(editor_style);
-        // The text field's well (`DESIGN.md`, Text fields): `WELL`, radius
-        // 6, an inset outline.
-        let well = container(field)
-            .padding(if compact { [3, 5] } else { [7, 5] })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| {
-                boxed(
-                    Some(Studio::WELL),
-                    radius::WELL,
-                    Some(Studio::BORDER_STRONG),
-                )
-            });
         let cancel = Message::SetLyricsMode(LyricsMode::Read);
         on_escape_in_field(
             container(
@@ -1800,12 +1794,13 @@ fn lyrics_editor<'a>(
     .into()
 }
 
-/// The editor's text: `Studio.textPrimary` on the well (no fill or border of
-/// its own), the hint faint, Material's selection.
+/// The editor's text, `Studio.textPrimary`, on the text field's well
+/// (`DESIGN.md`, Text fields): `WELL`, radius 6, an inset outline; the hint
+/// faint, Material's selection.
 fn editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style {
-        background: iced::Background::Color(Color::TRANSPARENT),
-        border: Border::default(),
+        background: iced::Background::Color(Studio::WELL),
+        border: boxed(None, radius::WELL, Some(Studio::BORDER_STRONG)).border,
         placeholder: Studio::TEXT_FAINT,
         value: Studio::TEXT_PRIMARY,
         selection: theme::SELECTION,
