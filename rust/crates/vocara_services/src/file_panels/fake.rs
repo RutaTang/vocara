@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Kind, Panel, Request};
+use crate::unattended;
 
 #[derive(Debug, Default)]
 struct State {
@@ -28,9 +29,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The installed fake's answer for a panel of `kind` set up as `panel`
 /// (recorded), or `None` when no fake is installed and the platform's
-/// panel is to run.
+/// panel is to run. With nobody there to answer it ([`unattended`]), it is
+/// cancelled.
 pub(super) fn answer(kind: Kind, panel: &Panel) -> Option<Option<Vec<PathBuf>>> {
-    let state = lock(&INSTALLED).clone()?;
+    let Some(state) = lock(&INSTALLED).clone() else {
+        return unattended::declared().then_some(None);
+    };
     let mut state = lock(&state);
     state.requests.push(Request {
         kind,
@@ -81,5 +85,21 @@ impl FakeFilePanels {
 impl Drop for FakeFilePanels {
     fn drop(&mut self) {
         *lock(&INSTALLED) = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app's tests that press every button waited for good on a Mac.
+    #[test]
+    fn with_nobody_there_a_panel_no_fake_answers_is_cancelled() {
+        // No fake meanwhile.
+        let _serial = lock(&SERIAL);
+        unattended::declare();
+        for kind in [Kind::SaveFile, Kind::PickFile, Kind::PickFiles] {
+            assert_eq!(answer(kind, &Panel::default()), Some(None), "{kind:?}");
+        }
     }
 }

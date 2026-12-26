@@ -18,7 +18,7 @@ pub const DENIED_MESSAGE: &str =
 pub fn request() -> bool {
     #[cfg(target_os = "macos")]
     {
-        macos::request()
+        crate::unattended::declared() || macos::request()
     }
     #[cfg(not(target_os = "macos"))]
     {

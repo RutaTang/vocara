@@ -32,6 +32,7 @@ pub mod set_aside;
 pub mod source_separation_service;
 pub mod spectrogram_service;
 pub mod technique_media_service;
+pub mod unattended;
 pub mod update_check_service;
 pub mod vocal_tract;
 pub mod waveform_service;

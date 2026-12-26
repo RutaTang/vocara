@@ -142,6 +142,8 @@ impl Screen {
     pub(super) fn new(app: App, size: Size, told: bool) -> Self {
         // One that has had no press.
         last_press::forget();
+        // Any button may be pressed here, those that open a file panel too.
+        vocara_services::unattended::declare();
         let mut screen = Self {
             app,
             size,
