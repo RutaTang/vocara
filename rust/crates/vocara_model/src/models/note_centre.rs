@@ -27,6 +27,7 @@
 //! reads as it always did, and a note's edges are the voice's.
 
 use std::collections::VecDeque;
+use std::f64::consts::TAU;
 
 use super::spectrogram::AnalysisFraming;
 use super::voice_metrics::{hz_to_midi, VoiceMetrics};
@@ -68,6 +69,18 @@ const LEAST_CYCLES: usize = 2;
 /// their length or longer stays two notes in turn, however quick, and one that
 /// swings through them is a vibrato.
 const ROUND: f64 = 0.76;
+
+/// The fewest frames a second for which that holds, those of a take at 44.1
+/// kHz; see [`depth_seen`].
+const FULL_FRAMES_PER_SECOND: f64 = 44_100.0 / 512.0;
+
+/// How much of the depth of a swing of `hz` its frames show. The pitch is a
+/// median over five frames, so a turn is no further out than the frames
+/// beside it are: with eight frames to a cycle, as at 24 kHz, a sine measures
+/// a [`Cycle::shape`] of 0.9.
+fn depth_seen(hz: f64, frames_per_second: f64) -> f64 {
+    (TAU * hz / frames_per_second).cos().max(0.1)
+}
 
 /// How much more than [`ROUND`] any three cycles of a vibrato may measure:
 /// enough for its own waver, and not for a trill or a quick figure that
@@ -282,6 +295,7 @@ struct Swing {
     hz: f64,
     centre: f64,
     half: f64,
+    /// As a take of [`FULL_FRAMES_PER_SECOND`] would measure, if it has fewer.
     shape: f64,
 }
 
@@ -291,11 +305,13 @@ impl Swing {
             let cycles = cycles.iter().flatten();
             cycles.clone().map(of).sum::<f64>() / cycles.count() as f64
         };
+        let hz = frames_per_second / mean(|c| c.frames() as f64);
+        let seen = depth_seen(hz, frames_per_second.min(FULL_FRAMES_PER_SECOND));
         Swing {
-            hz: frames_per_second / mean(|c| c.frames() as f64),
+            hz,
             centre: mean(|c| c.centre),
             half: mean(|c| c.half),
-            shape: mean(|c| c.shape),
+            shape: mean(|c| c.shape) * seen / depth_seen(hz, FULL_FRAMES_PER_SECOND),
         }
     }
 }

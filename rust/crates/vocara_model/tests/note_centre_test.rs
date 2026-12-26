@@ -109,6 +109,49 @@ fn a_held_vibrato_is_at_its_centre_throughout() {
     }
 }
 
+/// A take from an old library can be of 22 to 32 kHz: few frames see a cycle
+/// of its vibrato, and their median cuts the ends off each. A wide one looked
+/// to stay on two notes as a trill does. One that does stay is still a trill.
+#[test]
+fn a_vibrato_that_few_frames_see_is_one_note() {
+    // As the analysis smooths a pitch.
+    let median = |midi: &[f64]| -> Vec<f64> {
+        let of = |at: usize| {
+            let mut near = midi[at.saturating_sub(2)..(at + 3).min(midi.len())].to_vec();
+            near.sort_by(f64::total_cmp);
+            near[near.len() / 2]
+        };
+        (0..midi.len()).map(of).collect()
+    };
+    for sample_rate in [22_050, 24_000, 32_000] {
+        let frames_per_second = sample_rate as f64 / 512.0;
+        let line = |swing: &dyn Fn(f64) -> f64| {
+            let frames = 0..(3.0 * frames_per_second) as usize;
+            let midi: Vec<f64> = frames
+                .map(|i| swing(i as f64 / frames_per_second))
+                .collect();
+            let mut metrics = singing(&median(&midi));
+            metrics.sample_rate = sample_rate;
+            CentreLine::of(&metrics, MAX_NOTE_GAP)
+        };
+        for hz in [3.6, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5] {
+            for extent in [0.5, 1.0, 1.5] {
+                let line = line(&|t| 60.0 + extent * (2.0 * PI * hz * t).sin());
+                // The turn at either end is as good as not there.
+                for fr in 5..line.midi.len() - 5 {
+                    let midi = line.midi[fr];
+                    let what = format!("±{extent} at {hz} Hz of {sample_rate}, frame {fr}");
+                    assert!(line.vibrato[fr], "{what}: in no vibrato");
+                    assert!((midi - 60.0).abs() < 0.3, "{what} at {midi}");
+                }
+            }
+        }
+        // Seven notes a second, each held but for a moment.
+        let line = line(&|t| 60.0 + (4.0 * (2.0 * PI * 3.5 * t).sin()).clamp(-1.0, 1.0));
+        assert!(!line.vibrato.contains(&true), "a trill of {sample_rate}");
+    }
+}
+
 /// A dropout of the tracker's within a vibrato stays one, and the frames
 /// either side are of the same vibrato.
 #[test]
