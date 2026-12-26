@@ -463,7 +463,7 @@ impl User {
     }
 
     /// Which of all the stops `key` goes to.
-    fn goes(&mut self, key: Named) -> usize {
+    pub(super) fn goes(&mut self, key: Named) -> usize {
         let at = self.screen.now + 16 * MS;
         self.screen.feed_in(&[keys::key(key)], at);
         let has_it = self.stops().iter().position(|stop| stop.focused);
