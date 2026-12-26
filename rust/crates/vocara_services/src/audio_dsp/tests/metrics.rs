@@ -985,6 +985,38 @@ fn a_faint_hum_in_the_rests_is_no_singing() {
     assert!(m.snr_db > 40.0, "a bass whose voice flips: {} dB", m.snr_db);
 }
 
+/// Under a low voice there is no room to look for a rumble. One or two frames
+/// whose pitch was misread an octave or two up said that all of the voice was
+/// below it, and a clean phrase in one breath read "Low SNR". Under a loud hum
+/// too only a few frames have a pitch with room below, and what they say holds.
+#[test]
+fn a_few_misread_frames_are_not_a_low_voices_noise() {
+    let sr = SR as f64;
+    for (hz, up) in [(70.0, 3.0), (70.0, 4.0), (76.0, 4.0)] {
+        let misread = |t: f64| (1.0..1.04).contains(&t);
+        let wavers = |t: f64| pow2(0.3 * (2.0 * PI * 5.0 * t).sin() / 12.0);
+        let low = |t: f64| hz * if misread(t) { up } else { wavers(t) };
+        // The voice swells, and its breath with it.
+        let level = |i: usize| pow2(-(PI * i as f64 / sr).cos());
+        let sung: Vec<f64> = even_voice(4.0, &harmonics(20, 0.7), low)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * level(i))
+            .collect();
+        let m = in_noise(&sung, |i| 0.003 * level(i));
+        assert!(!m.is_low_snr(), "{hz} Hz, {up}: {} dB", m.snr_db);
+    }
+    for (secs, pause) in [(4.0, 0.5), (4.0, 0.6), (2.0, 0.5)] {
+        let singing = swelling(secs, pause).0;
+        let m = with(&singing, 1e-4, |t| low_tones(&[60.0], 0.05, t));
+        assert!(
+            m.is_low_snr(),
+            "a loud hum, {secs} s, {pause}: {} dB",
+            m.snr_db
+        );
+    }
+}
+
 /// What is too low to hear is no noise: a draft, a step, an offset from zero
 /// that stays or wanders. A clean take with one half as loud as the voice read
 /// "Low SNR".

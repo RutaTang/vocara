@@ -301,7 +301,16 @@ impl NoiseMeter {
             0 => 0.0,
             _ => at_share(&sorted(of), 0.5),
         };
-        let (rumble, below) = (middle(lowest), middle(below));
+        // Under a low voice there is no room to look, and what a few frames say
+        // is below it is the voice itself: their pitch was misread. (A loud hum
+        // leaves few frames too, but the others have no pitch.)
+        let low = frames
+            .iter()
+            .filter(|&&at| f0[at] > 0.0 && self.below[at].is_nan());
+        let misread =
+            below.len() < LEAST_FRAMES.max(frames.len() / 20) && low.count() * 2 > frames.len();
+        let rumble = middle(lowest);
+        let below = if misread { rumble } else { middle(below) };
         let with_rumble = |noise: f64| db(10f64.powf(noise / 10.0) + rumble);
         let under = sorted(parts.iter().map(|p| p.1).collect());
 
