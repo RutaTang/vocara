@@ -1101,3 +1101,16 @@ fn delete_is_about_what_has_the_ring() {
     assert_eq!(user.ring(), None);
     assert!(asks(&mut user), "the selected clip's");
 }
+
+/// Review 26, 7: what had come to the licenses as they slid in was gone once
+/// they were in.
+#[test]
+fn the_ring_that_comes_to_the_licenses_on_their_way_in_stays() {
+    let mut user = state(settings, &[]).user();
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    user.tap(Named::Space);
+    user.tap(Named::Tab);
+    assert_eq!(user.on(), "Back", "as they slide in");
+    user.settles();
+    assert_eq!(user.on(), "Back", "they are in");
+}
