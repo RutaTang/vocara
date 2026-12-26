@@ -1,16 +1,18 @@
 //! Cross-row invariants the database's own constraints can't catch, and
 //! their repair (port of `lib/data/sync/integrity_checker.dart`).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
 use rusqlite::types::ToSql;
+use serde_json::Value;
 use vocara_model::models::audio_fx::TrackFx;
 
 use crate::db::rows::text;
 use crate::db::AppDatabase;
 use crate::error::Result;
-use crate::repositories::common::{col, json_decode, json_text, stamped, update};
+use crate::repositories::common::{col, json_decode, json_text, stamped, update, Column};
 use crate::sync::hlc::{Hlc, HlcClock};
 use crate::sync::quarantine_store::QuarantineStore;
 use crate::sync::sync_row::{json_column_decoder, synced_table_registry, ColumnType};
@@ -73,6 +75,24 @@ impl fmt::Display for IntegrityViolation {
             self.invariant, self.table, self.id, self.detail
         )
     }
+}
+
+/// A live bus, with the buses its output and its sends name.
+struct RoutedBus {
+    id: String,
+    practice_id: String,
+    hlc_packed: String,
+    output: Option<String>,
+    /// As they are written.
+    sends: Vec<Value>,
+    ways: Vec<String>,
+    /// Whether a newer state of it is still parked (`parked_newer`).
+    parked: bool,
+}
+
+/// The bus that a send, as written, goes to.
+fn send_to(send: &Value) -> Option<&str> {
+    send.get("busId")?.as_str()
 }
 
 /// (childTable, fkColumn, parentTable, invariantId). Ordered PARENT-FIRST so
@@ -345,9 +365,21 @@ impl IntegrityChecker {
         row_hlc_packed: &str,
         value: impl ToSql,
     ) -> Result<()> {
+        self.set_columns(table, id, row_hlc_packed, vec![col(column, value)])
+    }
+
+    /// The same of several columns, as one repair.
+    fn set_columns(
+        &self,
+        table: &str,
+        id: &str,
+        row_hlc_packed: &str,
+        columns: Vec<Column<'_>>,
+    ) -> Result<()> {
         let s = self.repair_stamp(row_hlc_packed)?;
-        update(&self.db, table, id, stamped(vec![col(column, value)], &s))?;
-        let hash = format!("integrity:{column}");
+        let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+        let hash = format!("integrity:{}", names.join(","));
+        update(&self.db, table, id, stamped(columns, &s))?;
         self.writer
             .journal(table, id, op::UPDATE, &s.hlc, &hash, None)
     }
@@ -513,7 +545,7 @@ impl IntegrityChecker {
         // 2b. Bus routing must stay ACYCLIC. Every device refuses to create a
         //     cycle locally, but a merge can still synthesise one out of two
         //     individually legal edits: A→B on one device and B→A on
-        //     another, offline, both applied. Nothing above catches it — each
+        //     another, an output or a send, offline, both applied. Nothing above catches it — each
         //     edge points at a live bus of the same practice, so `bus-output`
         //     is satisfied — and the native engine then REJECTS the whole
         //     graph, which means the database and the UI show the merged
@@ -583,17 +615,19 @@ impl IntegrityChecker {
         Ok(out)
     }
 
-    /// Buses whose `output_bus_id` chain reaches themselves. `UNION` (not
-    /// `UNION ALL`) dedupes the frontier, so the walk terminates ON a cycle
-    /// instead of spinning in it.
+    /// Buses that their outputs and sends lead back to: every way the engine
+    /// and the app's own guard against loops follow, a send that is turned
+    /// down among them.
     ///
-    /// Repair breaks each cycle at ONE edge — the member with the lowest
-    /// (hlc, id) drops its route — rather than clearing every route on the
-    /// ring: the loser is the older of the two edits that collided, which
-    /// matches the LWW rule the rest of the merge uses, and the newer edit
-    /// survives. The outer repair fixpoint loop comes back for any further
-    /// cycle. Every replica sees the same rows here, so every replica picks
-    /// the same victim.
+    /// Repair breaks each cycle at ONE bus — the member with the lowest
+    /// (hlc, id) drops its ways back to itself — rather than clearing every
+    /// route on the ring: the loser is the older of the two edits that
+    /// collided, which matches the LWW rule the rest of the merge uses, and
+    /// the newer edit survives. It drops all of them at once: with one left,
+    /// the stamp of its repair could make it the newer, and the next pass
+    /// would cut another. The outer repair fixpoint loop comes back for any
+    /// further cycle. Every replica sees the same rows here, so every replica
+    /// picks the same victim.
     ///
     /// A ring through a bus whose newer state is still parked
     /// (parked_newer) is broken AT that bus instead. Its route is pending
@@ -606,49 +640,93 @@ impl IntegrityChecker {
     /// stamp, so the cut lasts exactly until that state lands, and a ring it
     /// really closes is judged again then.
     fn bus_cycles(&self, repair: bool) -> Result<Vec<IntegrityViolation>> {
-        let rows: Vec<(String, String, i64)> = self.db.query(
-            &format!(
-                "WITH RECURSIVE edge(src, dst) AS (\
-                   SELECT b.id, b.output_bus_id FROM fx_buses b \
-                   WHERE b.deleted_at IS NULL AND b.output_bus_id IS NOT NULL \
-                     AND EXISTS (SELECT 1 FROM fx_buses o WHERE o.id = b.output_bus_id \
-                       AND o.deleted_at IS NULL AND o.practice_id = b.practice_id)\
-                 ), reach(start, node) AS (\
-                   SELECT src, dst FROM edge \
-                   UNION \
-                   SELECT r.start, e.dst FROM reach r JOIN edge e ON e.src = r.node\
-                 ) \
-                 SELECT b.id AS id, b.hlc_packed AS h, \
-                   {} AS parked \
-                 FROM fx_buses b \
-                 WHERE EXISTS (SELECT 1 FROM reach r WHERE r.start = b.id AND r.node = b.id) \
-                 ORDER BY b.hlc_packed ASC, b.id ASC",
-                Self::parked_newer("fx_buses", "b.id")
-            ),
-            [],
-            |r| Ok((r.get("id")?, r.get("h")?, r.get("parked")?)),
-        )?;
-        if rows.is_empty() {
-            return Ok(Vec::new());
-        }
-        if repair {
-            let victim = rows
-                .iter()
-                .find(|(_, _, parked)| *parked != 0)
-                .unwrap_or(&rows[0]);
-            self.null_column("fx_buses", "output_bus_id", &victim.0, &victim.1)?;
-        }
-        Ok(rows
+        let buses = self.routed_buses()?;
+        let by_id: HashMap<&str, &RoutedBus> = buses.iter().map(|b| (&*b.id, b)).collect();
+        // The buses `from` leads to. A way to one that was deleted, or of
+        // another song, leads nowhere.
+        let ways = |from: &RoutedBus| {
+            let next = from.ways.iter().filter_map(|to| by_id.get(&**to));
+            let next = next.filter(|to| to.practice_id == from.practice_id);
+            next.copied().collect::<Vec<_>>()
+        };
+        let leads = |from: &RoutedBus, to: &str| {
+            let mut found = HashSet::new();
+            let mut queue = vec![from];
+            while let Some(bus) = queue.pop() {
+                if bus.id == to {
+                    return true;
+                }
+                if found.insert(&bus.id) {
+                    queue.extend(ways(bus));
+                }
+            }
+            false
+        };
+        let back = |bus: &RoutedBus| -> Vec<String> {
+            let next = ways(bus).into_iter().filter(|to| leads(to, &bus.id));
+            next.map(|to| to.id.clone()).collect()
+        };
+        let ring: Vec<(&RoutedBus, Vec<String>)> = buses.iter().map(|b| (b, back(b))).collect();
+        let ring: Vec<_> = ring
             .into_iter()
-            .map(|(id, _, _)| {
-                IntegrityViolation::new(
-                    "bus-cycle",
-                    "fx_buses",
-                    id,
-                    "output_bus_id chain returns to itself".to_string(),
-                )
+            .filter(|(_, back)| !back.is_empty())
+            .collect();
+        if repair {
+            let victim = ring.iter().find(|(bus, _)| bus.parked).or(ring.first());
+            if let Some((bus, back)) = victim {
+                self.drop_ways(bus, back)?;
+            }
+        }
+        let found = ring.into_iter().map(|(bus, _)| {
+            let detail = "its output or a send leads back to it".to_string();
+            IntegrityViolation::new("bus-cycle", "fx_buses", bus.id.clone(), detail)
+        });
+        Ok(found.collect())
+    }
+
+    /// The live buses with their ways, the oldest edit first. Sends that
+    /// can't be read lead nowhere (see [`IntegrityChecker::unread`]).
+    fn routed_buses(&self) -> Result<Vec<RoutedBus>> {
+        let sql = format!(
+            "SELECT b.id AS id, b.practice_id AS p, b.hlc_packed AS h, b.output_bus_id AS o, \
+             b.sends_json AS s, {} AS parked FROM fx_buses b WHERE b.deleted_at IS NULL \
+             ORDER BY b.hlc_packed ASC, b.id ASC",
+            Self::parked_newer("fx_buses", "b.id")
+        );
+        self.db.query(&sql, [], |r| {
+            let output: Option<String> = r.get("o")?;
+            let sends = text(r, "s")?.and_then(|json| json_decode(&json).ok());
+            let sends = match sends {
+                Some(Value::Array(sends)) => sends,
+                _ => Vec::new(),
+            };
+            let ways = sends.iter().filter_map(send_to).map(str::to_string);
+            Ok(RoutedBus {
+                id: r.get("id")?,
+                practice_id: r.get("p")?,
+                hlc_packed: r.get("h")?,
+                ways: output.iter().cloned().chain(ways).collect(),
+                output,
+                sends,
+                parked: r.get("parked")?,
             })
-            .collect())
+        })
+    }
+
+    /// Takes the ways to the buses `to` out of the row of `bus`, as one repair
+    /// of it. Its other sends stay as they are written.
+    fn drop_ways(&self, bus: &RoutedBus, to: &[String]) -> Result<()> {
+        let gone = |id: &str| to.iter().any(|to| to == id);
+        let mut columns = Vec::new();
+        if bus.output.as_deref().is_some_and(gone) {
+            columns.push(col("output_bus_id", None::<String>));
+        }
+        let mut sends = bus.sends.clone();
+        sends.retain(|send| !send_to(send).is_some_and(gone));
+        if sends.len() < bus.sends.len() {
+            columns.push(col("sends_json", json_text(&Value::Array(sends))?));
+        }
+        self.set_columns("fx_buses", &bus.id, &bus.hlc_packed, columns)
     }
 
     /// Nulls one column on one row as a repair: derived stamp, journalled
@@ -709,6 +787,7 @@ mod tests {
     };
     use crate::error::Error;
     use crate::sync::quarantine_store::QuarantineEntry;
+    use serde_json::json;
     use vocara_model::util::id::new_id;
 
     struct Fixture {
@@ -918,6 +997,11 @@ mod tests {
                 .unwrap()
         }
 
+        fn send(&self, from: &str, sends: &str) {
+            let sql = "UPDATE fx_buses SET sends_json = ? WHERE id = ?";
+            self.db.execute(sql, [sends, from]).unwrap();
+        }
+
         fn route(&self, from: &str, to: &str, hlc_packed: Option<&str>) {
             match hlc_packed {
                 Some(h) => self.db.execute(
@@ -1054,6 +1138,45 @@ mod tests {
         assert!(f.checker.repair().unwrap().is_empty());
         assert_eq!(f.route_of(&a), None, "the older edge is dropped");
         assert_eq!(f.route_of(&b), Some(a.clone()), "the newer edge survives");
+    }
+
+    // The app's guard refuses a send that closes a loop, as it does an output.
+    // The repair followed outputs alone: A sending to C on one device and C
+    // put out through A on another made a loop that stayed, and a song of
+    // which the engine plays nothing.
+    #[test]
+    fn a_loop_through_a_send_is_broken_at_its_oldest_bus_too() {
+        let f = fixture();
+        let s = f.seed();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|name| f.bus(&s.practice_id, name));
+        let sends = |to: &[&String]| {
+            let sends = to.iter().map(|to| {
+                // Turned down it is a way all the same; of a later version's
+                // field this one knows nothing.
+                json!({"busId": to, "levelDb": -120.0, "later": 1})
+            });
+            Value::from_iter(sends).to_string()
+        };
+        f.route(&a, &b, Some(&peer_stamp(1000)));
+        f.send(&a, &sends(&[&d, &c]));
+        f.route(&b, &a, Some(&peer_stamp(2000)));
+        f.route(&c, &a, Some(&peer_stamp(3000)));
+        // What can't be read is no way.
+        f.send(&d, "[{");
+
+        let found = f.checker.check().unwrap();
+        let on: Vec<(&str, &str)> = found.iter().map(|v| (&*v.invariant, &*v.id)).collect();
+        assert_eq!(on, [&a, &b, &c].map(|id| ("bus-cycle", &**id)));
+
+        let changes = f.oplog_count();
+        assert!(f.checker.repair().unwrap().is_empty());
+        assert_eq!(f.oplog_count(), changes + 1, "both its ways back at once");
+        let row = |id: &str| f.db.find::<FxBusRow>(id).unwrap().unwrap();
+        assert_eq!(row(&a).sends_json, Some(sends(&[&d])));
+        assert_eq!(row(&a).output_bus_id, None);
+        for newer in [&b, &c] {
+            assert_eq!(row(newer).output_bus_id.as_ref(), Some(&a));
+        }
     }
 
     #[test]

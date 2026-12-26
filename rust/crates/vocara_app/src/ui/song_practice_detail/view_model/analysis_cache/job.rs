@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vocara_model::models::spectrogram::{
-    lane_is_too_long, merge_spectrograms, AnalysisFraming, Spectrogram, SpectrogramPart,
+    lane_is_too_long, merge_frame_of, merge_spectrograms, AnalysisFraming, PartFrames, Spectrogram,
+    SpectrogramPart,
 };
 use vocara_model::models::voice_metrics::{
     analyze_voice_profile, compute_ltas, merge_voice_metrics, Ltas, VoiceMetrics, VoiceMetricsPart,
@@ -210,6 +211,8 @@ pub(super) enum Work {
         gate: &'static AnalysisGate,
         metrics: Vec<VoiceMetricsPart>,
         specs: Vec<SpectrogramPart>,
+        /// The clips that have no part in them.
+        unanalyzed: Vec<Unanalyzed>,
         /// The files of the clips.
         files: Vec<String>,
         practice: String,
@@ -334,6 +337,7 @@ impl AnalysisJob {
                 gate,
                 metrics,
                 specs,
+                unanalyzed,
                 files,
                 practice,
                 finished,
@@ -358,7 +362,7 @@ impl AnalysisJob {
                     Ok(gate.run(|| {
                         ask(&wanted).then(|| match too_long {
                             true => MergedLane::default(),
-                            false => merge_lane(&metrics, &specs),
+                            false => merge_lane(metrics, specs, &unanalyzed),
                         })
                     }))
                 });
@@ -530,11 +534,75 @@ fn framings<'a>(
     metrics.chain(specs)
 }
 
+/// A clip of a merged lane that has no analysis.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Unanalyzed {
+    /// How many of the merge's parts it lies on top of.
+    pub above: usize,
+    pub offset_ms: i64,
+    pub duration_ms: i64,
+}
+
+impl Unanalyzed {
+    /// How many frames, on a lane framed as `parts`' first, hide what is under
+    /// this clip of them.
+    fn frames_over<'a, A: AnalysisFraming + 'a>(
+        &self,
+        parts: impl Iterator<Item = (i64, &'a A)>,
+    ) -> usize {
+        let mut under = parts.take(self.above).peekable();
+        let Some(&(_, lane)) = under.peek() else {
+            return 0;
+        };
+        let frame = |ms| merge_frame_of(ms, lane.sample_rate(), lane.hop());
+        let ends = under.filter_map(|(at, part)| Some(PartFrames::of(at, part, lane)?.to));
+        let end = frame(self.offset_ms.saturating_add(self.duration_ms));
+        let end = end.min(ends.max().unwrap_or(0));
+        end.saturating_sub(frame(self.offset_ms)).max(0) as usize
+    }
+
+    /// Lays silence over the parts under this clip. They are not heard there
+    /// though it has no analysis, its file missing, say; merged without it,
+    /// a phrase sung over showed its pitch.
+    fn silence(&self, metrics: &mut Vec<VoiceMetricsPart>, specs: &mut Vec<SpectrogramPart>) {
+        let curves = metrics.iter().map(|p| (p.offset_ms, p.metrics.as_ref()));
+        let frames = self.frames_over(curves);
+        if frames > 0 {
+            let part = VoiceMetricsPart {
+                offset_ms: self.offset_ms,
+                metrics: Arc::new(VoiceMetrics::of_nothing(frames, &metrics[0].metrics)),
+            };
+            metrics.insert(self.above, part);
+        }
+        let columns = specs.iter().map(|p| (p.offset_ms, p.spectrogram.as_ref()));
+        let frames = self.frames_over(columns);
+        if frames > 0 {
+            let part = SpectrogramPart {
+                offset_ms: self.offset_ms,
+                spectrogram: Arc::new(Spectrogram::of_nothing(frames, &specs[0].spectrogram)),
+            };
+            specs.insert(self.above, part);
+        }
+    }
+}
+
 /// A lane's merged analysis plus the LTAS and voice profile the dock derives
-/// from it, exactly as its getters would. Pure, so it runs on a worker.
-pub(super) fn merge_lane(metrics: &[VoiceMetricsPart], specs: &[SpectrogramPart]) -> MergedLane {
-    let m = merge_voice_metrics(metrics);
-    let spec = merge_spectrograms(specs);
+/// from it, exactly as its getters would; nothing where the clips
+/// `unanalyzed` hide all that was sung. Pure, so it runs on a worker.
+fn merge_lane(
+    mut metrics: Vec<VoiceMetricsPart>,
+    mut specs: Vec<SpectrogramPart>,
+    unanalyzed: &[Unanalyzed],
+) -> MergedLane {
+    // From the top down: what is put in moves no part that another counts.
+    for clip in unanalyzed.iter().rev() {
+        clip.silence(&mut metrics, &mut specs);
+    }
+    let m = merge_voice_metrics(&metrics);
+    if !unanalyzed.is_empty() && m.as_ref().is_some_and(|m| m.loudest().is_none()) {
+        return MergedLane::default();
+    }
+    let spec = merge_spectrograms(&specs);
     MergedLane {
         ltas: spec
             .as_ref()

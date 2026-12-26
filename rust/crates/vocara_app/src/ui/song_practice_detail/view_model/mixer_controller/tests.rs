@@ -2289,3 +2289,164 @@ fn resolve_solo_invariants_hold_over_random_graphs() {
         }
     }
 }
+
+// --- the verified model ----------------------------------------------------------
+//
+// What the Lean model of the solo and the routing guard computed
+// (`verification/vectors/mixer_*.json`, theorems in
+// `verification/VocaraVerify/Mixer.lean`), through the real code. So the
+// proofs (a solo leaves the soloed sources, those that feed a soloed bus and
+// the whole way of both to the master; the walks end on any routing; no edit
+// makes a bus feed itself) are about this code.
+
+mod verified {
+    use serde_json::Value;
+
+    use super::*;
+
+    fn vectors(name: &str) -> Vec<Value> {
+        let path = format!(
+            "{}/../../verification/vectors/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn id(v: &Value) -> String {
+        v.as_i64().unwrap().to_string()
+    }
+
+    /// The bus an output names; -1 is the master.
+    fn output(v: &Value) -> Option<String> {
+        (v.as_i64() != Some(-1)).then(|| id(v))
+    }
+
+    fn sends(v: &Value) -> Vec<TrackSend> {
+        let sends = v.as_array().unwrap().iter();
+        sends
+            .map(|s| TrackSend::new(id(&s[0]), s[1].as_f64().unwrap()))
+            .collect()
+    }
+
+    /// `[id, soloed, output, sends]` each.
+    fn buses(v: &Value) -> Vec<FxBus> {
+        let buses = v.as_array().unwrap().iter();
+        buses
+            .map(|b| {
+                let soloed = b[1].as_bool().unwrap();
+                solo_bus(&id(&b[0]), soloed, output(&b[2]).as_deref(), sends(&b[3]))
+            })
+            .collect()
+    }
+
+    fn tracks(v: &Value) -> Vec<AudioTrack> {
+        let tracks = v.as_array().unwrap().iter();
+        tracks
+            .map(|t| {
+                let (id, out) = (format!("t{}", t[0]), output(&t[2]));
+                solo_track(&id, t[1].as_bool().unwrap(), out.as_deref(), sends(&t[3]))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_solo_and_the_guard_do_what_the_verified_model_does() {
+        let cases = vectors("mixer_solo.json");
+        assert!(cases.len() > 300);
+        for case in &cases {
+            let (tracks, buses) = (tracks(&case["tracks"]), buses(&case["buses"]));
+            let solo = resolve_solo(&tracks, &buses);
+            assert_eq!(Some(solo.any_solo()), case["any"].as_bool(), "{case}");
+            let ids = 0..case["loops"].as_array().unwrap().len();
+            let heard = |of: &dyn Fn(&usize) -> bool| -> Value {
+                ids.clone().filter(|i| of(i)).collect::<Vec<_>>().into()
+            };
+            let heard_tracks = heard(&|i| solo.track_in_solo(&format!("t{i}")));
+            assert_eq!(heard_tracks, case["tracks_in"], "{case}");
+            let heard_buses = heard(&|i| solo.bus_in_solo(&i.to_string()));
+            assert_eq!(heard_buses, case["buses_in"], "{case}");
+            for from in ids.clone() {
+                let from_id = from.to_string();
+                let refused = heard(&|to| bus_route_would_cycle(&buses, &from_id, &to.to_string()));
+                assert_eq!(refused, case["loops"][from], "{case}, from {from}");
+            }
+            // The lanes' drawings walk the same routings, and come to an end.
+            let h = host(tracks, buses.clone());
+            h.master();
+            for b in &buses {
+                h.bus_lane(&b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_routing_edits_do_what_the_verified_model_does() {
+        let sessions = vectors("mixer_edits.json");
+        assert!(sessions.len() > 20);
+        let mut refused = 0;
+        for session in &sessions {
+            let mut h = host(vec![vocal("v")], Vec::new());
+            // The model's ids of the buses, by the app's.
+            let mut ids: Vec<(String, String)> = Vec::new();
+            for step in session.as_array().unwrap() {
+                let edit = &step[0];
+                let real = |v: &Value| -> String {
+                    let known = ids.iter().find(|(_, model)| *model == id(v));
+                    known.map_or_else(|| id(v), |(real, _)| real.clone())
+                };
+                let slot = |v: &Value| v.as_u64().unwrap() as usize;
+                let (m, s) = (&mut h.mixer, &mut h.s);
+                let toasts = s.toasts.len();
+                let kind = edit[0].as_str().unwrap();
+                let done = match kind {
+                    "create" => m.create_bus(s, "").is_some(),
+                    "duplicate" => m.duplicate_bus(s, &real(&edit[1])).is_some(),
+                    "delete" => m.delete_bus(s, &real(&edit[1])).is_some(),
+                    "output" => {
+                        let to = output(&edit[2]).map(|_| real(&edit[2]));
+                        let to = to.as_deref();
+                        m.set_bus_output(s, &real(&edit[1]), to).is_some()
+                    }
+                    "add_send" => m
+                        .add_bus_send(s, &real(&edit[1]), &real(&edit[2]))
+                        .is_some(),
+                    "remove_send" => m
+                        .remove_bus_send(s, &real(&edit[1]), slot(&edit[2]))
+                        .is_some(),
+                    "retarget" => m
+                        .set_bus_send_target(s, &real(&edit[1]), slot(&edit[2]), &real(&edit[3]))
+                        .is_some(),
+                    _ => panic!("{edit}"),
+                };
+                assert_eq!(Some(done), step[1].as_bool(), "{edit} in {session}");
+                refused += usize::from(!done && h.s.toasts.len() > toasts);
+                if done && (kind == "create" || kind == "duplicate") {
+                    let new = h.s.selected_buses.last().unwrap().clone();
+                    ids.push((new, id(&edit[edit.as_array().unwrap().len() - 1])));
+                }
+                let model = |real: &String| -> String {
+                    let known = ids.iter().find(|(r, _)| r == real);
+                    known.map_or_else(|| real.clone(), |(_, model)| model.clone())
+                };
+                let routing: Vec<FxBus> = h
+                    .practice()
+                    .fx_buses
+                    .iter()
+                    .map(|b| {
+                        let sends = b.sends.iter();
+                        FxBus {
+                            output_bus_id: b.output_bus_id.as_ref().map(model),
+                            sends: sends
+                                .map(|s| TrackSend::new(model(&s.bus_id), s.level_db))
+                                .collect(),
+                            ..bus(&model(&b.id))
+                        }
+                    })
+                    .collect();
+                assert_eq!(routing, buses(&step[2]), "after {edit} in {session}");
+            }
+        }
+        assert!(refused > 20, "{refused} routes that would have made a loop");
+    }
+}

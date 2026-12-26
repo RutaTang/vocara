@@ -77,7 +77,7 @@ mod left_behind;
 pub use finished::FinishedAnalyses;
 pub(super) use finished::{file_at, FileStamp, STILL_WRITTEN};
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
-use job::{OnScreen, Outcome, ShownIn, Work};
+use job::{OnScreen, Outcome, ShownIn, Unanalyzed, Work};
 use left_behind::Asked;
 
 #[cfg(test)]
@@ -2406,9 +2406,9 @@ impl AnalysisCache {
     /// each clip's file (reusing the per-path caches, so selecting a clip
     /// later is already warm), then merges the per-clip results at their
     /// lane-relative offsets — so the aggregate spans exactly the track's
-    /// `start_ms..end_ms`, with gaps between clips as silence. Clips that
-    /// fail or aren't WAV are simply skipped; the aggregate is built from
-    /// whatever analyzed.
+    /// `start_ms..end_ms`, with gaps between clips as silence. Of clips that
+    /// fail or aren't WAV there is nothing in it but the silence they lay over
+    /// what they hide; the aggregate is built from whatever analyzed.
     fn ensure_aggregate_analysis(
         &mut self,
         track: Arc<AudioTrack>,
@@ -2521,8 +2521,8 @@ impl AnalysisCache {
         let lane_start_ms = r.track.start_ms();
         let mut metrics = Vec::new();
         let mut specs = Vec::new();
+        let mut unanalyzed = Vec::new();
         let mut complete = true;
-        let mut gap = false;
         for c in &r.track.clips {
             let path = &c.audio_file_path;
             let part = r.parts.get(path);
@@ -2554,7 +2554,13 @@ impl AnalysisCache {
                     });
                 }
                 _ => {
-                    gap = true;
+                    unanalyzed.push(Unanalyzed {
+                        above: metrics.len(),
+                        offset_ms: c.start_ms - lane_start_ms,
+                        // One with no file, or of unknown length, hides
+                        // nothing from playback either.
+                        duration_ms: if path.is_empty() { 0 } else { c.duration_ms },
+                    });
                     if !self.spectrogram_unavailable.contains(path)
                         && !self.metrics_unavailable.contains(path)
                     {
@@ -2578,7 +2584,7 @@ impl AnalysisCache {
         // of it said that the take is silent, though the other clip may be
         // all its singing. Why that one has no analysis is what there is to
         // say ([`AnalysisCache::why_lane_has_none`]).
-        if gap && metrics.iter().all(|p| p.metrics.loudest().is_none()) {
+        if !unanalyzed.is_empty() && metrics.iter().all(|p| p.metrics.loudest().is_none()) {
             metrics.clear();
             specs.clear();
         }
@@ -2603,6 +2609,7 @@ impl AnalysisCache {
                 gate: self.gate,
                 metrics,
                 specs,
+                unanalyzed,
                 files,
                 practice: self.practice_id.clone(),
                 finished: Arc::clone(&self.finished),

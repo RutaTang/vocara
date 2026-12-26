@@ -24,6 +24,7 @@ mod selection;
 mod separation;
 mod structural;
 mod take_flow;
+mod verified;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -512,6 +513,8 @@ pub(super) struct FakeEdits {
     pub fail_duplicate_at: Mutex<Option<usize>>,
     /// When set, each duplicate parks on it.
     pub duplicate_gate: Mutex<Option<Arc<Gate>>>,
+    /// When set, WAVs are split and joined by it, for real.
+    pub wavs: Mutex<Option<Arc<AudioEditService>>>,
 }
 
 /// The WAV an edit makes at `stem` the `n`th time it is made: "stem.wav",
@@ -526,10 +529,13 @@ fn numbered(stem: &str, n: usize) -> String {
 impl AudioEdits for FakeEdits {
     fn split_wav(
         &self,
-        _practice_id: &str,
-        _source_path: &str,
-        _split_file_ms: i64,
+        practice_id: &str,
+        source_path: &str,
+        split_file_ms: i64,
     ) -> Result<SplitPaths, AudioEditError> {
+        if let Some(wavs) = &*guard(&self.wavs) {
+            return wavs.split_wav(practice_id, source_path, split_file_ms);
+        }
         let n = self.splits.fetch_add(1, Ordering::SeqCst);
         if *guard(&self.fail_split_at) == Some(n) {
             return Err(AudioEditError::Io(std::io::Error::other(
@@ -551,10 +557,13 @@ impl AudioEdits for FakeEdits {
 
     fn concat_wav(
         &self,
-        _practice_id: &str,
-        _first: &str,
-        _second: &str,
+        practice_id: &str,
+        first: &str,
+        second: &str,
     ) -> Result<String, AudioEditError> {
+        if let Some(wavs) = &*guard(&self.wavs) {
+            return wavs.concat_wav(practice_id, first, second);
+        }
         let n = self.joins.fetch_add(1, Ordering::SeqCst);
         Ok(numbered("/edit/merged", n))
     }

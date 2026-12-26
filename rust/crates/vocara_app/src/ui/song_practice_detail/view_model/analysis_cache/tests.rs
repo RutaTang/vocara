@@ -1018,6 +1018,49 @@ fn a_silent_clip_beside_one_without_analysis_does_not_speak_for_the_take() {
     assert_eq!(why_none(&stub, &track), None);
 }
 
+// Merged without it, a phrase sung over showed its pitch where the take plays
+// nothing: the clip on top hides it, its file missing or not.
+#[test]
+fn a_clip_without_analysis_hides_what_lies_under_it_as_it_does_when_played() {
+    let long = AudioClip {
+        duration_ms: 3000,
+        ..clip("c1", 500)
+    };
+    let stub = Stub::new(&["c1.wav"], 30);
+    stub.s()
+        .why_by_path
+        .insert("c2.wav".into(), NoAnalysis::Missing);
+    let shown = |clips: Vec<AudioClip>| {
+        let track = lane(clips);
+        let host = Host::selecting(&track);
+        let mut cache = cache(&stub);
+        let mut d = Driver::default();
+        let e = cache.ensure_selected_spectrogram(&host);
+        d.go(&mut cache, &host, e);
+        let metrics = cache.selected_metrics(&host)?;
+        let spec = cache.selected_spectrogram(&host).unwrap();
+        let sung: Vec<bool> = metrics.f0.iter().map(|hz| !hz.is_nan()).collect();
+        let drawn = spec.db.chunks(spec.bins).map(|column| column[0] == 0.0);
+        assert_eq!(drawn.collect::<Vec<_>>(), sung);
+        Some(sung)
+    };
+    // 1 to 2 s after the take's start lies under the clip that has no file.
+    let mut heard = vec![true; 30];
+    heard[10..20].fill(false);
+    assert_eq!(shown(vec![long.clone(), clip("c2", 1500)]), Some(heard));
+    // Beside it, or under it, that one hides nothing.
+    let whole = Some(vec![true; 30]);
+    assert_eq!(shown(vec![long.clone(), clip("c2", 3500)]), whole);
+    assert_eq!(shown(vec![clip("c2", 1500), long.clone()]), whole);
+    // Nothing is left to be heard: what is missing is what there is to say.
+    let over = AudioClip {
+        duration_ms: 3000,
+        ..clip("c2", 500)
+    };
+    let why = why_none(&stub, &lane(vec![long, over]));
+    assert_eq!(why, Some(NoAnalysis::Missing));
+}
+
 // Each merge judged the lane by its own frames, and a long clip's spectrogram
 // has only every second, third… one: a lane a little over an hour had a
 // spectrogram and no curves.

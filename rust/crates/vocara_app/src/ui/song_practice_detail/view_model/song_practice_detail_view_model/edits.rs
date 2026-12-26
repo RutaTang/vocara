@@ -2506,10 +2506,16 @@ impl SongPracticeDetailViewModel {
                 });
                 let id = new_id();
                 made.push((second_id.clone(), c.id.clone(), id.clone()));
+                // It ends where the clip did. At 44.1 kHz a cut is not on a
+                // whole millisecond, and measured anew the rest came out one
+                // longer or shorter here and there: over the clip that
+                // follows, or short of it.
+                let left = c.duration_ms - (split.at_ms - cut.clip.start_ms);
+                let rounded = (second.duration_ms - left).abs() == 1;
                 second_clips.push(AudioClip {
                     id,
                     audio_file_path: cut.second.clone(),
-                    duration_ms: second.duration_ms,
+                    duration_ms: if rounded { left } else { second.duration_ms },
                     start_ms: c.start_ms + split.at_ms - cut.clip.start_ms,
                     waveform_peaks: second.peaks.clone(),
                 });

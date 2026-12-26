@@ -516,6 +516,25 @@ the proofs are about the code that ships, not a lookalike. Targets:
   second save changes nothing; `align_lines` matches only equal lines, in
   order, and within its cell limit as many as their longest common
   subsequence.
+- What a lane plays: at every moment the topmost of its clips there, from
+  where it lies in its file, faded only where it is cut; and its merged
+  analysis shows that clip.
+- The mixer's routing: a solo leaves the soloed sources, what feeds a soloed
+  bus and the whole way of both to the master, and no routing edit makes a
+  bus feed itself.
+- A take split and merged: nothing heard changes, no frame, note or marker is
+  lost or doubled.
+- The shares of chest, mix and head voice shown add up to 100.
+- The sweep of audio: nothing that a row in use, a parked one or one in doubt
+  names leaves the pool, whatever is written meanwhile and wherever the sweep
+  is cut short, and the next one finishes it.
+- Replacing the library and the app: wherever an upgrade or an update is cut
+  short, by a crash or a power cut, there is the whole old one or the whole
+  new one; of the app, on a volume without an exchange, for one step beside
+  its place; and never an older version.
+- Recording a take: whatever is pressed and whatever fails, never two at once,
+  each in the song, in the lane it was begun on, or its file left for the next
+  start; and no state from which nothing goes on.
 
 `verification/README.md` lists each module, its theorems and its replay.
 
@@ -531,6 +550,16 @@ fixes it rather than port the bug, and says so where the fix lives:
   hold the revive, and through the ack watermark the whole ledger, forever
   (`verification/VocaraVerify/Oplog.lean`, `carryOld_breaks_the_gate`). Only
   the local ledger is affected; the data stays compatible both ways.
+- A take's merged analysis is silent under a clip that has no analysis, its
+  file missing, say (`Unanalyzed` in `analysis_cache/job.rs`). The Dart merge
+  left the clip out, and so showed the pitch of the phrase sung over, which
+  nobody hears: the clip on top hides it from playback all the same
+  (`verification/VocaraVerify/Lanes.lean`, `shown_is_heard`, holds only of
+  clips that all have one).
+- The repair of a loop among the buses follows their sends as well as their
+  outputs (`bus_cycles` in `vocara_store::sync::integrity_checker`). The Dart
+  followed outputs alone, so a send of one device and an output of another
+  left a loop, which the engine refuses: the song played nothing.
 
 Where iced or the platform layer has no counterpart, the difference is kept
 small and written down in the module that has it:
