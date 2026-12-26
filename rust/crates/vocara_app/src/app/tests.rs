@@ -3,7 +3,7 @@
 //! `deep_link_back_test.dart`'s routing, `main.dart`'s guards.)
 
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced::keyboard;
 use vocara_services::persistence::OpenTrouble;
@@ -277,6 +277,63 @@ fn the_quit_guard_runs_once_however_many_close_requests_arrive() {
     let _ = app.update(Message::Fatal(fatal_open_screen::Message::Quit));
     assert_eq!(hooks.kills.load(Ordering::SeqCst), 1);
     assert!(app.closing);
+}
+
+/// A guard whose work lands when the test says so.
+#[derive(Default)]
+struct Waiting {
+    cut_off: AtomicBool,
+    pending: AtomicBool,
+}
+
+impl QuitHooks for Waiting {
+    fn kill_separation_sidecars(&self) {}
+    fn finalize_recordings(&self) {}
+    fn cut_off(&self) -> bool {
+        self.cut_off.load(Ordering::SeqCst)
+    }
+    fn pending(&self) -> bool {
+        self.pending.load(Ordering::SeqCst)
+    }
+}
+
+// After "Don't quit", the next quit went on looking whether what the first had
+// waited for had landed, used up its guard's runs on that within a second,
+// and exited under an import with nothing said.
+#[test]
+fn a_quit_after_one_taken_back_waits_as_the_first_did() {
+    let _ours = QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let hooks = Arc::new(Waiting::default());
+    let mut b = Boot::new(AppEnvironment::Dev);
+    b.quit_hooks = hooks.clone();
+    let (mut app, _) = App::new(b);
+    let _ = app.update(Message::Library(LibraryEvent::Finished(
+        LibraryOpen::Opened(Arc::new(Library::stub())),
+    )));
+    let still_saving = |app: &App| match &app.state {
+        State::Running(running) => (running.still_saving, running.dialogs.len()),
+        _ => panic!("the app is not running"),
+    };
+    hooks.pending.store(true, Ordering::SeqCst);
+    hooks.cut_off.store(true, Ordering::SeqCst);
+    let _ = app.update(Message::QuitRequested);
+    let _ = app.update(Message::QuitGuardDone);
+    assert_eq!(still_saving(&app), (true, 1), "asked");
+    app.on_screen();
+    let _ = app.update(Message::Dialog(confirm_dialog::Message::Cancel));
+    assert!(!app.closing);
+
+    // What the first waited for has landed; something else is under way.
+    hooks.cut_off.store(false, Ordering::SeqCst);
+    let _ = app.update(Message::QuitRequested);
+    assert_eq!(still_saving(&app), (false, 0));
+    for _ in 0..=GUARD_RUNS {
+        let _ = app.update(Message::StillSavingTick);
+    }
+    assert_eq!((app.closing, app.guard_runs), (true, 1), "its guard waits");
+    hooks.cut_off.store(true, Ordering::SeqCst);
+    let _ = app.update(Message::QuitGuardDone);
+    assert_eq!(still_saving(&app), (true, 1), "asked again");
 }
 
 /// An installed update quits the app through the quit guard — as Cmd+Q

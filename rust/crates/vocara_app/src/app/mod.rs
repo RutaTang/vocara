@@ -750,7 +750,11 @@ impl App {
                 // Done after all: the quit goes on by itself, with a new
                 // question if some of it was lost.
                 match &mut self.state {
-                    State::Running(running) if !self.boot.quit_hooks.cut_off() => {
+                    State::Running(running)
+                        if self.closing
+                            && running.still_saving
+                            && !self.boot.quit_hooks.cut_off() =>
+                    {
                         running.take_unfinished();
                         self.guard_done()
                     }
@@ -1196,6 +1200,14 @@ impl App {
     /// off the UI thread: [`Message::QuitGuardDone`] once that is done.
     fn run_guard(&mut self) -> Task<Message> {
         self.guard_runs += 1;
+        // What the last run stopped waiting for, this one waits for. Left set
+        // by a quit the user took back ("Don't quit"), it had the next quit
+        // looking whether that work had landed while its own guard waited:
+        // taken for done each time, it had used up its runs in a second, and
+        // the app exited under an import with nothing said.
+        if let State::Running(running) = &mut self.state {
+            running.still_saving = false;
+        }
         let hooks = Arc::clone(&self.boot.quit_hooks);
         let kept = match &self.state {
             State::Running(running) => Some((
