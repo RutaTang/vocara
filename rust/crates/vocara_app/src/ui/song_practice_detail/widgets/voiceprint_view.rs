@@ -236,6 +236,7 @@ pub fn no_analysis_hint(why: Option<NoAnalysis>, recorded_only: &str) -> String 
             format!("Only takes of {from} to {to} kHz are analyzed.")
         }
         Some(NoAnalysis::Unreadable) => UNREADABLE_AUDIO_HINT.to_string(),
+        Some(NoAnalysis::Damaged) => DAMAGED_AUDIO_HINT.to_string(),
         Some(NoAnalysis::Failed) => "This take couldn\u{2019}t be analyzed.".to_string(),
         Some(NoAnalysis::Unsupported) | None => recorded_only.to_string(),
     }
@@ -246,6 +247,9 @@ pub const MISSING_AUDIO_HINT: &str = "This take\u{2019}s audio file is missing."
 
 /// What every view says of a take whose audio file can't be read to its end.
 pub const UNREADABLE_AUDIO_HINT: &str = "This take\u{2019}s audio file can\u{2019}t be read.";
+
+/// What every view says of a take whose audio file holds no audio any more.
+pub const DAMAGED_AUDIO_HINT: &str = "This take\u{2019}s audio file is damaged.";
 
 /// What a take-based tab says of a take it has nothing to show for: no
 /// audio in it yet (as its analysis lanes say), or none it could analyze, and

@@ -14,12 +14,13 @@
 //! the results for held paths or kinds, and the merges while they are held.
 //! The gate itself is exercised on threads with a private gate.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use vocara_model::models::audio_track::{AudioClip, AudioTrack, AudioTrackKind};
 use vocara_model::models::spectrogram::Spectrogram;
@@ -3222,4 +3223,38 @@ fn the_live_vocal_tract_runs_on_the_monitor() {
     assert!(!s.estimate.fitted);
     cache.set_live_vocal_tract(false);
     assert!(cache.live_vocal_tract().is_none());
+}
+
+#[test]
+fn a_file_is_waited_for_as_long_as_it_can_be_on_its_way() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("take").to_string_lossy().into_owned();
+    std::fs::write(&path, "1").expect("written");
+    let waits = Cell::new(0);
+    let waited_for = |wait: &dyn Fn() -> bool| {
+        waits.set(0);
+        let file = file_at(&path);
+        let then = super::finished::as_it_stays(&path, file, || {
+            waits.set(waits.get() + 1);
+            wait()
+        });
+        (then != file, waits.get())
+    };
+    // Written an hour ago, or, as far as this clock tells, not yet.
+    for at in [
+        SystemTime::now() - Duration::from_secs(3600),
+        SystemTime::now() + Duration::from_secs(3600),
+    ] {
+        let file = std::fs::File::options().write(true).open(&path);
+        file.expect("the file").set_modified(at).expect("its time");
+        assert_eq!(waited_for(&|| true), (false, 0));
+    }
+    // Just now, and more of it came meanwhile, or nobody waits for it.
+    std::fs::write(&path, "1").expect("written");
+    let more = || {
+        std::fs::write(&path, "10").expect("written");
+        true
+    };
+    assert_eq!(waited_for(&more), (true, 1));
+    assert_eq!(waited_for(&|| false), (false, 1));
 }

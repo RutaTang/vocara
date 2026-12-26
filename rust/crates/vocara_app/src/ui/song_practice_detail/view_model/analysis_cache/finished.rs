@@ -55,6 +55,27 @@ pub(in super::super) fn file_at(path: &str) -> FileStamp {
     Some((of.len(), of.modified().ok()?))
 }
 
+/// How long ago a file must have been written to for it to be as it stays: one
+/// that is on its way to its place looks damaged until enough of it is there.
+const AS_IT_STAYS: Duration = Duration::from_secs(3);
+
+/// The [`FileStamp`] of the file at `path`, which was `file`, once it has been
+/// let alone for [`AS_IT_STAYS`], or as soon as it is another. `wait` waits
+/// for [`STILL_WRITTEN`], and gives false if there is no need to.
+pub(super) fn as_it_stays(path: &str, file: FileStamp, wait: impl Fn() -> bool) -> FileStamp {
+    let is_new = |(_, at): (u64, SystemTime)| at.elapsed().is_ok_and(|ago| ago < AS_IT_STAYS);
+    for _ in 0..AS_IT_STAYS.as_secs() / STILL_WRITTEN.as_secs() {
+        if !file.is_some_and(is_new) || !wait() {
+            break;
+        }
+        let now = file_at(path);
+        if now != file {
+            return now;
+        }
+    }
+    file
+}
+
 /// See the module docs.
 pub struct FinishedAnalyses {
     pub(super) spectrograms: LruBytesCache<Arc<Spectrogram>>,

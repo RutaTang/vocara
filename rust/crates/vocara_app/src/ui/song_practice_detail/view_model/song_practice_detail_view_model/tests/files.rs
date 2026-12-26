@@ -8,7 +8,7 @@ use vocara_model::util::lru_bytes_cache::LruBytesBudget;
 use vocara_services::audio_file_service::AudioFileService;
 
 use super::super::super::analysis_cache::tests::{metrics, spec};
-use super::super::super::analysis_cache::{file_at, DockTab, FinishedAnalyses};
+use super::super::super::analysis_cache::{file_at, DockTab, FinishedAnalyses, STILL_WRITTEN};
 use super::super::files::FileWaveform;
 use super::super::jobs::Output;
 use super::save_base::{remote, Library, Parking};
@@ -93,6 +93,9 @@ impl SpectrogramAnalyses for ReadsFiles {
 
     fn why_none(&self, path: &str) -> NoAnalysis {
         match held(path) {
+            None if std::fs::metadata(path).is_ok_and(|file| file.len() == 0) => {
+                NoAnalysis::Damaged
+            }
             None => NoAnalysis::Missing,
             Some(_) if self.denied.load(Ordering::SeqCst) => NoAnalysis::Unreadable,
             Some(_) => NoAnalysis::Failed,
@@ -973,6 +976,24 @@ fn a_file_that_is_written_to_all_the_time_is_read_again_at_a_pace() {
     let rounds = (computes() - before.0, o.engine.syncs() - before.1);
     // Once a second, and as it began and ended.
     assert!(rounds.0 <= 8 && rounds.1 <= 8, "{rounds:?} in 3 s");
+}
+
+// One whose first bytes weren't there yet would be told to be damaged.
+#[test]
+fn a_file_written_a_moment_ago_is_given_time_before_it_is_called_damaged() {
+    let (o, mut s) = Open::new();
+    let begun = Instant::now();
+    std::fs::write(&o.voice, "").expect("emptied");
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!(o.says(&s), Some(NoAnalysis::Damaged));
+    assert!(begun.elapsed() >= STILL_WRITTEN, "it can be on its way");
+
+    // And once enough of it is there, it is read.
+    put(&o.voice, 250);
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!((o.shown(&s), o.says(&s)), (Some(250), None));
 }
 
 // The files of a song that was left went on being read, each as a whole.
