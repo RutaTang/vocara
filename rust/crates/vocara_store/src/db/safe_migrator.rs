@@ -271,8 +271,12 @@ impl SafeMigrator {
         // Keep the pre-migration db as rollback.
         std::fs::rename(db_path, &bak_path)?;
         std::fs::rename(&copy_path, db_path)?;
-        self.fs.fsync_dir(&dir);
-        self.write_marker(&marker, "done", target_version)?;
+        // A drive that fails this may keep the first rename alone, and then
+        // only the marker says that the copy is the library: it stays, and
+        // the .bak with it, until a launch has the renames on the drive.
+        if self.fs.try_fsync_dir(&dir).is_ok() {
+            self.write_marker(&marker, "done", target_version)?;
+        }
         Ok(())
     }
 
@@ -444,10 +448,12 @@ impl SafeMigrator {
                 // (fsync_dir then terminal marker); otherwise a double-fault
                 // could delete the marker while the rename is still only in
                 // the FS cache, abandoning the db in .bak with no marker to
-                // recover from.
-                self.fs.fsync_dir(&dir);
-                std::fs::remove_file(&marker)?;
-                self.fs.fsync_dir(&dir);
+                // recover from. While the drive fails that, it stays for the
+                // next launch.
+                if self.fs.try_fsync_dir(&dir).is_ok() {
+                    std::fs::remove_file(&marker)?;
+                    self.fs.fsync_dir(&dir);
+                }
             }
             "copying" | "migrating" | "failed" => {
                 // The live db was never touched; drop the disposable copy.
@@ -730,6 +736,38 @@ mod tests {
         assert!(!f.path(SafeMigrator::MARKER_NAME).exists());
     }
 
+    /// A drive that keeps files and fails to flush a folder.
+    struct UnflushedFolders;
+
+    impl DurableFs for UnflushedFolders {
+        fn try_fsync_dir(&self, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+
+    #[test]
+    fn the_marker_and_the_bak_stay_until_the_swap_is_on_the_drive() {
+        let f = fixture();
+        f.seed_v1();
+        let failing = SafeMigrator::with_fs(Arc::new(UnflushedFolders));
+        failing
+            .migrate(&f.db_path, 2, &add_column("c"), None)
+            .unwrap();
+        assert_eq!(f.user_version(), 2);
+        assert!(!failing.discard_backup(&f.db_path).unwrap());
+        // Nor does a launch that fails it, too, take them.
+        failing.recover_if_needed(&f.db_path).unwrap();
+        assert!(!failing.discard_backup(&f.db_path).unwrap());
+
+        // A power cut that keeps the first of the two renames alone.
+        std::fs::rename(&f.db_path, f.path(SafeMigrator::COPY_NAME)).unwrap();
+        let next = SafeMigrator::new();
+        next.recover_if_needed(&f.db_path).unwrap();
+        assert_eq!((f.user_version(), f.practice_count()), (2, 1));
+        assert!(!f.path(SafeMigrator::MARKER_NAME).exists());
+        assert!(next.discard_backup(&f.db_path).unwrap());
+    }
+
     #[test]
     fn recovery_is_a_no_op_when_there_is_no_marker() {
         let f = fixture();
@@ -777,6 +815,11 @@ mod tests {
             let bak = self.dir.join(SafeMigrator::BAK_NAME).exists();
             self.log.lock().push(format!("dir(bakExists={bak})"));
             crate::db::durable_fs::fsync_dir(path)
+        }
+
+        fn try_fsync_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.fsync_dir(path);
+            Ok(())
         }
     }
 
