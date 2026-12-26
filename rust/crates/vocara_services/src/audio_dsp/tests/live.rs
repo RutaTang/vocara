@@ -182,6 +182,59 @@ fn tuner_tracker_locks_a_sustained_note_after_the_attack_and_releases_silence() 
     assert!(out.is_nan()); // released
 }
 
+/// The tuner's readings of `cents` from A3 per frame.
+fn tuned(cents: impl Fn(f64) -> f64, frames: usize) -> Vec<f64> {
+    let mut t = TunerTracker::default();
+    (0..frames)
+        .map(|i| {
+            let secs = i as f64 * 512.0 / 48000.0;
+            let hz = t.add(220.0 * 2f64.powf(cents(secs) / 1200.0), 1.0);
+            1200.0 * (hz / 220.0).log2()
+        })
+        .collect()
+}
+
+/// Under a vibrato the needle swung with it, over a third of its width: from
+/// ±60 cents or so it named the notes either side of one sung a little off,
+/// and at ±150 it went blank at every swing.
+#[test]
+fn the_tuner_reads_a_vibrato_at_its_centre() {
+    for extent in [40.0, 80.0, 120.0, 150.0] {
+        for hz in [4.0, 5.5, 7.0, 8.0] {
+            for off in [0.0, 30.0] {
+                let swing = |secs: f64| off + extent * (2.0 * PI * hz * secs).sin();
+                let read = tuned(swing, 281);
+                // Once a cycle is in, and as long again and half to settle.
+                for (fr, cents) in read.iter().enumerate().skip((2.5 / hz * 93.75) as usize) {
+                    assert!(
+                        (cents - off).abs() < 20.0,
+                        "±{extent} at {hz} Hz, {off} off, frame {fr}: {cents}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A note sung straight, and a step to another, read as the glide alone
+/// reads them.
+#[test]
+fn the_tuner_glides_over_straight_notes_as_it_did() {
+    let step = |secs: f64| if secs < 1.0 { 12.0 } else { 100.0 };
+    let mut ema = f64::NAN;
+    for (fr, got) in tuned(step, 200).into_iter().enumerate() {
+        let hz = 220.0 * 2f64.powf(step(fr as f64 * 512.0 / 48000.0) / 1200.0);
+        ema = if ema.is_nan() {
+            hz
+        } else {
+            ema * (1.0 - 0.13) + hz * 0.13
+        };
+        if fr >= 5 {
+            assert_close(got, 1200.0 * (ema / 220.0).log2(), 1e-6, "the reading");
+        }
+    }
+}
+
 #[test]
 fn tuner_tracker_ignores_a_brief_blip_shorter_than_the_attack() {
     let mut t = TunerTracker::new(TunerOptions {

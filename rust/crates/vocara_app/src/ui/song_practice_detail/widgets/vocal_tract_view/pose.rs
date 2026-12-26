@@ -160,7 +160,7 @@ pub struct Components {
     pub larynx_mm: f32,
     /// The velum, raised and closed (0) to lowered and open (1).
     pub velum_open: f32,
-    /// The voice's pitch (Hz; 0 when there is none).
+    /// The pitch of the note sung (Hz; 0 when there is no voice).
     pub f0_hz: f32,
     /// The voice's phonation, breathy (0) to pressed (1).
     pub voice_quality: f32,

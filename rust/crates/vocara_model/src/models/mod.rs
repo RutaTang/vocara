@@ -21,6 +21,7 @@ pub mod fx_bus;
 pub mod fx_presets;
 mod json;
 pub mod lyric_line;
+pub mod note_centre;
 pub mod practice_note;
 pub mod practice_summary;
 pub mod song_practice;

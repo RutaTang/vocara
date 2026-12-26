@@ -1,0 +1,525 @@
+//! The pitch a sung note turns round: a take's F0 with its vibrato taken out.
+//!
+//! A vibrato carries the voice over the semitones beside the note's own, four
+//! to eight times a second, so asking one frame which note is sung gives
+//! several answers a cycle: a note held three seconds with ±80 cents read as
+//! a dozen short ones, or, each being too short to count, as none. A tuner
+//! that listens to a whole cycle hears one note all along. [`CentreLine`] is
+//! what it hears, frame by frame, and what asks for the note sung asks that:
+//! the pitch lane's notes and a take's range. ([`LiveCentre`] is the same for
+//! the tuner on Live, which can't wait to see how a note goes on.)
+//!
+//! How it is made, for each stretch of voiced frames:
+//! 1. the pitch's turning points ([`TurnFinder`]), and the cycles between
+//!    them;
+//! 2. a cycle counts when its rate, its size and its evenness are a vibrato's
+//!    ([`half_swing`]), and two or more in a row are one ([`LEAST_CYCLES`]);
+//! 3. the turns of a trill look the same but for its shape: it stays on each
+//!    of its notes where a vibrato swings through ([`ROUND`]);
+//! 4. each frame of a vibrato is given the mean of the cycle round it, and a
+//!    change of note is looked for by comparing the cycle after a frame with
+//!    the one before ([`STEP`]), so that no mean takes in two notes.
+//!
+//! Every other frame keeps its own pitch, untouched: what is sung straight
+//! reads as it always did, and a note's edges are the voice's.
+
+use std::collections::VecDeque;
+
+use super::spectrogram::AnalysisFraming;
+use super::voice_metrics::{hz_to_midi, VoiceMetrics};
+
+/// The longest dropout a note bridges, in frames.
+pub const MAX_NOTE_GAP: usize = 3;
+
+/// How far the pitch comes back before it has turned, in semitones. The
+/// tracker wavers by less; a vibrato of ±10 cents comes back by this much,
+/// and one that light can still cut a note in two that is sung half-way
+/// between two semitones.
+const TURN: f64 = 0.2;
+
+/// The slowest and the fastest vibrato, in cycles a second: 4 to 8, and room
+/// for a cycle that is longer or shorter than its neighbours.
+const SLOWEST_HZ: f64 = 3.4;
+const FASTEST_HZ: f64 = 9.5;
+
+/// The widest swing, from turn to turn, in semitones: ±150 cents, and room for
+/// a swing wider than its neighbours. (Up to 4.5 does no better.)
+const WIDEST: f64 = 3.6;
+
+/// How many times longer, or wider, one half of a cycle may be than the
+/// other. Past it the pitch is going somewhere rather than swinging.
+const UNEVEN: f64 = 2.5;
+
+/// The fewest cycles in a row that are a vibrato. One alone is as often a
+/// passing note and back.
+const LEAST_CYCLES: usize = 2;
+
+/// The largest [`Cycle::shape`] of a vibrato, over the whole of it and
+/// ([`ROUND_NEARBY`]) over any three cycles of it. A sine's is 0.64 and a
+/// square's 1. The vibratos of VocalSet and vocadito measure 0.59 to 0.76,
+/// but for one at 0.80; a trill that is on the move between its two notes for
+/// up to two fifths of the time 0.78 and more, one that is for seven tenths of
+/// it as little as 0.73. So a trill that rests on each of its notes for some
+/// half their length or longer stays two notes in turn, and one that swings
+/// through them is a vibrato.
+const ROUND: f64 = 0.76;
+
+/// [`ROUND`] over three cycles, which leaves out a trill or a quick figure
+/// that follows a long vibrato without a break.
+const ROUND_NEARBY: f64 = 0.78;
+
+/// The change of level between one cycle and the next, in semitones, that is
+/// a change of note. (0.4 to 0.7 all do; without it a mean takes in two
+/// notes, and a passing one between them appears.)
+const STEP: f64 = 0.6;
+
+/// A take's pitch with its vibrato taken out.
+#[derive(Debug, Clone)]
+pub struct CentreLine {
+    /// Each frame's pitch in MIDI semitones: the centre it swings round
+    /// within a vibrato, its own elsewhere; NaN where unvoiced.
+    pub midi: Vec<f64>,
+    /// Whether the frame is within a vibrato.
+    pub vibrato: Vec<bool>,
+}
+
+impl CentreLine {
+    /// `m`'s centre line, its vibratos followed over dropouts of up to
+    /// `max_gap` frames. One pass over the frames, and a few over a
+    /// vibrato's.
+    pub fn of(m: &VoiceMetrics, max_gap: usize) -> CentreLine {
+        let mut midi: Vec<f64> = (0..m.frames)
+            .map(|fr| m.f0.get(fr).map_or(f64::NAN, |&hz| midi_of(f64::from(hz))))
+            .collect();
+        let mut vibrato = vec![false; midi.len()];
+        let frames_per_second = m.sample_rate() as f64 / m.hop() as f64;
+        let mut fr = 0;
+        while fr < midi.len() {
+            if midi[fr].is_nan() {
+                fr += 1;
+                continue;
+            }
+            let (from, mut last) = (fr, fr);
+            while fr < midi.len() && fr - last <= max_gap + 1 {
+                if !midi[fr].is_nan() {
+                    last = fr;
+                }
+                fr += 1;
+            }
+            fr = last + 1;
+            let stretch = &mut midi[from..=last];
+            let mut finder = TurnFinder::new();
+            let turns: Vec<Turn> = stretch
+                .iter()
+                .filter_map(|&midi| finder.add(midi))
+                .collect();
+            // Two cycles have four turns.
+            if turns.len() < LEAST_CYCLES + 2 {
+                continue;
+            }
+            let pitch = Stretch::new(stretch);
+            for run in pitch.vibratos(&turns, frames_per_second) {
+                pitch.centre(&run, stretch);
+                vibrato[from + run.from..from + run.to].fill(true);
+            }
+        }
+        CentreLine { midi, vibrato }
+    }
+}
+
+/// `hz` in MIDI semitones, NaN for what is no pitch.
+fn midi_of(hz: f64) -> f64 {
+    if hz.is_finite() && hz > 0.0 {
+        hz_to_midi(hz)
+    } else {
+        f64::NAN
+    }
+}
+
+/// A frame at which the pitch turns back, and the pitch there.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    at: usize,
+    midi: f64,
+}
+
+/// Finds the highest and lowest points of a pitch in turn as its frames come,
+/// each followed (and but for the first, preceded) by a move of [`TURN`] or
+/// more.
+#[derive(Debug, Clone)]
+struct TurnFinder {
+    /// The frames so far.
+    frames: usize,
+    high: Turn,
+    low: Turn,
+    /// Which way the pitch goes, once it has gone anywhere.
+    rising: Option<bool>,
+}
+
+impl TurnFinder {
+    fn new() -> TurnFinder {
+        let nowhere = |midi| Turn { at: 0, midi };
+        TurnFinder {
+            frames: 0,
+            high: nowhere(f64::NEG_INFINITY),
+            low: nowhere(f64::INFINITY),
+            rising: None,
+        }
+    }
+
+    /// The turn that the next frame, at `midi` (NaN when unvoiced), shows the
+    /// pitch to have made.
+    fn add(&mut self, midi: f64) -> Option<Turn> {
+        let here = Turn {
+            at: self.frames,
+            midi,
+        };
+        self.frames += 1;
+        if midi > self.high.midi {
+            self.high = here;
+        }
+        if midi < self.low.midi {
+            self.low = here;
+        }
+        let (turn, rising) = if self.rising != Some(false) && midi <= self.high.midi - TURN {
+            (self.high, false)
+        } else if self.rising != Some(true) && midi >= self.low.midi + TURN {
+            (self.low, true)
+        } else {
+            return None;
+        };
+        // The first frame is where the pitch begins, not a turn.
+        let turned = self.rising.is_some() || turn.at > 0;
+        (self.rising, self.high, self.low) = (Some(rising), here, here);
+        turned.then_some(turn)
+    }
+}
+
+/// How far the pitch swings either way over three turns in a row, if they may
+/// be a cycle of a vibrato.
+fn half_swing([a, b, c]: [Turn; 3], frames_per_second: f64) -> Option<f64> {
+    let uneven = |x: f64, y: f64| x.max(y) > UNEVEN * x.min(y);
+    let (there, back) = ((b.at - a.at) as f64, (c.at - b.at) as f64);
+    let (out, home) = ((b.midi - a.midi).abs(), (c.midi - b.midi).abs());
+    let hz = frames_per_second / (there + back);
+    ((SLOWEST_HZ..=FASTEST_HZ).contains(&hz)
+        && out.max(home) <= WIDEST
+        && !uneven(there, back)
+        && !uneven(out, home))
+    .then_some((out + home) / 4.0)
+}
+
+/// One swing there and back, from a turn to the next but one.
+#[derive(Debug, Clone, Copy)]
+struct Cycle {
+    from: usize,
+    middle: usize,
+    to: usize,
+    /// The mean pitch over it.
+    centre: f64,
+    /// How far it swings either way.
+    half: f64,
+    /// How far from its centre the pitch is on average, as a share of
+    /// [`half`](Self::half): how long it stays at its ends.
+    shape: f64,
+}
+
+impl Cycle {
+    fn frames(&self) -> usize {
+        self.to - self.from
+    }
+
+    /// Whether `midi` is no further from the centre than the cycle swings.
+    fn reaches(&self, midi: f64) -> bool {
+        (midi - self.centre).abs() <= 1.15 * self.half + 0.1
+    }
+}
+
+/// Cycles in a row, over the frames `from..to`: theirs, and those before the
+/// first turn and after the last that swing no further.
+struct Run {
+    from: usize,
+    to: usize,
+    cycles: Vec<Cycle>,
+}
+
+/// A stretch of voiced frames, straight over its dropouts, and the sums that
+/// give the mean of any part of it at once.
+struct Stretch {
+    midi: Vec<f64>,
+    /// The sum of the frames before each.
+    sums: Vec<f64>,
+}
+
+impl Stretch {
+    /// `midi` begins and ends voiced.
+    fn new(midi: &[f64]) -> Stretch {
+        let mut midi = midi.to_vec();
+        let mut last = 0;
+        for fr in 0..midi.len() {
+            if midi[fr].is_nan() {
+                continue;
+            }
+            let step = (midi[fr] - midi[last]) / (fr - last).max(1) as f64;
+            for gap in last + 1..fr {
+                midi[gap] = midi[last] + step * (gap - last) as f64;
+            }
+            last = fr;
+        }
+        let mut sums = Vec::with_capacity(midi.len() + 1);
+        let mut sum = 0.0;
+        sums.push(sum);
+        for v in &midi {
+            sum += v;
+            sums.push(sum);
+        }
+        Stretch { midi, sums }
+    }
+
+    /// The mean pitch from `a` to `b`, in frames and parts of them.
+    fn mean(&self, a: f64, b: f64) -> f64 {
+        let sum_to = |x: f64| {
+            let fr = (x as usize).min(self.midi.len());
+            let part = self.midi.get(fr).map_or(0.0, |v| (x - fr as f64) * v);
+            self.sums[fr] + part
+        };
+        (sum_to(b) - sum_to(a)) / (b - a)
+    }
+
+    /// The cycle over three turns in a row, if they may be a vibrato's.
+    fn cycle(&self, turns: [Turn; 3], frames_per_second: f64) -> Option<Cycle> {
+        let half = half_swing(turns, frames_per_second)?;
+        let [from, middle, to] = turns.map(|turn| turn.at);
+        let centre = self.mean(from as f64 + 0.5, to as f64 + 0.5);
+        let away: f64 = self.midi[from + 1..=to]
+            .iter()
+            .map(|v| (v - centre).abs())
+            .sum();
+        Some(Cycle {
+            from,
+            middle,
+            to,
+            centre,
+            half,
+            shape: away / (to - from) as f64 / half,
+        })
+    }
+
+    /// The vibratos among `turns`, in order, no two on one frame.
+    fn vibratos(&self, turns: &[Turn], frames_per_second: f64) -> Vec<Run> {
+        let cycles: Vec<Option<Cycle>> = turns
+            .windows(3)
+            .map(|w| self.cycle([w[0], w[1], w[2]], frames_per_second))
+            .collect();
+        let shape = |of: &[Option<Cycle>]| {
+            let of = of.iter().flatten();
+            of.clone().map(|c| c.shape).sum::<f64>() / of.count() as f64
+        };
+        let round = |i: usize| {
+            let nearby = &cycles[i.saturating_sub(1)..(i + 2).min(cycles.len())];
+            cycles[i].is_some() && shape(nearby) <= ROUND_NEARBY
+        };
+        let mut runs: Vec<Run> = Vec::new();
+        let mut next = 0;
+        while next < cycles.len() {
+            let first = next;
+            while next < cycles.len() && round(next) {
+                next += 1;
+            }
+            let run = &cycles[first..next];
+            next = next.max(first + 1);
+            if run.len() < LEAST_CYCLES || shape(run) > ROUND {
+                continue;
+            }
+            let mut run = self.widened(run.iter().flatten().copied().collect());
+            if let Some(before) = runs.last_mut() {
+                self.part(before, &mut run);
+            }
+            runs.push(run);
+        }
+        runs
+    }
+
+    /// `cycles` with the frames either side that swing no further: a note
+    /// begins before its first turn. Half a cycle at most, so as not to take
+    /// in the note beside it; up to three quarters where the voice stops, as
+    /// a last swing that is not let come back shows no turn.
+    fn widened(&self, cycles: Vec<Cycle>) -> Run {
+        let (first, last) = (cycles[0], cycles[cycles.len() - 1]);
+        let from = (0..first.from)
+            .rev()
+            .take(first.frames().div_ceil(2))
+            .take_while(|&fr| first.reaches(self.midi[fr]))
+            .last()
+            .unwrap_or(first.from);
+        let left = self.midi.len() - 1 - last.to;
+        let reach = if left <= last.frames() * 3 / 4 {
+            left
+        } else {
+            last.frames() / 2
+        };
+        let to = (last.to + 1..self.midi.len())
+            .take(reach)
+            .take_while(|&fr| last.reaches(self.midi[fr]))
+            .last()
+            .unwrap_or(last.to);
+        Run {
+            from,
+            to: to + 1,
+            cycles,
+        }
+    }
+
+    /// Parts two runs that reach over the same frames, where the pitch goes
+    /// over from the level of the one to that of the other: the cut that
+    /// leaves the frames nearest, in squares, to their own run's centre.
+    fn part(&self, before: &mut Run, after: &mut Run) {
+        if before.to <= after.from {
+            return;
+        }
+        let (last, first) = (before.cycles[before.cycles.len() - 1], after.cycles[0]);
+        let from = after.from.max(last.to.min(first.from));
+        let (mut cut, mut cost, mut least) = (from, 0.0, 0.0);
+        for fr in from..before.to.min(first.from + 1) {
+            let midi = self.midi[fr];
+            cost += (midi - last.centre).powi(2) - (midi - first.centre).powi(2);
+            if cost < least {
+                (least, cut) = (cost, fr + 1);
+            }
+        }
+        (before.to, after.from) = (cut, cut);
+    }
+
+    /// Puts each voiced frame of `run` in `out` at the mean of the cycle
+    /// round it, taken within the note it is of.
+    fn centre(&self, run: &Run, out: &mut [f64]) {
+        // Each frame's cycle is as long as the nearest one's.
+        let mut near = run.cycles.iter().peekable();
+        let mut cycle = run.cycles[0];
+        let periods: Vec<f64> = (run.from..run.to)
+            .map(|fr| {
+                while let Some(c) =
+                    near.next_if(|c| fr.abs_diff(c.middle) <= fr.abs_diff(cycle.middle))
+                {
+                    cycle = *c;
+                }
+                cycle.frames() as f64
+            })
+            .collect();
+        // How far the cycle after each frame is from the one before it.
+        let moves: Vec<f64> = (run.from..run.to)
+            .zip(&periods)
+            .map(|(fr, period)| {
+                let (before, at, after) = (fr as f64 - period, fr as f64, fr as f64 + period);
+                if before < run.from as f64 || after > run.to as f64 {
+                    return 0.0;
+                }
+                (self.mean(at, after) - self.mean(before, at)).abs()
+            })
+            .collect();
+        // A note begins where that is largest, for most of a cycle either way.
+        let mut starts = vec![run.from];
+        for (i, &by) in moves.iter().enumerate() {
+            if by < STEP {
+                continue;
+            }
+            let reach = (periods[i] * 0.75) as usize;
+            let nearby = i.saturating_sub(reach)..(i + reach + 1).min(moves.len());
+            if moves[nearby.start..i].iter().all(|&other| other < by)
+                && moves[i..nearby.end].iter().all(|&other| other <= by)
+            {
+                starts.push(run.from + i);
+            }
+        }
+        starts.push(run.to);
+        for note in starts.windows(2) {
+            let (start, end) = (note[0] as f64, note[1] as f64);
+            for fr in note[0]..note[1] {
+                if out[fr].is_nan() {
+                    continue;
+                }
+                let period = periods[fr - run.from].min(end - start);
+                let from = (fr as f64 + 0.5 - period / 2.0).clamp(start, end - period);
+                out[fr] = self.mean(from, from + period);
+            }
+        }
+    }
+}
+
+/// The centre a vibrato swings round as it is sung: the mean of its last
+/// whole cycle. One cycle is enough here, and its shape isn't asked: a
+/// reading that is smoothed anyway loses nothing by a passing note's.
+#[derive(Debug, Clone)]
+pub struct LiveCentre {
+    frames_per_second: f64,
+    finder: TurnFinder,
+    /// The last three turns, oldest first.
+    turns: VecDeque<Turn>,
+    /// The voiced frames' pitches, oldest first, as far back as the slowest
+    /// cycle goes.
+    recent: VecDeque<f64>,
+}
+
+impl LiveCentre {
+    pub fn new(frames_per_second: f64) -> LiveCentre {
+        LiveCentre {
+            frames_per_second,
+            finder: TurnFinder::new(),
+            turns: VecDeque::new(),
+            recent: VecDeque::new(),
+        }
+    }
+
+    /// Feeds the next frame's pitch in Hz, NaN when unvoiced.
+    pub fn add(&mut self, hz: f64) {
+        let midi = midi_of(hz);
+        if let Some(turn) = self.finder.add(midi) {
+            if self.turns.len() == 3 {
+                self.turns.pop_front();
+            }
+            self.turns.push_back(turn);
+        }
+        if midi.is_nan() {
+            return;
+        }
+        self.recent.push_back(midi);
+        if self.recent.len() as f64 > self.frames_per_second / SLOWEST_HZ {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The last cycle's length in frames, and how far it swung either way in
+    /// semitones, while the pitch still swings: for as long again after its
+    /// last turn.
+    fn cycle(&self) -> Option<(usize, f64)> {
+        let turns = [
+            *self.turns.front()?,
+            *self.turns.get(1)?,
+            *self.turns.get(2)?,
+        ];
+        let frames = turns[2].at - turns[0].at;
+        let half = half_swing(turns, self.frames_per_second)?;
+        (self.finder.frames - turns[2].at <= frames + 1).then_some((frames, half))
+    }
+
+    /// How far the pitch swings either way, in semitones; 0 when it doesn't.
+    pub fn half(&self) -> f64 {
+        self.cycle().map_or(0.0, |(_, half)| half)
+    }
+
+    /// The pitch in Hz the last cycle swung round, once one is in; `None`
+    /// when the pitch doesn't swing.
+    pub fn hz(&self) -> Option<f64> {
+        let (frames, _) = self.cycle()?;
+        let first = self.recent.len().checked_sub(frames)?;
+        let mean = self.recent.range(first..).sum::<f64>() / frames as f64;
+        Some(440.0 * 2f64.powf((mean - 69.0) / 12.0))
+    }
+
+    /// Leaves out the frames before the last: another note's, in no mean of
+    /// this one. (Its turns stay: a vibrato may begin wide enough to pass for
+    /// other notes, and is known by them.)
+    pub fn start_note(&mut self) {
+        self.recent.drain(..self.recent.len().saturating_sub(1));
+    }
+}

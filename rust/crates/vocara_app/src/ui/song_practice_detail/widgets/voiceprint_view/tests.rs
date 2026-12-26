@@ -36,6 +36,7 @@ use vocara_services::audio_dsp::{compute_spectrogram, compute_voice_metrics, Ana
 use super::*;
 use crate::ui::core::theme::app_theme;
 use crate::ui::core::widgets::spectrogram_painter::spectrogram_image_rect;
+use crate::ui::song_practice_detail::widgets::left_panel::summary_cells;
 use crate::ui::song_practice_detail::widgets::live_spectrogram::tests::{fed, sine};
 
 const SR: i64 = 48000;
@@ -1643,6 +1644,49 @@ fn a_silent_take_has_no_readings_in_any_tab() {
     assert_eq!(drawn, None);
     let (f1, f2) = vowel_formants(src.position, 3000, 0, &m);
     assert!(f1.is_nan() && f2.is_nan());
+}
+
+/// Three seconds held with a wide vibrato, as the app analyses it: one note
+/// in every tab. The Vibrato tab read "no held note" with the playhead in
+/// it, the summary too, and the range was the notes either side.
+#[test]
+fn a_held_note_with_a_wide_vibrato_is_a_note_in_every_tab() {
+    for cents in [60.0, 95.0, 120.0] {
+        // A voice's first ten harmonics on A3.
+        let mut phase = 0.0;
+        let samples: Vec<f32> = (0..3 * SR)
+            .map(|i| {
+                let swing = (2.0 * PI * 5.5 * i as f64 / SR as f64).sin();
+                phase += 2.0 * PI * 220.0 * 2f64.powf(cents * swing / 1200.0) / SR as f64;
+                let voice: f64 = (1..=10)
+                    .map(|k| (f64::from(k) * phase).sin() / f64::from(k))
+                    .sum();
+                (0.2 * voice) as f32
+            })
+            .collect();
+        let mut src = analyzed(&samples);
+        let state = VoiceprintState::new();
+        for at_ms in [200, 1000, 1500, 2000, 2800] {
+            src.position = Duration::from_millis(at_ms);
+            let shown = texts(&mut simulator(vibrato, &src, &state, DOCK));
+            assert!(
+                shown.iter().any(|t| t.contains("5.5 Hz")),
+                "±{cents} at {at_ms} ms: {shown:?}"
+            );
+        }
+        let (m, p) = (src.metrics.unwrap(), src.profile.unwrap());
+        let cells = summary_cells(&m, &p, None);
+        assert_eq!(
+            (cells[0].value.as_str(), cells[1].value.as_str()),
+            ("100%", "5.5 Hz")
+        );
+        assert_eq!((p.low_midi, p.high_midi), (Some(57), Some(57)), "±{cents}");
+        let note = playhead_note(Duration::from_millis(1500), 3000, 0, &m).expect("a note");
+        assert_eq!(note.semitone, 57, "±{cents}");
+        assert!(note.median_cents.abs() < 5.0, "±{cents}: {note:?}");
+        assert!((note.hz() - 220.0).abs() < 0.7, "±{cents}: {note:?}");
+        assert!(note.frames() + 5 > m.frames, "±{cents}: {note:?}");
+    }
 }
 
 /// With the playhead before the take, or on a note too short to have a

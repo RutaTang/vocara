@@ -159,6 +159,114 @@ fn a_fifty_cent_off_note_near_a_semitone_boundary_survives_as_one_off_note() {
     assert_eq!(main.frames(), 76, "one note over every voiced frame");
 }
 
+/// A take of `midi` (NaN is unvoiced), ten unvoiced frames before and after.
+fn singing(midi: &[f64]) -> VoiceMetrics {
+    metrics_with(midi.len() + 20, HOP, |i| {
+        let midi = i.checked_sub(10).and_then(|i| midi.get(i));
+        midi.map_or(f64::NAN, |m| 440.0 * pow_f64(2.0, (m - 69.0) / 12.0))
+    })
+}
+
+/// `midi` with a vibrato: `extent` semitones either way, `hz` times a second.
+fn with_vibrato(midi: &[f64], extent: f64, hz: f64) -> Vec<f64> {
+    let fps = SR as f64 / HOP as f64;
+    midi.iter()
+        .enumerate()
+        .map(|(i, m)| m + extent * (2.0 * PI * hz * i as f64 / fps).sin())
+        .collect()
+}
+
+/// Each bar as (first frame, last frame, semitone), frames counted from the
+/// first sung.
+fn bars(midi: &[f64]) -> Vec<(usize, usize, i64)> {
+    segment_pitch_notes(&singing(midi), MIN_NOTE_FRAMES, MAX_NOTE_GAP)
+        .iter()
+        .map(|n| (n.start_frame - 10, n.end_frame - 10, n.semitone))
+        .collect()
+}
+
+/// A note held three seconds with ±40 to ±150 cents read as a dozen bars, or
+/// as none, each swing leaving the band round its semitone.
+#[test]
+fn a_held_note_is_one_bar_whatever_its_vibrato() {
+    for extent in [0.4, 0.6, 0.8, 1.0, 1.25, 1.5] {
+        for hz in [4.0, 5.5, 7.0, 8.0] {
+            for off in [-0.4, 0.0, 0.2, 0.4] {
+                let sung = with_vibrato(&[60.0 + off; 281], extent, hz);
+                let notes = segment_pitch_notes(&singing(&sung), MIN_NOTE_FRAMES, MAX_NOTE_GAP);
+                let what = format!("±{extent} at {hz} Hz, {off} off: {notes:?}");
+                let [note] = notes[..] else { panic!("{what}") };
+                assert_eq!((note.start_frame, note.end_frame), (10, 290), "{what}");
+                assert_eq!(note.semitone, 60, "{what}");
+                assert!((note.median_cents - 100.0 * off).abs() < 5.0, "{what}");
+            }
+        }
+    }
+}
+
+/// As voices swing: a vibrato that sets in after the note does, quickens
+/// from 4.5 to 6.5 Hz and swings now ±50, now ±110 cents.
+#[test]
+fn an_uneven_vibrato_is_one_bar() {
+    let fps = SR as f64 / HOP as f64;
+    let mut phase = 0.0;
+    let sung: Vec<f64> = (0..300)
+        .map(|i| {
+            let into = f64::from(i) / 300.0;
+            phase += 2.0 * PI * (4.5 + 2.0 * into) / fps;
+            let extent = 0.8 + 0.3 * (17.0 * into).sin();
+            60.3 + extent * (4.0 * into).min(1.0) * phase.sin()
+        })
+        .collect();
+    assert_eq!(bars(&sung), [(0, 299, 60)]);
+}
+
+/// Each note of a tune sung with a wide vibrato has its own bar, a semitone
+/// apart as a fifth, which changes where the voice does.
+#[test]
+fn notes_under_a_wide_vibrato_have_a_bar_each() {
+    let tune = [60.0, 61.0, 63.0, 62.0, 67.0, 60.0];
+    let level: Vec<f64> = tune.iter().flat_map(|&midi| [midi; 90]).collect();
+    for extent in [0.5, 0.8, 1.0] {
+        let bars = bars(&with_vibrato(&level, extent, 5.5));
+        assert_eq!(bars.len(), tune.len(), "±{extent}: {bars:?}");
+        for (i, (&(start, end, semitone), &midi)) in bars.iter().zip(&tune).enumerate() {
+            assert_eq!(semitone as f64, midi, "±{extent}: {bars:?}");
+            assert!(start.abs_diff(90 * i) <= 5, "±{extent}: {bars:?}");
+            assert!((end + 1).abs_diff(90 * (i + 1)) <= 5, "±{extent}: {bars:?}");
+        }
+    }
+}
+
+/// What has more bars than one keeps them: quick notes, a trill that stays
+/// on its two, a note sung again after a rest, a slow slide, a drift.
+#[test]
+fn what_is_more_than_one_note_stays_so() {
+    let quick: Vec<f64> = [60, 62, 64, 65, 67, 65, 64, 62, 60]
+        .iter()
+        .flat_map(|&midi| [f64::from(midi); MIN_NOTE_FRAMES])
+        .collect();
+    assert_eq!(bars(&quick).len(), 9);
+    let trill: Vec<f64> = (0..16).flat_map(|i| [60.0 + f64::from(i % 2); 9]).collect();
+    assert_eq!(bars(&trill).len(), 16);
+    let again: Vec<f64> = (0..4)
+        .flat_map(|_| [&[60.0; 40][..], &[f64::NAN; MAX_NOTE_GAP + 1]].concat())
+        .collect();
+    let again_swung = with_vibrato(&again, 0.8, 5.5);
+    let one_each = [(0, 39, 60), (44, 83, 60), (88, 127, 60), (132, 171, 60)];
+    assert_eq!(bars(&again), one_each);
+    assert_eq!(bars(&again_swung), one_each);
+    // Three semitones in three seconds, and a sag of three quarters of one,
+    // both straight and swinging.
+    let slide: Vec<f64> = (0..282).map(|i| 60.0 + f64::from(i) / 94.0).collect();
+    let sag: Vec<f64> = (0..282).map(|i| 60.0 - f64::from(i) / 376.0).collect();
+    for (sung, count) in [(&slide, 4), (&sag, 2)] {
+        assert_eq!(bars(sung).len(), count);
+        let swung = bars(&with_vibrato(sung, 0.6, 5.5));
+        assert_eq!(swung.len(), count, "{swung:?}");
+    }
+}
+
 #[test]
 fn pitch_semitone_range_brackets_the_f0_with_at_least_an_octave_span() {
     let m = steady(196.0, 6.0); // ≈ G3 ≈ MIDI 55

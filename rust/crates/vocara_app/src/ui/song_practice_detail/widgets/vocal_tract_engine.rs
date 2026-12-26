@@ -50,8 +50,10 @@ pub const VELUM_FULL_CM2: f32 = 1.0;
 pub const FIT_GOOD: f64 = 0.05;
 pub const FIT_FAIR: f64 = 0.10;
 
-/// The pose the tab draws for the engine's `state`.
-pub fn pose_of(state: &VocalTractState) -> TractPose {
+/// The pose the tab draws for the engine's `state`. The folds' note is read
+/// at `sung_hz`, the pitch of the note being sung, where that is known: the
+/// moment's own names the notes beside it in turn under a vibrato.
+pub fn pose_of(state: &VocalTractState, sung_hz: Option<f64>) -> TractPose {
     let e = &state.estimate;
     let a = &e.articulation;
     let c = &state.components;
@@ -66,7 +68,11 @@ pub fn pose_of(state: &VocalTractState) -> TractPose {
         lip_open: finite_or(a.lip_ap as f32, 0.7).clamp(0.0, 2.5),
         velum_open: velum_open(c.velum_port_cm2),
         larynx: finite_or(a.larynx as f32, 0.0).clamp(-1.5, 1.5),
-        f0: if voiced { folds.f0_hz as f32 } else { 0.0 },
+        f0: if voiced {
+            sung_hz.unwrap_or(folds.f0_hz) as f32
+        } else {
+            0.0
+        },
         quality: voice_quality(folds.breathiness),
         formants: formants_of(e.measured, e.model_formants),
     };
@@ -93,11 +99,12 @@ pub fn readable_take(track: &AudioTrack) -> bool {
 /// takes in where a take has no estimate (the playhead outside it).
 pub fn resting_pose() -> TractPose {
     let estimate = TractEstimate::initial();
-    pose_of(&VocalTractState {
+    let state = VocalTractState {
         components: TractComponents::of(&estimate.articulation, DEFAULT_TRACT_BODY),
         estimate,
         folds: VocalFolds::SILENT,
-    })
+    };
+    pose_of(&state, None)
 }
 
 /// The tongue body's radius for a centre at `centre`: the engine's, less
@@ -215,7 +222,7 @@ mod tests {
         let a = held([730.0, 1090.0, 2440.0]);
         let i = held([270.0, 2290.0, 3010.0]);
         let u = held([300.0, 870.0, 2240.0]);
-        let (pa, pi, pu) = (pose_of(&a), pose_of(&i), pose_of(&u));
+        let (pa, pi, pu) = (pose_of(&a, None), pose_of(&i, None), pose_of(&u, None));
         for p in [&pa, &pi, &pu] {
             assert!(p.voiced);
             assert_eq!(p.components.f0_hz, 220.0);
@@ -240,7 +247,7 @@ mod tests {
             [300.0, 870.0, 2240.0],
             [400.0, 2000.0, 2600.0],
         ] {
-            let p = pose_of(&held(f));
+            let p = pose_of(&held(f), None);
             for q in &p.outlines.tongue {
                 let (_, d) = nearest(palate, *q);
                 let below = palate.iter().all(|s| (s.x - q.x).abs() > 0.4 || q.y < s.y);
@@ -258,9 +265,21 @@ mod tests {
         let clean = voice_quality(0.0);
         assert!((0.35..0.7).contains(&clean), "clear");
         assert_eq!(voice_quality(f64::NAN), clean);
-        let p = pose_of(&state_of(TractEstimate::initial(), sung(392.0)));
+        let p = pose_of(&state_of(TractEstimate::initial(), sung(392.0)), None);
         assert!(p.voiced);
         assert_eq!(p.components.f0_hz, 392.0);
+    }
+
+    /// The top of a wide vibrato on E4 named F4, its bottom D♯4, many times
+    /// a second.
+    #[test]
+    fn the_folds_name_the_note_sung_not_the_moments() {
+        let moment = state_of(TractEstimate::initial(), sung(351.0));
+        let note = |sung_hz| pose_of(&moment, sung_hz).components.f0_hz;
+        assert_eq!(note(Some(330.0)), 330.0);
+        assert_eq!(note(None), 351.0);
+        let silent = state_of(TractEstimate::initial(), VocalFolds::SILENT);
+        assert_eq!(pose_of(&silent, Some(330.0)).components.f0_hz, 0.0);
     }
 
     #[test]
