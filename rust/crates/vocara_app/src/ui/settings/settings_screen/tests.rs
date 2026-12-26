@@ -2075,21 +2075,25 @@ fn the_license_page_slides_in_over_settings_and_back_out() {
     assert!(!page.screen.is_animating(Instant::now()), "idle: no frames");
     let t0 = Instant::now();
     page.send(Message::OpenLicenses);
+    let after = Instant::now();
     assert!(page.screen.licenses_open(), "open at once");
-    assert!(
-        page.screen.is_animating(Instant::now()),
-        "frames while it slides"
-    );
+    assert!(page.screen.is_animating(t0), "frames while it slides");
     let route = |page: &Page, t| {
         let route = page.screen.licenses_route.as_ref().expect("sliding");
         cupertino(route, t)
     };
     let (moving, covered, _) = route(&page, t0);
     assert!((moving - 1.0).abs() < 1e-3 && covered.abs() < 1e-3, "start");
-    let (moving, _, _) = route(&page, t0 + PAGE_TRANSITION / 2);
+    // It started between the two, and moves one way.
+    let half = PAGE_TRANSITION / 2;
+    let (late, _, _) = route(&page, after + half);
+    let (early, _, _) = route(&page, t0 + half);
     let expected = 1.0 - Curve::FastEaseInToSlowEaseOut.transform(0.5);
-    assert!((moving - expected).abs() < 0.01, "middle: {moving}");
-    let (moving, covered, _) = route(&page, t0 + 2 * PAGE_TRANSITION);
+    assert!(
+        (late - 1e-3..early + 1e-3).contains(&expected),
+        "middle: {late} to {early}"
+    );
+    let (moving, covered, _) = route(&page, after + PAGE_TRANSITION);
     assert!(
         moving.abs() < 1e-3 && (covered + 1.0 / 3.0).abs() < 1e-3,
         "end"
@@ -2100,6 +2104,7 @@ fn the_license_page_slides_in_over_settings_and_back_out() {
     // Back: it slides out, drawn (not reachable) until it has.
     let t1 = Instant::now();
     page.send(Message::Licenses(licenses::Message::Back));
+    let after = Instant::now();
     assert!(!page.screen.licenses_open(), "closed at once");
     assert!(page.screen.closed_licenses.is_some());
     assert!(
@@ -2108,7 +2113,7 @@ fn the_license_page_slides_in_over_settings_and_back_out() {
     );
     let (moving, _, _) = route(&page, t1);
     assert!(moving.abs() < 1e-3, "it starts all in");
-    let (moving, _, _) = route(&page, t1 + 2 * PAGE_TRANSITION);
+    let (moving, _, _) = route(&page, after + PAGE_TRANSITION);
     assert!((moving - 1.0).abs() < 1e-3, "and ends all out");
     page.send(Message::Frame(Instant::now() + PAGE_TRANSITION));
     assert!(page.screen.closed_licenses.is_none(), "let go");

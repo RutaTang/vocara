@@ -1961,7 +1961,7 @@ pub(crate) mod testing {
             "middle: {early:?} {late:?}"
         );
         assert_eq!(motion.fade(after + t), Fade::SHOWN, "end");
-        assert!(motion.is_animating(after) && !motion.is_animating(after + t));
+        assert!(motion.is_animating(before) && !motion.is_animating(after + t));
     }
 
     /// It went from all in, starting between `before` and `after`: all
@@ -3455,6 +3455,7 @@ mod tests {
     /// shown it. One read before then has been read.
     #[test]
     fn frames_nobody_can_see_do_not_show_a_dialog() {
+        use crate::ui::core::widgets::pan_zoom::testing::handled_at;
         use iced::mouse::Button;
         use iced::window::RedrawRequest;
         let ms = Duration::from_millis;
@@ -3462,7 +3463,10 @@ mod tests {
         let state = DialogState::new(ConfirmDialog::new("Delete?"));
         let (_, delete) = buttons(&state);
         let click = [press(Button::Left), release(Button::Left)];
-        // No click opened it.
+        // No click opened it. Each click that follows is timed as at the
+        // start, for the frames alone to tell whether it is taken: read off
+        // the clock, a busy machine's went on a run of clicks or came ahead
+        // of the frames.
         for seen_before in [false, true] {
             last_press::forget();
             testing::opened_by_a_click(Point::ORIGIN, t0 - 10 * settle());
@@ -3477,7 +3481,7 @@ mod tests {
                 assert_eq!(asked, RedrawRequest::Wait);
             }
             if seen_before {
-                let _ = window.step(&click);
+                let _ = handled_at(t0, || window.step(&click));
                 assert_eq!(window.messages, [Message::Confirm]);
                 continue;
             }
@@ -3485,14 +3489,14 @@ mod tests {
             let back = t0 + ms(1000);
             for at in [back, back + ms(16), back + ms(32)] {
                 let _ = window.step(&[frame(at)]);
-                let _ = window.step(&click);
+                let _ = handled_at(t0, || window.step(&click));
                 assert!(window.messages.is_empty(), "{:?}", window.messages);
             }
             let read = back + ms(16) + UNASKED_READ_TIME;
             for at in [read, read + ms(16)] {
                 let _ = window.step(&[frame(at)]);
             }
-            let _ = window.step(&click);
+            let _ = handled_at(t0, || window.step(&click));
             assert_eq!(window.messages, [Message::Confirm]);
         }
     }

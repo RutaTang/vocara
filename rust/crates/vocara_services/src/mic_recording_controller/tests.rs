@@ -20,7 +20,7 @@
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -599,13 +599,24 @@ fn controller_with_sleep(
     )
 }
 
-/// A controller whose ready handshake runs on `plan`'s clock: each poll sleep
-/// moves it on by the sleep, so a wait of seconds takes no real time and the
-/// times in its lines are exact. The fake's stream follows the plan.
+/// A controller whose ready handshake runs on `plan`'s clock
+/// ([`controller_on`]). The fake's stream follows the plan.
 fn controller_on_plan(rig: &Rig, plan: Plan, timeout: Duration) -> MicRecordingController {
-    let base = Instant::now();
-    let (read, step) = (Arc::clone(&plan.now), Arc::clone(&plan.now));
+    let now = Arc::clone(&plan.now);
     rig.fake.s().plan = Some(plan);
+    controller_on(rig, &now, timeout)
+}
+
+/// A controller whose ready handshake runs on the clock `now`: each poll
+/// sleep moves it on by the sleep, so a wait of seconds takes no real time and
+/// the times in its lines are exact.
+fn controller_on(
+    rig: &Rig,
+    now: &Arc<Mutex<Duration>>,
+    timeout: Duration,
+) -> MicRecordingController {
+    let base = Instant::now();
+    let (read, step) = (Arc::clone(now), Arc::clone(now));
     let engine = Arc::clone(&rig.engine);
     let clock = Arc::clone(&rig.clock);
     MicRecordingController::build(
@@ -1358,8 +1369,7 @@ fn the_quit_finalizer_is_registered_only_while_armed_and_runs_the_owner_callback
 }
 
 // Real time: the quit's clock runs on its own. A slow machine only spends
-// more of the 60 ms budget before the exit request, the case this plays;
-// the two 2 s bounds sit some 30 times over the 50 ms windows they time.
+// more of the 60 ms budget before the exit request, the case this plays.
 #[test]
 fn a_take_re_armed_while_a_cut_off_quit_waited_is_stopped_by_the_exit_request() {
     // The controller registers the same finalizer for every take, marked as
@@ -1383,29 +1393,32 @@ fn a_take_re_armed_while_a_cut_off_quit_waited_is_stopped_by_the_exit_request() 
         }
     });
     let _wedged = rig.finalizer.begin_hold(); // a wedged save
+    let quit = || {
+        let finalizer = Arc::clone(&rig.finalizer);
+        let (done, ran) = mpsc::channel();
+        thread::spawn(move || {
+            finalizer.finalize_all();
+            done.send(())
+        });
+        ran
+    };
+    // One that waited for the wedged save would never be through.
+    let through = Duration::from_secs(20);
 
     assert!(start(&c, &dest).started()); // take 1
-    let began = Instant::now();
-    let close = {
-        let finalizer = Arc::clone(&rig.finalizer);
-        thread::spawn(move || finalizer.finalize_all()) // stops take 1, then waits
-    };
+    let close = quit(); // stops take 1, then waits
     wait_until("the close's run to stop take 1", || !c.is_recording());
     assert!(start(&c, &dest).started()); // REC again while it waits
     assert!(c.is_recording());
-    close.join().unwrap(); // cut off
-    assert!(began.elapsed() < Duration::from_secs(2));
+    close.recv_timeout(through).expect("the close's run"); // cut off
     thread::sleep(ms(40)); // spent
-    let exit = Instant::now();
-    rig.finalizer.finalize_all();
-    assert!(exit.elapsed() < Duration::from_secs(2));
+    quit().recv_timeout(through).expect("the exit's run");
 
-    assert_eq!(
-        stops.load(Ordering::SeqCst),
-        2,
-        "the exit request's run left take 2 armed"
-    );
-    assert!(!c.is_recording());
+    // Begun by that run or never: on a slow machine it may outlast the run.
+    wait_until("the exit request's run to stop take 2", || {
+        !c.is_recording()
+    });
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -1594,13 +1607,7 @@ fn start_with_timeout(
     dest: &Arc<Dest>,
     timeout: Duration,
 ) -> (MicRecordingController, MicRecordingStart) {
-    let c = controller(
-        rig,
-        MicRecordingOptions {
-            ready_timeout: timeout,
-            ..granted()
-        },
-    );
+    let c = controller_on(rig, &Arc::default(), timeout);
     let result = start(&c, dest);
     (c, result)
 }
@@ -1608,9 +1615,10 @@ fn start_with_timeout(
 #[test]
 fn a_mic_that_never_delivers_fails_with_input_not_delivering_disarmed_and_discarded() {
     // The take ring never receives a frame (async input-stream open failed
-    // after start_input_recording claimed success). One real millisecond of
-    // timeout guarantees the poll body runs at least once — a zero timeout
-    // would short-circuit the loop and prove nothing about it.
+    // after start_input_recording claimed success). A millisecond of timeout
+    // on a clock that the poll sleeps alone move on lets the poll body run
+    // once, however slow the machine is: a zero timeout would short-circuit
+    // the loop and prove nothing about it.
     let rig = rig();
     {
         let mut s = rig.fake.s();

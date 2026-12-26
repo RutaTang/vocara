@@ -5,9 +5,7 @@
 //! Settings screen's.
 
 use std::fs;
-use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
@@ -36,35 +34,31 @@ fn a_save_made_while_repair_library_re_hashes_the_pool_does_not_wait_for_the_re_
     };
     m.song_repo().save_practice(&song).unwrap();
     // A take in use, as a repair asks about a file that nothing uses, whose
-    // pooled file is a few long ones in size, for the re-hash to chew on.
+    // pooled file is so long now (and nearly none of it on the disk) that no
+    // machine hashes it before the save is through, however slow at that.
     let take = &reload(&m, &song.id).vocal_tracks[0];
     let pooled = take.primary_clip().unwrap().audio_file_path.clone();
-    let mut raf = fs::File::create(pooled).unwrap();
-    let mut chunk = vec![0u8; 1 << 20];
-    for i in 0..128u8 {
-        chunk[0] = i;
-        raf.write_all(&chunk).unwrap();
-    }
-    drop(raf);
+    let pooled = fs::File::options().write(true).open(pooled).unwrap();
+    pooled.set_len(1 << 40).unwrap();
 
-    let repaired = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let repairing = scope.spawn(|| {
-            let report = repair(&m);
-            repaired.store(true, Ordering::SeqCst);
-            report
-        });
+        let repairing = scope.spawn(|| repair(&m));
         // Past the integrity pass and the sweeps: the re-hash is under way.
         std::thread::sleep(Duration::from_millis(200));
-        let saved = m.song_repo().create_practice("Edited meanwhile");
-        let repaired_before_the_save = repaired.load(Ordering::SeqCst);
+        let (save, landed) = mpsc::channel();
+        let songs = m.song_repo();
+        scope.spawn(move || {
+            let _ = save.send(songs.create_practice("Edited meanwhile"));
+        });
+        let saved = landed.recv_timeout(Duration::from_secs(20));
+        let still_repairing = !repairing.is_finished();
+        // Its end now: the re-hash is through at once.
+        pooled.set_len(1).unwrap();
         let report = repairing.join().unwrap();
 
+        assert!(still_repairing, "the re-hash was not under way");
+        let saved = saved.expect("the save waited for the whole re-hash");
         assert!(saved.is_ok(), "{saved:?}");
-        assert!(
-            !repaired_before_the_save,
-            "the save waited for the whole re-hash"
-        );
         assert_eq!(report.corrupt_pool_files, 1, "the re-hash still reports");
     });
 }

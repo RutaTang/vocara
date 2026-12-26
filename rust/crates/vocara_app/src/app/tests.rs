@@ -2,6 +2,7 @@
 //! guard, and dialogs over the window. (`widget_test.dart`'s boot check,
 //! `deep_link_back_test.dart`'s routing, `main.dart`'s guards.)
 
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced::keyboard;
@@ -436,7 +437,7 @@ fn a_dialog_fades_in_and_out_over_150_ms_on_frames_while_it_does() {
     open_dialog(&mut app);
     let after = Instant::now();
     assert_comes_in(&running(&app).dialogs[0].motion, before, after);
-    assert_eq!(frames(&app, after), 1, "frames while it comes in");
+    assert_eq!(frames(&app, before), 1, "frames while it comes in");
     assert_eq!(frames(&app, after + t), 0, "none once it is in");
 
     // Say it got all the way in.
@@ -454,7 +455,7 @@ fn a_dialog_fades_in_and_out_over_150_ms_on_frames_while_it_does() {
         .expect("drawn as it goes")
         .motion;
     assert_goes(going, before, after);
-    assert_eq!(frames(&app, after), 1, "frames while it goes");
+    assert_eq!(frames(&app, before), 1, "frames while it goes");
     // Drawn as it goes, it is out of reach.
     assert!(!shows(&app, "Delete “Take 3”?"), "out of reach");
     let _ = app.update(Message::Frame(after + t));
@@ -1239,12 +1240,27 @@ fn route_at(app: &App, at: Instant) -> Option<(f32, f32, f32)> {
     running.route.as_ref().map(|r| r.progress(at))
 }
 
-fn frames_running(app: &App) -> bool {
+/// Whether the app asks for frames at `at`.
+fn frames_running(app: &App, at: Instant) -> bool {
     use iced::advanced::subscription::into_recipes;
     let State::Running(running) = &app.state else {
         panic!("running")
     };
-    !into_recipes(motion::frames(running.is_animating(Instant::now()))).is_empty()
+    !into_recipes(motion::frames(running.is_animating(at))).is_empty()
+}
+
+/// Between which offsets the moving page and the covered one are halfway in
+/// time through the transition that started between `before` and `after`.
+fn halfway(
+    app: &App,
+    before: Instant,
+    after: Instant,
+) -> (RangeInclusive<f32>, RangeInclusive<f32>) {
+    let half = ROUTE_TRANSITION / 2;
+    let one = route_at(app, before + half).expect("a transition");
+    let other = route_at(app, after + half).expect("a transition");
+    let between = |a: f32, b: f32| a.min(b) - 1e-3..=a.max(b) + 1e-3;
+    (between(one.0, other.0), between(one.1, other.1))
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -1254,32 +1270,31 @@ fn close(a: f32, b: f32) -> bool {
 #[test]
 fn a_pushed_page_slides_in_over_500_ms_and_the_one_beneath_a_third_out() {
     let mut app = boot(None);
-    assert!(!frames_running(&app), "an idle app asks for no frames");
     let t0 = Instant::now();
+    assert!(!frames_running(&app, t0), "an idle app asks for no frames");
     let _ = app.update(Message::Navigate(Navigation::Push(Route::Settings)));
+    let after = Instant::now();
     assert_eq!(
         app.routes(),
         vec![Some(Route::Home), Some(Route::Settings)],
         "at once"
     );
-    assert!(frames_running(&app), "frames while it slides");
+    assert!(frames_running(&app, t0), "frames while it slides");
     // At its start: all the way right, Home where it was.
     let (primary, secondary, shadow) = route_at(&app, t0).expect("a transition");
     assert!(close(primary, 1.0) && close(secondary, 0.0) && close(shadow, 0.0));
-    // Halfway in time (give or take the instant the push took).
-    let half = t0 + ROUTE_TRANSITION / 2;
-    let (primary, secondary, _) = route_at(&app, half).expect("a transition");
     let along = |curve: Curve| curve.transform(0.5);
-    assert!((primary - (1.0 - along(Curve::FastEaseInToSlowEaseOut))).abs() < 0.01);
-    assert!((secondary + along(Curve::LinearToEaseOut) / 3.0).abs() < 0.01);
+    let (primary, secondary) = halfway(&app, t0, after);
+    assert!(primary.contains(&(1.0 - along(Curve::FastEaseInToSlowEaseOut))));
+    assert!(secondary.contains(&(-along(Curve::LinearToEaseOut) / 3.0)));
     // At its end: in, and Home a third of the way out.
     let (primary, secondary, shadow) =
-        route_at(&app, t0 + 2 * ROUTE_TRANSITION).expect("a transition");
+        route_at(&app, after + ROUTE_TRANSITION).expect("a transition");
     assert!(close(primary, 0.0) && close(secondary, -1.0 / 3.0) && close(shadow, 1.0));
     // A frame past its end lets it go, and the frames stop.
     let _ = app.update(Message::Frame(Instant::now() + ROUTE_TRANSITION));
-    assert!(route_at(&app, Instant::now()).is_none());
-    assert!(!frames_running(&app));
+    assert!(route_at(&app, t0).is_none());
+    assert!(!frames_running(&app, t0));
 }
 
 #[test]
@@ -1289,6 +1304,7 @@ fn a_popped_page_slides_back_out_and_the_one_beneath_back_in() {
     let _ = app.update(Message::Frame(Instant::now() + ROUTE_TRANSITION));
     let t0 = Instant::now();
     let _ = app.update(Message::Navigate(Navigation::Pop));
+    let after = Instant::now();
     assert_eq!(app.routes(), vec![Some(Route::Home)], "at once");
     assert!(
         !shows(&app, "Repair library…"),
@@ -1298,13 +1314,12 @@ fn a_popped_page_slides_back_out_and_the_one_beneath_back_in() {
     let (primary, secondary, _) = route_at(&app, t0).expect("a transition");
     assert!(close(primary, 0.0) && close(secondary, -1.0 / 3.0), "start");
     // Back along the flipped curve, Home on `Curves.easeInToLinear`.
-    let half = t0 + ROUTE_TRANSITION / 2;
-    let (primary, secondary, _) = route_at(&app, half).expect("a transition");
-    let flipped = Curve::FastEaseInToSlowEaseOutFlipped.transform(0.5);
-    assert!((primary - (1.0 - flipped)).abs() < 0.01, "{primary}");
-    let eased = Curve::EaseInToLinear.transform(0.5);
-    assert!((secondary + eased / 3.0).abs() < 0.01, "{secondary}");
-    let (primary, secondary, _) = route_at(&app, t0 + 2 * ROUTE_TRANSITION).expect("a transition");
+    let (primary, secondary) = halfway(&app, t0, after);
+    let flipped = 1.0 - Curve::FastEaseInToSlowEaseOutFlipped.transform(0.5);
+    assert!(primary.contains(&flipped), "{primary:?}");
+    let eased = -Curve::EaseInToLinear.transform(0.5) / 3.0;
+    assert!(secondary.contains(&eased), "{secondary:?}");
+    let (primary, secondary, _) = route_at(&app, after + ROUTE_TRANSITION).expect("a transition");
     assert!(close(primary, 1.0) && close(secondary, 0.0), "end");
 }
 
@@ -1314,12 +1329,16 @@ fn a_page_popped_as_it_comes_in_goes_back_from_where_it_got() {
     let t0 = Instant::now();
     let _ = app.update(Message::Navigate(Navigation::Push(Route::Settings)));
     let _ = app.update(Message::Navigate(Navigation::Pop));
+    let after = Instant::now();
     let State::Running(running) = &app.state else {
         panic!("running")
     };
     let route = running.route.as_ref().expect("a transition");
-    // It had barely started: it is back out within the time it took in.
-    assert!(route.controller.ends_at(Instant::now()) < t0 + ROUTE_TRANSITION / 10);
+    // It had barely started: it is back out within the time it took in, the
+    // way back of a whole one only on a machine that let it come in whole.
+    let back = route.controller.ends_at(after) - after;
+    let took = after - t0 + Duration::from_millis(1);
+    assert!(back <= took, "{back:?} for {took:?}");
 }
 
 // ------------------------------------------------------------ the window

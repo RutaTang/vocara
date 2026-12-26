@@ -233,9 +233,10 @@ mod tests {
     fn a_spinners_frame_draws_its_own_box_again_and_no_more() {
         let mut frames = Frames::in_software(SIZE);
         let mut surface = Surface::new(SIZE);
-        let start = Instant::now();
-        frames.record(window("Card", 0.0), start);
+        frames.record(window("Card", 0.0), Instant::now());
         surface.draw(&mut frames);
+        // It turns from when it came up, in that frame.
+        let start = Instant::now();
         for i in 1..10 {
             frames.record(window("Card", 0.0), start + 16 * i * MS);
             let drew = surface.draw(&mut frames);
