@@ -1523,8 +1523,10 @@ impl RecordingController {
         // interleave with the still-running finalize's save (lost update +
         // graph thrash). is_starting_take is the synchronous re-entrancy
         // guard for a fast double-tap (and keeps a cancelled start's setup
-        // from interleaving).
-        if self.mic.is_recording() || self.is_starting_take() || self.stopping {
+        // from interleaving). `leaving` covers a Back that still waits for a
+        // landed take's start to resume from its resync: the page would leave
+        // over a take begun now.
+        if self.mic.is_recording() || self.is_starting_take() || self.stopping || self.leaving {
             return self.finish();
         }
         if host.busy_gate().busy() {

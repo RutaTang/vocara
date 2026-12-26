@@ -1474,6 +1474,27 @@ fn a_quit_waits_for_a_start_that_a_take_parked_across_a_stop_resumed_in() {
 }
 
 #[test]
+fn rec_does_nothing_while_a_back_waits_for_the_last_take_to_end() {
+    // The take had landed, but its start still waited for the players: REC
+    // began another, and the page then left over it.
+    let f = finalizer();
+    let mic = FakeMic::new(&f);
+    let mut s = Screen::new(Opts::new(&f).mic(&mic));
+    let _ = s.start();
+    assert!(s.pump_until(|s| s.parked_resyncs() == 1));
+    let effects = s.c.stop_before_leaving();
+    s.run(effects);
+    assert!(s.pump_until(|s| !s.c.is_stopping()));
+    assert!(s.c.is_leaving(), "it waits for the start");
+
+    assert!(s.start().is_none());
+    s.pump_for(ms(20));
+    assert!(!s.c.is_recording());
+    s.complete_resync(0, Ok(()));
+    assert_eq!(s.leaves, 1);
+}
+
+#[test]
 fn stopping_a_take_re_arms_the_loop_wrap_without_waiting_on_a_save() {
     // The take disables the engine's wrap; only the finalize's save used to
     // re-arm it, so a finalize that drops an unreadable partial take (no
