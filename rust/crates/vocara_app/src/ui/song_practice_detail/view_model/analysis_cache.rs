@@ -63,6 +63,7 @@ use vocara_services::mic_permission;
 use vocara_services::monitor_service::{downmix_interleaved_stereo, LiveMonitor, MonitorService};
 use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses};
 use vocara_services::vocal_tract::{suggested_body, VocalTractState, VocalTractTrack};
+use vocara_store::db::AssetStore;
 use vocara_tract::anatomy::BodyMix;
 
 use super::analysis_source::AnalysisSource;
@@ -72,13 +73,13 @@ use super::song_practice_detail_view_model::clip_heard_at;
 mod finished;
 mod job;
 
-use finished::file_at;
 pub use finished::FinishedAnalyses;
+pub(super) use finished::{file_at, FileStamp};
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The tabs of the collapsible bottom dock — one analysis feature each, plus
 /// the mixer. The spectral ones and the vocal tract can also show the live
@@ -697,6 +698,8 @@ pub struct AnalysisCache {
     groups: HashMap<u64, Group>,
     microtasks: VecDeque<Microtask>,
     effects: Vec<AnalysisEffect>,
+    /// See [`AnalysisCache::take_file_change`].
+    saw_file_change: bool,
 }
 
 /// The cache bound to its host: the song screen's [`AnalysisSource`].
@@ -865,6 +868,7 @@ impl AnalysisCache {
             groups: HashMap::new(),
             microtasks: VecDeque::new(),
             effects: Vec::new(),
+            saw_file_change: false,
         }
     }
 
@@ -2903,6 +2907,7 @@ impl AnalysisCache {
         self.follow(host);
         match self.pending.remove(&done.id) {
             Some(Pending::Compute(c)) => {
+                self.read_to_the_end(&c, &done);
                 if c.generation == self.generation_of(&c.path) && !done.stopped {
                     match done.why_none {
                         Some(why) => self.no_analysis.insert(c.path.clone(), why),
@@ -3256,9 +3261,56 @@ impl AnalysisCache {
         let file = file_at(path);
         if self.finished.is_of_another(path, file) {
             self.evict_analysis(path, true);
+            self.saw_file_change = true;
         }
         self.finished.analyzing(path, file, &self.practice_id);
         self.generation_of(path)
+    }
+
+    /// A compute ended: whether the file it began to read is still the one
+    /// at its path. Another put there meanwhile, or none, and what it read is
+    /// not what a lane or the dock may show for it: it is made again, of the
+    /// file that is there. Nobody looked, and the old voice's curves stood
+    /// over the new one's take until the song was opened again.
+    fn read_to_the_end(&mut self, c: &Compute, done: &JobDone) {
+        if self.disposed || done.stopped || c.generation != self.generation_of(&c.path) {
+            return;
+        }
+        if self.finished.is_of_another(&c.path, done.file) {
+            self.evict_analysis(&c.path, true);
+            self.saw_file_change = true;
+        }
+        // Gone before it was read. A clip whose file was missing as the song
+        // was read has the asset's reference for a path instead.
+        if done.file.is_none() && AssetStore::asset_id_of(&c.path).is_none() {
+            self.saw_file_change = true;
+        }
+    }
+
+    /// Whether a file was seen since this was last asked to have changed, or
+    /// to have gone, as it was read: the page looks at the others of the song
+    /// then, and at what it shows of them besides their analyses.
+    pub(super) fn take_file_change(&mut self) -> bool {
+        std::mem::take(&mut self.saw_file_change)
+    }
+
+    /// Drops what is kept of the file at `path` if that was another than
+    /// `file`, which is there now. To be asked for again by who shows it
+    /// ([`AnalysisCache::ensure_selected_spectrogram`],
+    /// [`AnalysisCache::refresh_expanded_lanes`]).
+    pub(super) fn file_is_now(&mut self, path: &str, file: FileStamp) {
+        if self.finished.is_of_another(path, file) {
+            self.evict_analysis(path, true);
+        }
+    }
+
+    /// Has the file at `path` read again if it couldn't be: it is back.
+    pub(super) fn file_is_back(&mut self, path: &str) {
+        self.spectrogram_unavailable.remove(path);
+        self.metrics_unavailable.remove(path);
+        self.eq_spectro_unavailable.remove(path);
+        self.no_analysis.remove(path);
+        self.evict_aggregates_folding(path);
     }
 
     /// Starts a clip compute on a worker: Dart's call into the service, whose

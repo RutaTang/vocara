@@ -52,6 +52,14 @@ pub trait SongPracticeRepository: Send + Sync {
     /// back to [`SongPracticeRepository::save_practice_with_base`] unchanged.
     fn load_practice(&self, id: &str) -> Result<Loaded<SongPractice>>;
 
+    /// Whether the audio file of any of the assets [asset_ids] is on this
+    /// device: one that was missing as its practice was loaded is back, and
+    /// loading it again gives its clips their paths. A repository that keeps
+    /// no files never has one come back (the default).
+    fn any_audio_here(&self, _asset_ids: &[String]) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Creates and persists a practice titled [title] (trimmed; "Untitled
     /// practice" when blank) with one interpretation.
     fn create_practice(&self, title: &str) -> Result<SongPractice>;

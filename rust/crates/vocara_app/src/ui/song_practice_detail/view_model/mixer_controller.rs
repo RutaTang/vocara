@@ -339,6 +339,14 @@ impl EngineHandle {
         }
     }
 
+    /// Has the next sync open every file anew, as one changed under its name.
+    /// An engine other than the native one holds none open.
+    pub fn restage(&self) {
+        if let EngineHandle::Graph(g) = self {
+            g.restage();
+        }
+    }
+
     /// Queues a sync to `tracks` and `buses` now (Dart's synchronous `sync()`
     /// prologue) and hands back its wait.
     pub fn queue_sync(&self, tracks: Vec<TrackPlayback>, buses: Vec<BusPlayback>) -> PendingSync {

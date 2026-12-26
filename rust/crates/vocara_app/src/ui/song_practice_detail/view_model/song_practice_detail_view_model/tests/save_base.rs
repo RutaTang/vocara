@@ -24,15 +24,15 @@ use vocara_store::sync::sync_writer::SyncWriter;
 use super::*;
 
 /// One test's library: the store, and a screen's collaborators over it.
-struct Library {
+pub(super) struct Library {
     _tmp: tempfile::TempDir,
     db: Arc<AppDatabase>,
     root: std::path::PathBuf,
-    repo: Arc<SongPracticeRepositoryDrift>,
+    pub repo: Arc<SongPracticeRepositoryDrift>,
 }
 
 impl Library {
-    fn new() -> Library {
+    pub(super) fn new() -> Library {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let db = Arc::new(AppDatabase::open_in_memory().expect("a database"));
         let root = tmp.path().to_path_buf();
@@ -73,7 +73,7 @@ impl Library {
         (repo, fail)
     }
 
-    fn load(&self, id: &str) -> Loaded<SongPractice> {
+    pub(super) fn load(&self, id: &str) -> Loaded<SongPractice> {
         self.repo.load_practice(id).expect("a practice")
     }
 
@@ -111,7 +111,7 @@ impl Library {
 
     /// A practice with a take of `take_ms` under a backing of `backing_ms`,
     /// each over a file of its own, persisted.
-    fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
+    pub(super) fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
         let created = self.repo.create_practice("Song").expect("created");
         let dir = self.root.join("sources");
         std::fs::create_dir_all(&dir).expect("a source folder");
@@ -142,7 +142,11 @@ impl Library {
     /// A practice with two interpretations: "Main" (active) with a take of
     /// `main_ms`, "Alt" with one of `alt_ms`, each over a file of its own,
     /// persisted. Returns it and Alt's id.
-    fn seed_two_interpretations(&self, main_ms: i64, alt_ms: i64) -> (SongPractice, String) {
+    pub(super) fn seed_two_interpretations(
+        &self,
+        main_ms: i64,
+        alt_ms: i64,
+    ) -> (SongPractice, String) {
         let created = self.repo.create_practice("Song").expect("created");
         let dir = self.root.join("sources");
         std::fs::create_dir_all(&dir).expect("a source folder");

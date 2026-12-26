@@ -11,6 +11,7 @@
 //! screen, which serves them as its answers come in.
 
 mod export;
+mod files;
 mod interpretations;
 mod lyrics;
 mod lyrics_cursor;

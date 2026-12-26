@@ -7,7 +7,7 @@ use vocara_model::models::practice_note::PracticeNote;
 use vocara_model::models::technique_marker::TechniqueMarker;
 
 use super::*;
-use crate::ui::at_rest::{heard, Rest, Shown, Window};
+use crate::ui::at_rest::{heard, heard_of, Rest, Shown, Window};
 use crate::ui::gpu::{Kept, On};
 use crate::ui::song_practice_detail::view_model::analysis_cache::AnalysisLane;
 
@@ -230,6 +230,33 @@ fn a_device_lost_at_rest_has_the_page_tick_once() {
     h.send(Message::DeviceWatchTick);
     assert_eq!(guard(&h.graph.s).events, 0, "claimed");
     assert!(a_minute(&h).is_empty());
+}
+
+/// The song's files can change while the user is in another app, or on a page
+/// on top of this one (Repair, in Settings). Only then are they looked at: a
+/// page nobody comes back to costs nothing (see the tests above).
+#[test]
+fn the_files_are_looked_at_as_the_window_or_the_page_is_come_back_to() {
+    use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::JobKind;
+    let mut h = Harness::open(Setup::default());
+    let looks = |step: Step| {
+        let work = step.work.iter();
+        work.filter(|w| matches!(w, Effect::Run(job) if job.kind() == JobKind::Files))
+            .count()
+    };
+    let told = |h: &Harness, event| {
+        let soon = Duration::from_millis(100);
+        heard_of(h.screen.subscription(true), event, soon)
+    };
+    assert!(told(&h, window::Event::Unfocused).is_empty());
+    let mut told = told(&h, window::Event::Focused);
+    assert!(matches!(told[..], [Message::WindowFocused]), "not {told:?}");
+    let step = h.screen.handle(told.remove(0));
+    assert_eq!(looks(step), 1);
+
+    let mut h = Harness::open(Setup::default());
+    let step = h.screen.on_returned();
+    assert_eq!(looks(step), 1);
 }
 
 /// Nothing is reduced while nothing plays: with the page not drawn any more,

@@ -258,6 +258,10 @@ impl SongPracticeDetailScreen {
                     self.read_technique_names(&mut step);
                 }
             }
+            Message::WindowFocused => {
+                let fx = self.vm.look_at_files();
+                self.absorb(fx, &mut step);
+            }
             Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             Message::Done => {}

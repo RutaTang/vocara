@@ -34,6 +34,7 @@ use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, Take
 use vocara_services::vocal_tract::VocalTractTrack;
 use vocara_tract::anatomy::BodyMix;
 
+use super::finished::{file_at, FileStamp};
 use crate::util::panic_message;
 
 /// What an [`AnalysisJob`] computes.
@@ -254,6 +255,7 @@ impl AnalysisJob {
     pub fn run(self) -> JobDone {
         let id = self.id;
         let mut why_none = None;
+        let mut file = None;
         let panicked = Cell::new(false);
         // What the work was told, not what it would be told now: the user may
         // be back at the take it was stopped for.
@@ -291,6 +293,7 @@ impl AnalysisJob {
                         false => service.why_none(&path),
                     });
                 }
+                file = file_at(&path);
                 outcome
             }
             Work::VocalTract {
@@ -342,6 +345,7 @@ impl AnalysisJob {
             outcome,
             why_none,
             stopped: stopped.get(),
+            file,
         }
     }
 }
@@ -392,6 +396,9 @@ pub struct JobDone {
     /// Whether it stopped, no longer wanted ([`WantedProbe`]): it gave
     /// nothing, and that says nothing of the audio.
     pub(super) stopped: bool,
+    /// What a clip's compute left behind at its path as it ended: another
+    /// file than the one it began to read, or none, if that changed under it.
+    pub(super) file: FileStamp,
 }
 
 /// Runs `f`, turning an error or a panic into its message; `panicked` tells

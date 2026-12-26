@@ -1,0 +1,375 @@
+//! The audio files of the open song, looked at again: one put in another's
+//! place, one gone and one put back, with nobody to say so.
+//!
+//! What the page shows of a file was read as the song opened: whether it is
+//! there (a clip without its file holds the asset's reference for a path),
+//! its waveform, its analyses. A file replaced, moved away or put back while
+//! the song stayed open changed none of it until the song was opened again.
+//!
+//! Nothing watches the files. They are looked at (their lengths and times,
+//! off the UI thread) when something may have happened to them, or when it is
+//! about to matter: as the window gets its focus back, a page on top of this
+//! one is left, playback or a take starts, and where an analysis found its
+//! file changed under it.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use vocara_model::models::audio_track::{AudioClip, AudioTrack};
+use vocara_model::models::song_practice::SongPractice;
+use vocara_services::waveform_service::{WaveformResult, DEFAULT_TARGET_BUCKETS};
+use vocara_store::db::AssetStore;
+
+use super::super::analysis_cache::{file_at, FileStamp};
+use super::jobs::{self, Output};
+use super::persist::{Pending, ReloadThen, ResyncThen, SaveThen};
+use super::{take_in_flight, Effect, JobKind, SongPracticeDetailViewModel};
+
+/// What is known of the song's files, by path.
+#[derive(Default)]
+pub(in super::super) struct SongFiles {
+    /// Each as it was last there; `None` for one that never was.
+    seen: HashMap<String, FileStamp>,
+    /// Those that are gone, and that reading the song again made nothing
+    /// else of: not read again for.
+    given_up: HashSet<String>,
+    /// A look is on its way.
+    looking: bool,
+    /// Another look is due: one was asked for during the last, or that one
+    /// found a change while the song could not take it in.
+    due: bool,
+    /// The waveforms of the files that changed, until the song can take them
+    /// in.
+    waveforms: HashMap<String, WaveformResult>,
+}
+
+impl SongFiles {
+    /// Has the files looked at again once the song is at rest.
+    pub(super) fn look_again(&mut self) {
+        self.due = true;
+    }
+
+    /// Those `gone` are not read for again until they were back.
+    pub(super) fn give_up(&mut self, gone: Vec<String>) {
+        self.given_up.extend(gone);
+    }
+}
+
+/// What a look found: each file by its path, and whether one that was
+/// missing is back.
+pub(super) struct FilesLook {
+    files: Vec<(String, FileStamp)>,
+    back: bool,
+}
+
+/// The paths `p`'s clips play, each once.
+fn paths_of(p: &SongPractice) -> BTreeSet<&str> {
+    let backings = p.accompaniment.iter().chain(p.reference.iter());
+    let tracks = backings.chain(p.vocal_tracks.iter());
+    tracks
+        .flat_map(|t| t.clips.iter().map(|c| c.audio_file_path.as_str()))
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
+/// `w`'s peaks as a clip `clip_ms` long draws them, across its length: a file
+/// put in a longer one's place ends early in it, and of a longer one its
+/// start shows. The clip keeps its length, which the other devices share:
+/// they play the file that belongs there.
+fn peaks_over(w: &WaveformResult, clip_ms: i64) -> Vec<f64> {
+    let (had, wants) = (w.duration_ms, clip_ms);
+    // Older clips were measured on the waveform's 10 ms grid.
+    if had <= 0 || wants <= 0 || (had - wants).abs() <= 20 || w.peaks.is_empty() {
+        return w.peaks.clone();
+    }
+    let per_ms = w.peaks.len() as f64 / had as f64;
+    let step = wants as f64 / DEFAULT_TARGET_BUCKETS as f64 * per_ms;
+    (0..DEFAULT_TARGET_BUCKETS)
+        .map(|i| {
+            let from = (i as f64 * step) as usize;
+            let until = ((((i + 1) as f64) * step).ceil() as usize).min(w.peaks.len());
+            let under = w.peaks.get(from..until).unwrap_or_default();
+            under.iter().copied().fold(0.0, f64::max)
+        })
+        .collect()
+}
+
+impl SongPracticeDetailViewModel {
+    /// Looks at the song's audio files again: what is shown is to be of the
+    /// files that are there. To be called when they may have changed (see the
+    /// module docs); one look runs at a time.
+    #[must_use]
+    pub fn look_at_files(&mut self) -> Vec<Effect> {
+        self.look();
+        self.finish()
+    }
+
+    pub(super) fn look(&mut self) {
+        let Some(p) = self.c.practice.as_deref().filter(|_| !self.c.disposed) else {
+            return;
+        };
+        if self.files.looking {
+            self.files.due = true;
+            return;
+        }
+        self.files.looking = true;
+        self.files.due = false;
+        let mut files = Vec::new();
+        let mut missing = Vec::new();
+        for path in paths_of(p) {
+            match AssetStore::asset_id_of(path) {
+                Some(id) => missing.push(id.to_string()),
+                None => files.push(path.to_string()),
+            }
+        }
+        let repo = Arc::clone(&self.c.repository);
+        self.c.job(JobKind::Files, Pending::Files, move || {
+            let files = files.into_iter().map(|path| {
+                let file = file_at(&path);
+                (path, file)
+            });
+            Output::Files(FilesLook {
+                files: files.collect(),
+                back: !missing.is_empty() && repo.any_audio_here(&missing).unwrap_or(false),
+            })
+        });
+    }
+
+    /// Whether a look landed and is owed again (tests).
+    #[cfg(test)]
+    pub(super) fn files_were_looked_at(&self) -> bool {
+        self.files.due && !self.files.looking
+    }
+
+    /// A look landed.
+    pub(super) fn looked(&mut self, output: Output) {
+        self.files.looking = false;
+        let Output::Files(FilesLook { files, back }) = output else {
+            return;
+        };
+        let known = &mut self.files;
+        let mut gone = Vec::new();
+        let mut changed = Vec::new();
+        for (path, file) in files {
+            match (known.seen.get(&path), file) {
+                (None, _) => {
+                    known.seen.insert(path, file);
+                }
+                (Some(Some(_)), None) if !known.given_up.contains(&path) => gone.push(path),
+                (_, None) => {}
+                (Some(was), Some(_)) => {
+                    if known.given_up.remove(&path) || *was != file {
+                        changed.push((path, file));
+                    }
+                }
+            }
+        }
+        if gone.is_empty() && changed.is_empty() && !back {
+            return;
+        }
+        // Nothing of it is taken in while the song is being edited, saved or
+        // recorded into: looked at again then.
+        if !self.is_at_rest() {
+            self.files.due = true;
+            return;
+        }
+        if !changed.is_empty() {
+            self.files_changed(changed);
+        }
+        if !gone.is_empty() || back {
+            // The store says what a clip without its file has for a path, as
+            // it does when the song is opened.
+            self.reload_if_unchanged(ReloadThen::Files(gone));
+        }
+    }
+
+    /// The song's files at `changed` are others now.
+    fn files_changed(&mut self, changed: Vec<(String, FileStamp)>) {
+        for (path, file) in &changed {
+            self.files.seen.insert(path.clone(), *file);
+            self.analysis.file_is_now(path, *file);
+            self.analysis.file_is_back(path);
+        }
+        self.show_files_as_they_are();
+        // Played from the file as it was opened.
+        self.c.engine.restage();
+        self.resync(ResyncThen::Reload(ReloadThen::Nothing));
+        let analyze = Arc::clone(&self.c.analyze);
+        self.c
+            .job(JobKind::Analyze, Pending::FileWaveforms, move || {
+                let measured = changed.into_iter().filter_map(|(path, _)| {
+                    // One that can't be read keeps the waveform it had: its
+                    // analysis says why there is none.
+                    let waveform = jobs::analyze_said(&*analyze, &path).ok()?;
+                    Some((path, waveform))
+                });
+                Output::FileWaveforms(measured.collect())
+            });
+    }
+
+    /// Asks for the analyses on screen again, of what is there now.
+    fn show_files_as_they_are(&mut self) {
+        if self.shows_selected_analysis() {
+            self.ensure_selected_spectrogram();
+        }
+        self.analysis_call(|a, h| a.refresh_expanded_lanes(h));
+    }
+
+    /// The song was read again for its files, of which `gone` were gone.
+    pub(super) fn files_read_again(&mut self, gone: Vec<String>) {
+        let Some(p) = self.c.practice.clone() else {
+            return;
+        };
+        for path in paths_of(&p) {
+            self.analysis.file_is_back(path);
+            if gone.iter().any(|g| g == path) {
+                self.files.given_up.insert(path.to_string());
+            }
+        }
+        self.show_files_as_they_are();
+        // A lane whose files are all there is said to miss one again when it
+        // does.
+        let missing = |t: &Arc<AudioTrack>| {
+            let mut clips = t.clips.iter();
+            clips.any(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some())
+        };
+        self.missing_told
+            .retain(|id| self.c.track_by_id(id).as_ref().is_some_and(missing));
+        if self.c.engine.transport().is_playing() {
+            self.tell_missing_audio(0);
+        }
+        // One put back can be another than was there.
+        self.look();
+    }
+
+    /// The song was read or saved: files it did not play before are looked
+    /// at, so that a change of them shows.
+    pub(super) fn look_at_new_files(&mut self) {
+        let new = |p: &SongPractice| {
+            paths_of(p).into_iter().any(|path| {
+                AssetStore::asset_id_of(path).is_none() && !self.files.seen.contains_key(path)
+            })
+        };
+        if self.c.practice.as_deref().is_some_and(new) {
+            self.look();
+        }
+    }
+
+    /// The waveforms of files that changed were made.
+    pub(super) fn file_waveforms_made(&mut self, output: Output) {
+        if let Output::FileWaveforms(made) = output {
+            self.files.waveforms.extend(made);
+        }
+    }
+
+    /// Does what waited for the song to be at rest: another look, and the new
+    /// waveforms.
+    pub(super) fn catch_up_on_files(&mut self) {
+        let look = self.files.due && !self.files.looking;
+        if (!look && self.files.waveforms.is_empty()) || !self.is_at_rest() {
+            return;
+        }
+        if look {
+            self.look();
+        }
+        let made = std::mem::take(&mut self.files.waveforms);
+        self.draw_waveforms(&made);
+    }
+
+    /// Puts the waveforms `made` in the clips that play their files, and saves
+    /// them, so that the song opens on them too: the store keeps a waveform
+    /// by what was imported, whatever lies at the path since.
+    fn draw_waveforms(&mut self, made: &HashMap<String, WaveformResult>) {
+        let Some(p) = self.c.practice.as_deref() else {
+            return;
+        };
+        let mut drawn = false;
+        let mut draw = |t: &Arc<AudioTrack>| {
+            let clips: Vec<AudioClip> = t
+                .clips
+                .iter()
+                .map(|c| match made.get(&c.audio_file_path) {
+                    Some(w) => AudioClip {
+                        waveform_peaks: peaks_over(w, c.duration_ms),
+                        ..c.clone()
+                    },
+                    None => c.clone(),
+                })
+                .collect();
+            if clips == t.clips {
+                return Arc::clone(t);
+            }
+            drawn = true;
+            Arc::new(AudioTrack {
+                clips,
+                ..(**t).clone()
+            })
+        };
+        let next = SongPractice {
+            accompaniment: p.accompaniment.as_ref().map(&mut draw),
+            reference: p.reference.as_ref().map(&mut draw),
+            vocal_tracks: p.vocal_tracks.iter().map(&mut draw).collect(),
+            ..p.clone()
+        };
+        if !drawn {
+            return;
+        }
+        self.c.set_practice(next);
+        self.c.notify();
+        self.save(SaveThen::Nothing);
+    }
+
+    /// Whether the song holds nothing unsaved and nothing is changing it: it
+    /// can be read again, and what else is known of its files taken in.
+    fn is_at_rest(&self) -> bool {
+        let c = &self.c;
+        let unchanged = match (&c.practice, &c.persisted) {
+            (Some(current), Some(persisted)) => Arc::ptr_eq(current, persisted),
+            _ => false,
+        };
+        unchanged
+            && !c.disposed
+            && !c.load_running
+            && !c.saving
+            && !c.save_kick
+            && c.save_queue.is_empty()
+            && !self.busy()
+            && !take_in_flight(&self.recording)
+            && !self.is_separating()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waveform(peaks: &[f64], duration_ms: i64) -> WaveformResult {
+        WaveformResult {
+            peaks: peaks.to_vec(),
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn a_file_of_another_length_is_drawn_at_its_own_pace() {
+        // As long as the clip: as measured.
+        let same = waveform(&[0.1, 0.9], 1000);
+        assert_eq!(peaks_over(&same, 1010), [0.1, 0.9]);
+        // Half as long: silence follows it.
+        let short = peaks_over(&waveform(&[0.5; 100], 1000), 2000);
+        assert_eq!(short.len(), DEFAULT_TARGET_BUCKETS);
+        assert!(short[..DEFAULT_TARGET_BUCKETS / 2]
+            .iter()
+            .all(|p| *p == 0.5));
+        assert!(short[DEFAULT_TARGET_BUCKETS / 2..]
+            .iter()
+            .all(|p| *p == 0.0));
+        // Twice as long: its first half.
+        let mut halves = vec![0.25; 500];
+        halves.extend([1.0; 500]);
+        let long = peaks_over(&waveform(&halves, 4000), 2000);
+        assert!(long.iter().all(|p| *p == 0.25), "nothing of its end");
+        // Nothing measured, nothing drawn.
+        assert!(peaks_over(&waveform(&[], 1000), 3000).is_empty());
+    }
+}

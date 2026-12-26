@@ -522,6 +522,8 @@ pub enum Message {
     QuitRequests,
     /// Sync applied remote changes (`Persistence.remoteApplied`).
     RemoteApplied(RemoteApplied),
+    /// The window got its focus back.
+    WindowFocused,
     /// The showing snack bar's time is up.
     SnackExpired(u64),
     /// A frame while the snack bar enters or leaves.
@@ -1019,10 +1021,14 @@ impl SongPracticeDetailScreen {
         (screen, step)
     }
 
-    /// [`Screen::returned`]: the library's names read again.
+    /// [`Screen::returned`]: the library's names read again, and the song's
+    /// files looked at (Settings' Repair may have moved some).
     fn on_returned(&mut self) -> Step {
         let mut step = Step::new();
         self.read_technique_names(&mut step);
+        let effects = self.vm.look_at_files();
+        self.absorb(effects, &mut step);
+        self.refresh(&mut step);
         step
     }
 
@@ -1099,6 +1105,11 @@ impl Screen for SongPracticeDetailScreen {
                 .subscription()
                 .map(Message::RemoteApplied),
             feeds::wakes(&self.quit_feed).map(|()| Message::QuitRequests),
+            // The song's files may have changed while another app had it.
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused),
+                _ => None,
+            }),
         ];
         // The playhead moves every frame while playing; paused, the engine's
         // own events wake the page (a seek, the flip to playing).

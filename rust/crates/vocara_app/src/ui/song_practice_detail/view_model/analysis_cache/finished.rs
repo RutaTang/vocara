@@ -26,7 +26,7 @@ use super::{agg_bytes, lock, metrics_bytes, spec_bytes, AnalysisCache, Derived, 
 
 /// What tells that a file is another than before: its length and when it was
 /// written. `None` with no file there.
-pub(super) type FileStamp = Option<(u64, SystemTime)>;
+pub(in super::super) type FileStamp = Option<(u64, SystemTime)>;
 
 /// A file that was analyzed.
 struct Analyzed {
@@ -39,8 +39,8 @@ struct Analyzed {
 }
 
 /// The [`FileStamp`] of the file at `path`.
-pub(super) fn file_at(path: &str) -> FileStamp {
-    let of = std::fs::metadata(path).ok()?;
+pub(in super::super) fn file_at(path: &str) -> FileStamp {
+    let of = std::fs::metadata(path).ok().filter(|of| of.is_file())?;
     Some((of.len(), of.modified().ok()?))
 }
 
