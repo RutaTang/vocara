@@ -89,6 +89,35 @@ fn an_ad_hoc_bundle_passes_bare_verify_but_fails_the_pinned_requirement() {
     assert_eq!(bundle_short_version(&app).unwrap(), "9.8.7");
 }
 
+/// The copy an update leaves beside the app has a name that doesn't end in
+/// `.app` ([`start_swap`]). codesign must take it for the bundle it is all
+/// the same: sealed as it was, and not once a file in it has changed.
+/// Otherwise every update would be refused.
+#[test]
+fn a_copy_beside_the_app_is_judged_as_a_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = ad_hoc_bundle(dir.path(), "9.8.7");
+    let copy = dir.path().join("vocara.app.new-4711-0");
+    run(Command::new(COPIER).arg(&app).arg(&copy)).unwrap();
+    let judged = || {
+        run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R"])
+            .arg("=identifier \"com.rutatang.vocara\"")
+            .arg(&copy))
+    };
+    judged().unwrap();
+    assert_eq!(bundle_short_version(&copy).unwrap(), "9.8.7");
+    let err = signing_identity(&copy).unwrap_err();
+    assert!(err.contains("no Team Identifier"), "{err}");
+
+    let plist = copy.join("Contents/Info.plist");
+    let changed = std::fs::read_to_string(&plist)
+        .unwrap()
+        .replace("9.8.7", "9.8.8");
+    std::fs::write(&plist, changed).unwrap();
+    judged().unwrap_err();
+}
+
 /// The test binary runs from no `.app`: it cannot replace itself, and says
 /// so first.
 #[test]
