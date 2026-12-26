@@ -57,7 +57,7 @@ use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Them
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
 use crate::ui::core::theme::{alpha, fill, radius, Studio};
-use crate::ui::core::widgets::focus_ring::{stop, Steps};
+use crate::ui::core::widgets::focus_ring::{from_there, stop, Steps};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::waveform_painter::{
@@ -86,8 +86,8 @@ pub use super::track_row::{TIMELINE_H_MARGIN, TRACK_HEADER_W};
 /// (`kTouchSlop`, the tap recognizer's slop).
 pub const TAP_SLOP: f32 = 18.0;
 
-/// How far an arrow key moves the playhead, and one with ⇧, in seconds; and an
-/// edge of the loop, which is set more finely.
+/// How far an arrow key moves the playhead from where it is, and one with ⇧, in
+/// seconds; and an edge of the loop, which is set more finely.
 const PLAYHEAD_STEPS: (f64, f64) = (1.0, 10.0);
 const LOOP_STEPS: (f64, f64) = (0.1, 1.0);
 
@@ -309,12 +309,14 @@ fn keys<'a>(ruler: RulerBar) -> Element<'a, Message> {
         seen
     };
     let all = Space::new().width(Length::Fill).height(Length::Fill);
-    let playhead = stop(all).steps(Steps::even(
-        ruler.position.as_secs_f64(),
-        (0.0, secs(end)),
-        PLAYHEAD_STEPS,
-        |to| Message::Seek(Duration::from_secs_f64(to)),
-    ));
+    let (fine, coarse) = PLAYHEAD_STEPS;
+    let next = from_there(0.0, secs(end), fine, coarse);
+    let playhead =
+        stop(all)
+            .named("playhead")
+            .steps(Steps::new(ruler.position.as_secs_f64(), next, |to| {
+                Message::Seek(Duration::from_secs_f64(to))
+            }));
     if !ruler.loop_enabled {
         return playhead.into();
     }

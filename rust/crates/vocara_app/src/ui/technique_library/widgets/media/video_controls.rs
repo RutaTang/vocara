@@ -146,7 +146,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
-use crate::ui::core::widgets::focus_ring::{self, stop, Step, Steps};
+use crate::ui::core::widgets::focus_ring::{self, from_there, stop, Step, Steps};
 use crate::ui::core::widgets::gesture::{pointer, CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
@@ -944,19 +944,8 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
 /// Where a key on the seek bar takes the clip, `duration` long: this one's,
 /// and the audio player's.
 pub(super) fn seek_step(duration: Duration) -> impl Fn(f64, Step) -> f64 {
-    let end = duration.as_secs_f64();
     let (fine, far) = (SEEK_STEP.as_secs_f64(), SEEK_FAR.as_secs_f64());
-    move |at, step| {
-        let to = match step {
-            Step::Up => at + fine,
-            Step::Down => at - fine,
-            Step::FarUp => at + far,
-            Step::FarDown => at - far,
-            Step::Least => 0.0,
-            Step::Most => end,
-        };
-        to.clamp(0.0, end)
-    }
+    from_there(0.0, duration.as_secs_f64(), fine, far)
 }
 
 impl<M> VideoControls<'_, M> {
