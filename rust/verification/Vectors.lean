@@ -473,6 +473,97 @@ def alignJson : String :=
     jobj [("prev", strsJson prev), ("next", strsJson next), ("cell_limit", toString limit),
       ("out", jarr (out.map optJson))])
 
+/-! # What is heard: the timeline and the mixer -/
+
+namespace Heard
+
+def jints (l : List Int) : String := jarr (l.map toString)
+def jnats (l : List Nat) : String := jarr (l.map toString)
+def jbool (b : Bool) : String := if b then "true" else "false"
+
+/-- Numbers from the generator's high bits. -/
+def draws (seed count : Nat) : List Nat := (nums seed count).map (· / 2 ^ 33)
+
+/-! ## Lanes -/
+
+open Vocara.Lanes
+
+/-- Lanes of clips `(start_ms, duration_ms)`: none, empty, of unknown length,
+equal, touching, a millisecond over or short, nested, before zero, hours. -/
+def laneEdges : List (List (Int × Int)) :=
+  [[], [(0, 0)], [(5, -3)], [(0, 1)], [(7, 0), (0, 10)], [(0, 10), (7, 0)], [(0, 10), (0, 10)],
+   [(0, 10), (10, 10)], [(10, 10), (0, 10)], [(0, 10), (9, 10)], [(0, 10), (11, 10)],
+   [(0, 10), (0, 1)], [(0, 10), (9, 1)], [(0, 10), (10, 1)], [(0, 10), (1, 8)], [(1, 8), (0, 10)],
+   [(0, 10), (0, 9)], [(0, 10), (1, 9)], [(1, 9), (0, 10)], [(0, 10), (-1, 12)], [(-5, 10), (0, 2)],
+   [(0, 30), (5, 10), (5, 5)], [(0, 30), (5, 5), (5, 10)], [(0, 30), (5, 5), (10, 5)],
+   [(0, 30), (10, 5), (5, 5)], [(0, 30), (5, 6), (10, 5)], [(0, 30), (5, 20), (10, 2), (14, 1)],
+   [(0, 30), (20, 5), (3, 2), (11, 4), (7, 1)], [(0, 60000), (20000, 10000)],
+   [(0, 3600000), (3599999, 2)], [(36000000, 3600000), (36000001, 3599998), (39599999, 1)]]
+
+def laneCases : List (List (Int × Int)) :=
+  laneEdges ++
+  -- Times close together, so that clips often start or end as others do.
+  ((nums 101 300).map fun x =>
+    (draws x (x / 2 ^ 40 % 8 + 1)).map fun h =>
+      let length := Int.ofNat (h / 288 % 14)
+      (Int.ofNat (h % 24), if h / 24 % 12 = 0 then -(length % 3) else length)) ++
+  -- And of a song.
+  ((nums 103 60).map fun x =>
+    (draws x (x / 2 ^ 40 % 6 + 1)).map fun h =>
+      (Int.ofNat (h % 300000), Int.ofNat (h / 7 % 240000)))
+
+def lanesJson : String :=
+  jarr (laneCases.map fun clips =>
+    jobj [("clips", jarr (clips.map fun (s, d) => jints [s, d])),
+      ("visible", jarr ((visible (clips.map fun (s, d) => (s, s + d))).map fun v =>
+        jints [v.clip, v.start, v.stop])),
+      ("pieces", jarr ((lanePieces clips).map fun p =>
+        jints [p.clip, p.start, p.dur, p.src, if p.fadeIn then 1 else 0,
+          if p.fadeOut then 1 else 0]))])
+
+/-- An offset that is not just between two frames, where the app's floating
+point takes either: the next one, if it is. -/
+def offTie (sr hop offset : Nat) : Nat :=
+  if (2 * (offset * sr) + 1000 * hop) % (2000 * hop) = 0 then offset + 1 else offset
+
+/-- The merged lane in runs `[part, its first frame, frames]`, a gap's part
+being -1. -/
+def runsOf : List (Option (Nat × Nat)) → List (Int × Nat × Nat)
+  | [] => []
+  | x :: xs =>
+    match x, runsOf xs with
+    | none, (-1, 0, n) :: rest => (-1, 0, n + 1) :: rest
+    | none, rest => (-1, 0, 1) :: rest
+    | some (k, m), (k', m', n) :: rest =>
+      if k' = k ∧ m' = m + 1 then (k, m, n + 1) :: rest else (k, m, 1) :: (k', m', n) :: rest
+    | some (k, m), [] => [(k, m, 1)]
+
+def mergedJson : String :=
+  jarr ((nums 107 200).map fun x =>
+    let h := x / 2 ^ 33
+    let sr := [48000, 44100, 96000, 22050, 8000].getD (h % 5) 48000
+    let hop := [512, 512, 256].getD (h / 5 % 3) 512
+    -- Offsets of some forty frames, from the lane's start on.
+    let parts := (draws x (h / 15 % 6 + 1)).map fun y =>
+      let offset := if y % 4 = 0 then 0 else y / 4 % (40000 * hop / sr)
+      (offTie sr hop offset, if y / 7 % 9 = 0 then 0 else y / 63 % 14 + 1)
+    let laid := parts.map fun (offset, frames) => (⟨frameOf sr hop offset, frames⟩ : Part)
+    jobj [("sample_rate", toString sr), ("hop", toString hop),
+      ("parts", jarr (parts.map fun (o, n) => jnats [o, n])),
+      ("shown", jarr ((runsOf (merged laid)).map fun (k, m, n) => jints [k, m, n]))])
+
+def frameCountsJson : String :=
+  let sizes := [0, 1, 2, 511, 512, 513, 2047, 2048, 2049, 2559, 2560, 2561, 3072, 3073, 48000,
+    172800000] ++ (draws 109 40).map (· % 400000)
+  jarr (sizes.flatMap fun n => [(2048, 512), (1024, 256), (4096, 512)].map fun (fft, hop) =>
+    jnats [n, fft, hop, frameCount fft hop n])
+
+def files : List (String × String) :=
+  [("lanes.json", lanesJson), ("lanes_merged.json", mergedJson),
+   ("lanes_frame_counts.json", frameCountsJson)]
+
+end Heard
+
 def main (args : List String) : IO Unit := do
   let dir := args.headD "vectors"
   IO.FS.createDirAll dir
@@ -484,6 +575,6 @@ def main (args : List String) : IO Unit := do
     ("lru.json", lruJson), ("oplog.json", oplogJson),
     ("lrc_roundtrip.json", lrcRoundtripJson), ("lrc_parse.json", lrcParseJson),
     ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson)]
-  for (name, body) in files do
+  for (name, body) in files ++ Heard.files do
     IO.FS.writeFile (dir ++ "/" ++ name) (body ++ "\n")
     IO.println s!"wrote {dir}/{name}"

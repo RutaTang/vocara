@@ -516,6 +516,9 @@ the proofs are about the code that ships, not a lookalike. Targets:
   second save changes nothing; `align_lines` matches only equal lines, in
   order, and within its cell limit as many as their longest common
   subsequence.
+- What a lane plays: at every moment the topmost of its clips there, from
+  where it lies in its file, faded only where it is cut; and its merged
+  analysis shows that clip.
 
 `verification/README.md` lists each module, its theorems and its replay.
 
