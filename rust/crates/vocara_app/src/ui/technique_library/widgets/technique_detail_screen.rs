@@ -1173,7 +1173,8 @@ impl TechniqueDetailScreen {
         self.absorb(next, step);
     }
 
-    /// The delete's question, saying how many markers use the technique.
+    /// The delete's question, saying what goes with the technique and how
+    /// many markers use it.
     fn confirm_delete(&mut self, markers: usize, step: &mut Step) {
         if self.editing {
             return;
@@ -1182,7 +1183,7 @@ impl TechniqueDetailScreen {
             return;
         };
         let dialog = ConfirmDialog::new(format!("Delete \u{201c}{}\u{201d}?", t.name))
-            .body(delete_body(markers));
+            .body(delete_body(t.media.len(), markers));
         step.update.dialog =
             Update::dialog(dialog, |r| Message::DeleteConfirmed(r.confirmed())).dialog;
     }

@@ -431,12 +431,15 @@ impl TechniqueLibraryScreen {
                 self.counting = None;
                 // Not over the technique's page opened meanwhile, nor for a
                 // technique deleted meanwhile (on another device, say).
-                if self.opening || !self.vm.all().iter().any(|t| t.id == id) {
+                if self.opening {
                     return Step::none();
                 }
+                let Some(technique) = self.vm.all().iter().find(|t| t.id == id) else {
+                    return Step::none();
+                };
+                let body = delete_body(technique.media.len(), markers);
                 Update::dialog(
-                    ConfirmDialog::new(format!("Delete \u{201c}{name}\u{201d}?"))
-                        .body(delete_body(markers)),
+                    ConfirmDialog::new(format!("Delete \u{201c}{name}\u{201d}?")).body(body),
                     move |result| Message::DeleteConfirmed {
                         id,
                         confirmed: result.confirmed(),

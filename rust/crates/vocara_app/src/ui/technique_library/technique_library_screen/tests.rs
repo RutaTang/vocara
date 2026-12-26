@@ -1224,7 +1224,7 @@ fn a_delete_asks_first_and_a_cancel_deletes_nothing() {
     assert_eq!(confirm.title, "Delete \u{201c}Twang\u{201d}?");
     assert_eq!(
         confirm.body.as_deref(),
-        Some("This removes the technique and its example clips. This cannot be undone.")
+        Some("This removes the technique. This cannot be undone.")
     );
     assert_eq!(confirm.confirm_label, "Delete");
     assert!(confirm.destructive);
@@ -1245,6 +1245,40 @@ fn a_delete_asks_first_and_a_cancel_deletes_nothing() {
         .unwrap()
         .is_empty());
     assert_eq!(h.screen.snack(), None);
+}
+
+// It said that it removes "its example clips" of a technique with none.
+#[test]
+fn a_delete_names_the_example_clips_there_are() {
+    use vocara_model::models::technique_media::{TechniqueMedia, TechniqueMediaKind};
+    use vocara_model::util::dart_date_time::DateTime;
+    let clip = || TechniqueMedia {
+        id: new_id(),
+        path: "/pool/a.wav".into(),
+        kind: TechniqueMediaKind::Audio,
+        label: String::new(),
+        added_at: DateTime::now(),
+    };
+    for (examples, said) in [
+        (0, "This removes the technique. "),
+        (1, "This removes the technique and its example clip. "),
+        (2, "This removes the technique and its example clips. "),
+    ] {
+        let mut twang = technique("a", "Twang", &[]);
+        twang.media = (0..examples).map(|_| clip()).collect();
+        let mut h = Harness::fake(&FakeRepo::with(vec![twang]));
+        h.settle();
+        h.delete_card("Twang");
+        let Some(DialogRequest {
+            dialog: Dialog::Confirm(confirm),
+            ..
+        }) = &h.dialog
+        else {
+            panic!("a confirmation")
+        };
+        let body = format!("{said}This cannot be undone.");
+        assert_eq!(confirm.body, Some(body));
+    }
 }
 
 // Deleting a technique that markers on takes use said nothing of them, and
@@ -1292,8 +1326,8 @@ fn a_delete_says_how_many_markers_on_takes_use_the_technique() {
     assert_eq!(
         body(&h).as_deref(),
         Some(
-            "This removes the technique and its example clips. 2 markers on your takes use it; \
-             they keep its name, shown as deleted. This cannot be undone."
+            "This removes the technique. 2 markers on your takes use it; they keep its name, \
+             shown as deleted. This cannot be undone."
         )
     );
     h.answer(DialogResult::Confirmed(false));
@@ -1301,12 +1335,12 @@ fn a_delete_says_how_many_markers_on_takes_use_the_technique() {
     h.delete_card("Belting");
     assert_eq!(
         body(&h).as_deref(),
-        Some("This removes the technique and its example clips. This cannot be undone.")
+        Some("This removes the technique. This cannot be undone.")
     );
     assert_eq!(
-        delete_body(1),
-        "This removes the technique and its example clips. 1 marker on your takes uses it; it \
-         keeps its name, shown as deleted. This cannot be undone."
+        delete_body(0, 1),
+        "This removes the technique. 1 marker on your takes uses it; it keeps its name, shown as \
+         deleted. This cannot be undone."
     );
 }
 
