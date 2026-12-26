@@ -1192,7 +1192,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                     .cursor
                                     .select_range(state.cursor.start(&self.value), 0);
                             } else {
-                                state.cursor.put(0, drawn_at_an_end(&state.value));
+                                state.cursor.move_to(0);
                             }
 
                             if cursor_before != state.cursor {
@@ -1216,9 +1216,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                     self.value.len(),
                                 );
                             } else {
-                                state
-                                    .cursor
-                                    .put(self.value.len(), drawn_at_an_end(&state.value));
+                                state.cursor.move_to(self.value.len());
                             }
 
                             if cursor_before != state.cursor {
@@ -1242,7 +1240,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                         .cursor
                                         .select_range(state.cursor.start(&self.value), 0);
                                 } else {
-                                    state.cursor.put(0, drawn_at_an_end(&state.value));
+                                    state.cursor.move_to(0);
                                 }
                             } else if modifiers.jump() {
                                 if modifiers.shift() {
@@ -1278,9 +1276,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                         self.value.len(),
                                     );
                                 } else {
-                                    state
-                                        .cursor
-                                        .put(self.value.len(), drawn_at_an_end(&state.value));
+                                    state.cursor.move_to(self.value.len());
                                 }
                             } else if modifiers.jump() {
                                 if modifiers.shift() {
@@ -1326,7 +1322,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                                     .cursor
                                     .select_range(state.cursor.start(&self.value), to);
                             } else {
-                                state.cursor.put(to, drawn_at_an_end(&state.value));
+                                state.cursor.move_to(to);
                             }
 
                             if cursor_before != state.cursor {
@@ -1944,10 +1940,10 @@ fn glyph_x(state: &State, index: usize) -> f32 {
 }
 
 /// Where a caret at the text position `index`, drawn there as `drawn` has
-/// it, stands ([`glyph_x`]).
+/// it, stands.
 fn caret_x(state: &State, index: usize, drawn: Drawn) -> f32 {
     let run = state.value.raw().buffer().layout_runs().next();
-    let Some(run) = run.filter(|_| drawn != Drawn::LetterBefore) else {
+    let Some(run) = run.filter(turns) else {
         return glyph_x(state, index);
     };
     let mut cursor = cosmic_text::Cursor::new(run.line_i, byte_of(run.text, index));
@@ -1971,16 +1967,6 @@ fn caret_of(state: &State, value: &Value) -> Option<cosmic_text::Cursor> {
     let mut caret = cosmic_text::Cursor::new(0, byte_of(&value.to_string(), index));
     caret.drawn = state.cursor.drawn();
     Some(caret)
-}
-
-/// Where a key that goes to an end of the text, laid out as `line`, has the
-/// caret drawn: at that end of the line, which the side of the letter there
-/// may not be ([`letters::row_end_drawn`]).
-fn drawn_at_an_end(line: &paragraph::Plain<Paragraph>) -> Drawn {
-    let run = line.raw().buffer().layout_runs().next();
-    run.map_or(Drawn::LetterBefore, |run| {
-        letters::row_end_drawn(run.rtl, run.glyphs)
-    })
 }
 
 /// Marks what a drag to `at`, a point of the text, does that was `pressed`

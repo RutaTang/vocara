@@ -245,14 +245,16 @@ comments) and the files named below; `LICENSE` is the upstream project's
   first of its letters at its right end, where they are read from the right:
   upstream takes them from the left, the two of that "لا" the other way
   round. A cursor also says which side of its letters its caret is drawn at
-  (`Cursor::drawn`, `src/cursor.rs`), which a click names: at the edge of a
-  word that reads the other way than its row, one place of the text is in
-  two of the row, and a click past "baby" alone in a row of a Hebrew
-  paragraph drew the caret at the other side of the word. So did `Home`,
-  `End`, the moves to the text's start and end, and `Motion::Up` and `Down`
-  past a row's side (`letters::row_end_drawn`). After spaces that a full row
-  has no room for, and does not show, the caret is at the row's end
-  (`letters::caret`), not at the far side of such a last word. And a drag
+  (`Cursor::drawn`, `src/cursor.rs`), which a click and `Motion::Up` and
+  `Down` name: at the edge of a word that reads the other way than its row,
+  one place of the text is in two of the row, and a click past "baby" alone
+  in a row of a Hebrew paragraph drew the caret at the other side of the
+  word. A caret that any other move or an edit put there is drawn as Chrome
+  draws every one (`letters::caret`): at the row's start and end there, and
+  elsewhere beside the letter that reads as the line does. It was where the
+  letter before it ends, so "!" typed after "Hello שיר" and deleted again
+  left it at the other side of the word. After spaces that a full row has no
+  room for, and does not show, the caret is at the row's end. And a drag
   (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
   the two places of the text it stands for, as Chrome does
   (`letters::dragged`): while its other end is in the word, for that side of

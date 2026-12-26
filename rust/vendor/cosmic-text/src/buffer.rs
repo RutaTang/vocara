@@ -573,14 +573,6 @@ impl Buffer {
         Some((line.text(), line.layout_opt()?, line.shape_opt()?.rtl))
     }
 
-    /// vocara: where the caret at `cursor`, the start or the end of its row,
-    /// is drawn by a move to there ([`letters::row_end_drawn`]).
-    fn row_end_drawn(&mut self, font_system: &mut FontSystem, cursor: Cursor) -> Option<Drawn> {
-        let (_, rows, rtl) = self.rows(font_system, cursor.line)?;
-        let row = rows.get(letters::row(rows, cursor))?;
-        Some(letters::row_end_drawn(rtl, &row.glyphs))
-    }
-
     /// Shape the provided line index and return the result
     pub fn line_shape(
         &mut self,
@@ -1105,8 +1097,12 @@ impl Buffer {
                         new_cursor.index = glyph.start + new_cursor_char;
                         new_cursor.affinity = new_cursor_affinity;
                         // vocara: at the side of the letter that was hit.
-                        if new_cursor_affinity.after() && letters::mixed(run.rtl, run.glyphs) {
-                            new_cursor.drawn = Drawn::LetterAfter;
+                        if letters::mixed(run.rtl, run.glyphs) {
+                            new_cursor.drawn = if new_cursor_affinity.after() {
+                                Drawn::LetterAfter
+                            } else {
+                                Drawn::LetterBefore
+                            };
                         }
                     }
                     None => {
@@ -1147,7 +1143,7 @@ impl Buffer {
     ) -> Option<(Cursor, Option<f32>)> {
         match motion {
             Motion::LayoutCursor(layout_cursor) => {
-                let (_, layout, rtl) = self.rows(font_system, layout_cursor.line)?;
+                let layout = self.line_layout(font_system, layout_cursor.line)?;
 
                 let layout_line = match layout.get(layout_cursor.layout) {
                     Some(some) => some,
@@ -1160,29 +1156,24 @@ impl Buffer {
                 };
 
                 // vocara: before the first and after the last letter of the
-                // row (`Home`, `End`), whichever glyphs show them, and drawn
-                // at that end of it.
+                // row (`Home`, `End`), whichever glyphs show them.
                 let ends = letters::bytes(&layout_line.glyphs);
-                let at_an_end = letters::row_end_drawn(rtl, &layout_line.glyphs);
-                let (new_index, new_affinity, new_drawn) = match layout_line
-                    .glyphs
-                    .get(layout_cursor.glyph)
-                {
-                    _ if layout_line.glyphs.is_empty() => (0, Affinity::After, at_an_end),
-                    Some(_) if layout_cursor.glyph == 0 => (ends.start, Affinity::After, at_an_end),
-                    Some(glyph) => (glyph.start, Affinity::After, Drawn::LetterBefore),
-                    None => (ends.end, Affinity::Before, at_an_end),
+                let (new_index, new_affinity) = match layout_line.glyphs.get(layout_cursor.glyph) {
+                    _ if layout_line.glyphs.is_empty() => (0, Affinity::After),
+                    Some(_) if layout_cursor.glyph == 0 => (ends.start, Affinity::After),
+                    Some(glyph) => (glyph.start, Affinity::After),
+                    None => (ends.end, Affinity::Before),
                 };
 
                 if cursor.line != layout_cursor.line
                     || cursor.index != new_index
                     || cursor.affinity != new_affinity
-                    || cursor.drawn != new_drawn
+                    || cursor.drawn != Drawn::AsItsLine
                 {
                     cursor.line = layout_cursor.line;
                     cursor.index = new_index;
                     cursor.affinity = new_affinity;
-                    cursor.drawn = new_drawn;
+                    cursor.drawn = Drawn::AsItsLine;
                 }
             }
             Motion::Previous => {
@@ -1200,12 +1191,12 @@ impl Buffer {
 
                     cursor.index = prev_index;
                     cursor.affinity = Affinity::After;
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 } else if cursor.line > 0 {
                     cursor.line -= 1;
                     cursor.index = self.lines.get(cursor.line)?.text().len();
                     cursor.affinity = Affinity::After;
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 }
                 cursor_x_opt = None;
             }
@@ -1216,7 +1207,7 @@ impl Buffer {
                         if i == cursor.index {
                             cursor.index += c.len();
                             cursor.affinity = Affinity::Before;
-                            cursor.drawn = Drawn::LetterBefore;
+                            cursor.drawn = Drawn::AsItsLine;
                             break;
                         }
                     }
@@ -1224,7 +1215,7 @@ impl Buffer {
                     cursor.line += 1;
                     cursor.index = 0;
                     cursor.affinity = Affinity::Before;
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 }
                 cursor_x_opt = None;
             }
@@ -1298,11 +1289,8 @@ impl Buffer {
                         nearest.drawn = drawn;
                         nearest
                     }
-                    None => {
-                        let mut end = Cursor::new(cursor.line, if up { 0 } else { text.len() });
-                        end.drawn = letters::row_end_drawn(rtl, &rows.get(row)?.glyphs);
-                        end
-                    }
+                    None if up => Cursor::new(cursor.line, 0),
+                    None => Cursor::new(cursor.line, text.len()),
                 };
                 cursor_x_opt = Some(x);
             }
@@ -1327,7 +1315,7 @@ impl Buffer {
                     .char_indices()
                     .find_map(|(i, c)| if c.is_whitespace() { None } else { Some(i) })
                     .unwrap_or(0);
-                cursor.drawn = Drawn::LetterBefore;
+                cursor.drawn = Drawn::AsItsLine;
                 cursor_x_opt = None;
             }
             Motion::End => {
@@ -1346,12 +1334,12 @@ impl Buffer {
             }
             Motion::ParagraphStart => {
                 cursor.index = 0;
-                cursor.drawn = Drawn::LetterBefore;
+                cursor.drawn = Drawn::AsItsLine;
                 cursor_x_opt = None;
             }
             Motion::ParagraphEnd => {
                 cursor.index = self.lines.get(cursor.line)?.text().len();
-                cursor.drawn = Drawn::LetterBefore;
+                cursor.drawn = Drawn::AsItsLine;
                 cursor_x_opt = None;
             }
             Motion::PageUp => {
@@ -1409,11 +1397,11 @@ impl Buffer {
                         .map(|(i, _)| i)
                         .find(|&i| i < cursor.index)
                         .unwrap_or(0);
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 } else if cursor.line > 0 {
                     cursor.line -= 1;
                     cursor.index = self.lines.get(cursor.line)?.text().len();
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 }
                 cursor_x_opt = None;
             }
@@ -1426,11 +1414,11 @@ impl Buffer {
                         .map(|(i, word)| i + word.len())
                         .find(|&i| i > cursor.index)
                         .unwrap_or_else(|| line.text().len());
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 } else if cursor.line + 1 < self.lines.len() {
                     cursor.line += 1;
                     cursor.index = 0;
-                    cursor.drawn = Drawn::LetterBefore;
+                    cursor.drawn = Drawn::AsItsLine;
                 }
                 cursor_x_opt = None;
             }
@@ -1481,13 +1469,13 @@ impl Buffer {
             Motion::BufferStart => {
                 cursor.line = 0;
                 cursor.index = 0;
-                cursor.drawn = self.row_end_drawn(font_system, cursor)?;
+                cursor.drawn = Drawn::AsItsLine;
                 cursor_x_opt = None;
             }
             Motion::BufferEnd => {
                 cursor.line = self.lines.len().saturating_sub(1);
                 cursor.index = self.lines.get(cursor.line)?.text().len();
-                cursor.drawn = self.row_end_drawn(font_system, cursor)?;
+                cursor.drawn = Drawn::AsItsLine;
                 cursor_x_opt = None;
             }
             Motion::GotoLine(line) => {

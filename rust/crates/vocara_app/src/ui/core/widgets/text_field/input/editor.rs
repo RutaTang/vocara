@@ -1,5 +1,6 @@
-//! The field's edits: iced_widget 0.14.2's `text_input::editor`, as it is
-//! (crate-private there).
+//! The field's edits: iced_widget 0.14.2's `text_input::editor`
+//! (crate-private there), but for the caret after a letter deleted in front
+//! of it.
 
 use iced::widget::text_input::Value;
 
@@ -68,6 +69,9 @@ impl<'a> Editor<'a> {
 
                 if end < self.value.len() {
                     self.value.remove(end);
+                    // No longer where a click had it drawn, in what was
+                    // another text.
+                    self.cursor.move_to(end);
                 }
             }
         }

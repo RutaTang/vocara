@@ -26,7 +26,7 @@ impl Default for Cursor {
     fn default() -> Self {
         Cursor {
             state: State::Index(0),
-            drawn: Drawn::LetterBefore,
+            drawn: Drawn::AsItsLine,
         }
     }
 }
@@ -63,7 +63,7 @@ impl Cursor {
     }
 
     pub(super) fn move_to(&mut self, position: usize) {
-        self.put(position, Drawn::LetterBefore);
+        self.put(position, Drawn::AsItsLine);
     }
 
     /// Puts a caret at `position`, drawn there as `drawn` has it.
@@ -77,7 +77,7 @@ impl Cursor {
     fn go_to(&mut self, value: &Value, position: usize) {
         let drawn = match self.state(value) {
             State::Index(index) if index == position => self.drawn,
-            _ => Drawn::LetterBefore,
+            _ => Drawn::AsItsLine,
         };
         self.put(position, drawn);
     }
@@ -112,7 +112,7 @@ impl Cursor {
     }
 
     pub(super) fn select_range(&mut self, start: usize, end: usize) {
-        self.drawn = Drawn::LetterBefore;
+        self.drawn = Drawn::AsItsLine;
         if start == end {
             self.state = State::Index(start);
         } else {
