@@ -1321,6 +1321,21 @@ fn a_clip_without_its_file_says_so_whatever_its_length_and_waveform() {
     }
 }
 
+// Two dots stood for the name: all that fitted of its ellipsis.
+#[test]
+fn a_clip_too_narrow_for_its_name_shows_none_of_it() {
+    crate::ui::core::theme::font::install();
+    let (color, name) = (Color::BLACK, Color::WHITE);
+    let lit = |width: f32| {
+        let size = Size::new(width, clip::HEADER_HEIGHT);
+        let frame = LiveUi::new(size).snapshot(region_header("Take 1", width, color, name));
+        (0..clip::HEADER_HEIGHT as usize)
+            .any(|y| (0..width as usize).any(|x| frame.pixel(x, y)[0] > 100))
+    };
+    assert!(lit(60.0) && lit(30.0));
+    assert!(!lit(10.0) && !lit(16.0));
+}
+
 // Its lane was blank.
 #[test]
 fn an_empty_takes_lane_says_that_it_has_no_audio_until_it_is_sung_into() {

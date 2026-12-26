@@ -117,7 +117,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_to
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::studio_fader;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text, ELLIPSIS};
 use crate::ui::core::widgets::waveform_painter::{
     visible_peak_slice, LiveWaveformPainter, PeakSlice, PlayheadPainter, TimelineGridPainter,
     WaveformPainter,
@@ -1444,16 +1444,24 @@ fn border_overlay<'a>(color: Color) -> Element<'a, Message> {
 /// The region's 13 px header band in `color`, holding `name` (10 px,
 /// `name_color`), rounded where the region is. A name longer than its clip
 /// is cut in its middle, as the lane's header cuts it: it ended in the
-/// middle of a letter.
-fn region_header<'a>(name: &str, color: Color, name_color: Color) -> Element<'a, Message> {
-    container(
+/// middle of a letter. A region too narrow for the ellipsis itself has the
+/// band alone: it showed two of its dots.
+fn region_header<'a>(
+    name: &str,
+    width: f32,
+    color: Color,
+    name_color: Color,
+) -> Element<'a, Message> {
+    const PAD: f32 = 6.0;
+    let named = width - PAD * 2.0 >= line_width(ELLIPSIS, type_scale::AXIS, font::REGULAR);
+    container(named.then(|| {
         studio_text(name.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(clip::HEADER_HEIGHT))
             .color(name_color)
-            .ellipsis_middle(),
-    )
-    .padding(Padding::from([0, 6]))
+            .ellipsis_middle()
+    }))
+    .padding(Padding::from([0.0, PAD]))
     .width(Length::Fill)
     .height(clip::HEADER_HEIGHT)
     .clip(true)
@@ -1548,6 +1556,7 @@ fn clip_region<'a>(
     let block = container(column![
         region_header(
             name,
+            v.width as f32,
             alpha(color, header_alpha),
             if selected { Color::WHITE } else { CLIP_NAME },
         ),
@@ -1604,6 +1613,7 @@ fn forming_clip<'a>(painter: LiveWaveformPainter, width: f32, height: f32) -> El
     let block = container(column![
         region_header(
             "Recording",
+            width,
             alpha(color, clip::HEADER_SELECTED),
             Color::WHITE
         ),
