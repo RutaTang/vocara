@@ -1268,7 +1268,7 @@ impl<M: Clone> Stop<'_, M> {
             }
             Named::Space | Named::Enter => {
                 let Some(on_press) = &self.on_press else {
-                    return false;
+                    return greyed;
                 };
                 // Held down, it is one press: what the first one opened is
                 // not answered by its repeats, nor is this pressed again.

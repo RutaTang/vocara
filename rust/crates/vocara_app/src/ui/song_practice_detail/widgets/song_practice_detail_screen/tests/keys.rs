@@ -880,3 +880,27 @@ fn sync_opened_with_a_key_has_space_to_play_and_to_mark_the_lines() {
     let sent = key(&mut h, &mut ui, keys::key(Named::Space));
     assert_eq!((stamps(&sent), plays(&sent)), (0, true), "{sent:?}");
 }
+
+// The zoom button greyed at its limit under the key that pressed it, and the
+// next press of that key played the song.
+#[test]
+fn space_on_a_zoom_button_does_not_play_once_it_is_at_its_limit() {
+    for label in ["Zoom in", "Zoom out"] {
+        let mut h = Harness::open(Setup::default());
+        h.send(Message::Transport(
+            detail_transport_bar::Message::SetTimelineZoomLive(0.5),
+        ));
+        let mut ui = LiveUi::new(h.size);
+        for _ in 0..200 {
+            if rings(&h, &mut ui, label) {
+                break;
+            }
+            let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+        }
+        assert!(rings(&h, &mut ui, label), "{label}");
+        for n in 0..60 {
+            let sent = key(&mut h, &mut ui, keys::key(Named::Space));
+            assert!(!plays(&sent), "{label}, press {n}: {sent:?}");
+        }
+    }
+}
