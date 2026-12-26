@@ -1534,6 +1534,13 @@ fn routing_rows<'a, M: Clone + 'a>(
             .icon_size(12.0)
             .tooltip(REMOVE_SEND)
             .into();
+        // Added, removed or fed to another bus, a send is another row, and the
+        // ring stays on its slot: on the X of the next one, the same key once
+        // more would remove that.
+        let target = control(target).named(slot_name(i)).into();
+        let remove = control(remove)
+            .named(format!("remove send {}", send.bus_id))
+            .or(slot_name(i));
         rows.push(
             column![
                 routing_row(if i == 0 { "Send" } else { "" }, target, level),
@@ -1569,9 +1576,10 @@ fn routing_rows<'a, M: Clone + 'a>(
             },
             SEND_MENU_WIDTH,
         );
+        let slot = menu_popup(EMPTY_SLOT.to_string(), None, true, menu, opened, on);
         rows.push(routing_row(
             if sends.is_empty() { "Send" } else { "" },
-            menu_popup(EMPTY_SLOT.to_string(), None, true, menu, opened, on),
+            control(slot).named(slot_name(sends.len())).into(),
             Space::new().into(),
         ));
         rows_height += height::CONTROL;
@@ -1611,6 +1619,12 @@ fn routing_rows<'a, M: Clone + 'a>(
         sends: rows,
         output,
     }
+}
+
+/// The pop-up of the send in slot `i`, or of the empty slot there, to the
+/// keyboard's ring.
+fn slot_name(i: usize) -> String {
+    format!("send {i}")
 }
 
 /// The empty send slot's pop-up text.

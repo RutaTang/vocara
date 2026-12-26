@@ -12,6 +12,7 @@ use super::click_runs::{home, techniques};
 use super::keyboard_back::User;
 use super::*;
 use crate::ui::core::widgets::focus_traversal::testing::{give_to, stop_at, Stop};
+use crate::ui::song_practice_detail::widgets::left_panel::{EMPTY_SLOT, REMOVE_SEND};
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
     NEW_INTERPRETATION, RENAME_INTERPRETATION,
 };
@@ -235,6 +236,28 @@ fn a_dialog_opened_from_a_menu_gives_the_ring_back_to_the_menus_button() {
             assert!(ring.contains(opener.center()), "{row}, {close}: {ring:?}");
         }
     }
+}
+
+/// A bus chosen for a send, and a send removed, had left the ring nowhere, or
+/// on the X of the send after it.
+#[test]
+fn a_sends_slot_keeps_the_ring_as_its_send_comes_and_goes() {
+    let mut user = on_a_song(&["Take 2", "New bus"]).user();
+    user.clicks_the_last("Take 2");
+    user.settles();
+    for bus in ["Bus 1", "Bus 2"] {
+        user.uses(EMPTY_SLOT);
+        // The first it offers.
+        user.tap(Named::Enter);
+        user.settles();
+        assert!(user.on().contains(bus), "the send's: {}", user.on());
+    }
+    let first = *user.screen.all(REMOVE_SEND).first().expect("two sends");
+    user.uses_at(first);
+    let on = user.on();
+    assert!(on.contains("Bus 2"), "the send that is there now: {on}");
+    user.uses(REMOVE_SEND);
+    assert!(user.on().contains(EMPTY_SLOT), "{}", user.on());
 }
 
 /// What a key does away with leaves the ring on what takes its place, or on what
