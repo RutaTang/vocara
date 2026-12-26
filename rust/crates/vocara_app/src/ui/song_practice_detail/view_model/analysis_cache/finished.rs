@@ -210,7 +210,7 @@ impl FinishedAnalyses {
         lock(&self.files).remove(path);
     }
 
-    fn forget_lanes(&self, path: &str) {
+    pub(super) fn forget_lanes(&self, path: &str) {
         for key in self.lanes_folding(path) {
             self.lanes.remove(&key);
         }

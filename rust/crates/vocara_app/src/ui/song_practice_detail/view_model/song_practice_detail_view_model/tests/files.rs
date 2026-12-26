@@ -2,6 +2,8 @@
 //! end to end on the real store. What a file "holds" is a number: its
 //! analysis is that many frames long, and its waveform that high.
 
+use std::sync::atomic::AtomicBool;
+
 use vocara_model::util::lru_bytes_cache::LruBytesBudget;
 use vocara_services::audio_file_service::AudioFileService;
 
@@ -40,6 +42,8 @@ struct ReadsFiles {
     /// How long one takes once it has read its file.
     takes: Mutex<Duration>,
     computes: AtomicUsize,
+    /// No file can be read.
+    denied: AtomicBool,
 }
 
 impl SpectrogramAnalyses for ReadsFiles {
@@ -69,8 +73,11 @@ impl SpectrogramAnalyses for ReadsFiles {
         _params: AnalysisParams,
         _wanted: Option<&dyn Fn() -> bool>,
     ) -> std::io::Result<Option<TakeAnalysisBundle>> {
-        let read = held(path);
         self.computes.fetch_add(1, Ordering::SeqCst);
+        if self.denied.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let read = held(path);
         let gate = guard(&self.read).clone();
         if let Some(gate) = gate {
             gate.wait();
@@ -87,8 +94,13 @@ impl SpectrogramAnalyses for ReadsFiles {
     fn why_none(&self, path: &str) -> NoAnalysis {
         match held(path) {
             None => NoAnalysis::Missing,
+            Some(_) if self.denied.load(Ordering::SeqCst) => NoAnalysis::Unreadable,
             Some(_) => NoAnalysis::Failed,
         }
+    }
+
+    fn can_be_read(&self, path: &str) -> bool {
+        !self.denied.load(Ordering::SeqCst) && held(path).is_some()
     }
 }
 
@@ -174,6 +186,7 @@ impl Open {
         let storage = LocalStorageService::with_root(&self.lib.root);
         let files = Arc::new(AudioFileService::new(Arc::new(storage)));
         let (measures, measured) = (Arc::clone(&self.measures), Arc::clone(&self.measured));
+        let spectro = Arc::clone(&self.spectro);
         let deps = Deps {
             repository,
             technique_repository: Arc::new(FakeTechRepo::default()),
@@ -194,7 +207,8 @@ impl Open {
             },
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
             analyze: Some(Arc::new(move |path: &str| {
-                let n = held(path).ok_or("unreadable")?;
+                let denied = spectro.denied.load(Ordering::SeqCst);
+                let n = held(path).filter(|_| !denied).ok_or("unreadable")?;
                 measures.fetch_add(1, Ordering::SeqCst);
                 let gate = guard(&measured).clone();
                 if let Some(gate) = gate {
@@ -880,6 +894,51 @@ fn of_two_waveforms_of_one_file_the_one_of_what_was_there_last_is_drawn() {
     s.act(|vm| vm.look_at_files());
     s.settle();
     assert_eq!(o.backing_drawn(&s), wave(250));
+}
+
+// The answer that a file can't be read stood until the song was opened again:
+// that it can be again shows in neither its length nor its time.
+#[test]
+fn a_file_that_can_be_read_again_is_shown_with_the_next_look() {
+    let (o, mut s) = Open::new();
+    let deny = |on: bool| o.spectro.denied.store(on, Ordering::SeqCst);
+    let computes = || o.spectro.computes.load(Ordering::SeqCst);
+    let another_take_and_back = |s: &mut Screen| {
+        let backing = s.vm.practice().and_then(|p| p.accompaniment.clone());
+        let backing = backing.expect("the backing").id.clone();
+        s.act(|vm| vm.select_track(&backing));
+        s.act(|vm| vm.select_track(&o.take));
+    };
+    for (n, look) in [(250, true), (300, false)] {
+        deny(true);
+        put(&o.voice, n);
+        s.act(|vm| vm.look_at_files());
+        s.settle();
+        assert_eq!(o.says(&s), Some(NoAnalysis::Unreadable));
+        let shown_again = |s: &mut Screen| match look {
+            true => s.act(|vm| vm.look_at_files()),
+            false => another_take_and_back(s),
+        };
+        // As long as it can't, that is all that is ever said, and nothing is
+        // begun to say it again.
+        let before = (computes(), o.engine.syncs());
+        for _ in 0..3 {
+            shown_again(&mut s);
+            while s.in_flight > 0 {
+                assert_eq!(o.says(&s), Some(NoAnalysis::Unreadable));
+                let msg = s.rx.recv_timeout(LANDS_WITHIN).expect("the look");
+                s.handle(msg);
+            }
+            assert_eq!(o.says(&s), Some(NoAnalysis::Unreadable));
+        }
+        assert_eq!((computes(), o.engine.syncs()), before);
+        deny(false);
+        shown_again(&mut s);
+        s.settle();
+        assert_eq!((o.shown(&s), o.says(&s)), (Some(n), None));
+        assert_eq!(o.drawn(&s), wave(n));
+        assert_eq!(computes(), before.0 + 1, "read once");
+    }
 }
 
 // Each analysis found its file changed and began again at once, and each had

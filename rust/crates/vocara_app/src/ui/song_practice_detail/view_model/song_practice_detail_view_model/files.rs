@@ -9,8 +9,10 @@
 //! Nothing watches the files. They are looked at (their lengths and times,
 //! off the UI thread) when something may have happened to them, or when it is
 //! about to matter: as the window gets its focus back, a page on top of this
-//! one is left, playback or a take starts, and where an analysis found its
-//! file changed under it.
+//! one is left, playback or a take starts, where an analysis found its file
+//! changed under it, and as a take is shown whose file couldn't be read. Such
+//! a file is read again with each look: that it can be shows in neither its
+//! length nor its time.
 //!
 //! The store keeps a waveform by what was imported, for every song that has
 //! the same audio and for Home: that of a file with something else in it is
@@ -71,11 +73,13 @@ impl SongFiles {
 }
 
 /// What a look found: each file by its path, those first looked at that may
-/// hold something else than was imported or are gone already, and whether one
-/// that was missing is back.
+/// hold something else than was imported or are gone already, those that
+/// couldn't be analyzed as they couldn't be read and can be now, and whether
+/// one that was missing is back.
 pub(super) struct FilesLook {
     files: Vec<(String, FileStamp)>,
     perhaps_altered: Vec<String>,
+    readable: Vec<String>,
     back: bool,
 }
 
@@ -227,6 +231,7 @@ impl SongPracticeDetailViewModel {
             }
         }
         let repo = Arc::clone(&self.c.repository);
+        let readable_again = self.analysis.readable_again();
         self.c.job(JobKind::Files, Pending::Files, move || {
             let files = files.into_iter().map(|path| {
                 let file = file_at(&path);
@@ -235,6 +240,7 @@ impl SongPracticeDetailViewModel {
             Output::Files(FilesLook {
                 files: files.collect(),
                 perhaps_altered: repo.perhaps_altered(&new).unwrap_or_default(),
+                readable: readable_again(),
                 back: !missing.is_empty() && repo.any_audio_here(&missing).unwrap_or(false),
             })
         });
@@ -264,6 +270,7 @@ impl SongPracticeDetailViewModel {
         let FilesLook {
             files,
             perhaps_altered,
+            readable,
             back,
         } = found;
         let known = &mut self.files;
@@ -292,7 +299,8 @@ impl SongPracticeDetailViewModel {
                 continue;
             }
             known.gone.remove(&path);
-            if known.given_up.contains(&path) || seen.is_some_and(|was| was != file) {
+            let another = seen.is_some_and(|was| was != file);
+            if known.given_up.contains(&path) || another || readable.contains(&path) {
                 changed.push((path, file));
             } else if seen.is_none() {
                 if doubted {

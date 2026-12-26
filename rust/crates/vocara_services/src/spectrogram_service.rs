@@ -131,6 +131,13 @@ pub trait SpectrogramAnalyses: Send + Sync {
         let _ = path;
         NoAnalysis::Unsupported
     }
+
+    /// Whether the file at [path], which couldn't be read
+    /// ([`NoAnalysis::Unreadable`]), can be now, to its end.
+    fn can_be_read(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
 }
 
 /// Computes spectrograms and voice metrics from audio files off the UI
@@ -772,6 +779,10 @@ impl SpectrogramAnalyses for SpectrogramService {
     fn why_none(&self, path: &str) -> NoAnalysis {
         why_not_admitted(Path::new(path))
     }
+
+    fn can_be_read(&self, path: &str) -> bool {
+        File::open(path).is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())
+    }
 }
 
 #[cfg(test)]
@@ -1181,6 +1192,17 @@ mod tests {
             let (_dir, f) = sparse(&header, len);
             assert_eq!(admit_for_analysis(&f).is_some(), admitted, "{what}");
         }
+    }
+
+    #[test]
+    fn a_file_can_be_read_that_reads_to_its_end() {
+        let can = |path: &Path| SpectrogramService.can_be_read(&path.to_string_lossy());
+        let (dir, wav) = write(&wav_header(44100, 2, 9_000, false, false));
+        assert!(can(&wav));
+        assert!(!can(&dir.path().join("gone.wav")));
+        // It opens, and nothing is to be read at its start.
+        #[cfg(target_os = "linux")]
+        assert!(!can(Path::new("/proc/self/mem")));
     }
 
     /// An empty panel says why there is no analysis, so what was refused is

@@ -155,6 +155,10 @@ impl SpectrogramAnalyses for Stub {
         let s = self.s();
         *s.why_by_path.get(path).unwrap_or(&NoAnalysis::Unsupported)
     }
+
+    fn can_be_read(&self, path: &str) -> bool {
+        !self.s().unread.contains(path)
+    }
 }
 
 /// Counts the live monitor's starts and stops.
@@ -2671,6 +2675,47 @@ fn a_file_changed_under_an_open_page_is_analyzed_whole_again() {
     assert!(!Arc::ptr_eq(&before, &after));
     assert!(cache.selected_metrics(&host).is_some());
     assert_eq!(stub.decodes(), decodes + 2, "neither half twice");
+}
+
+// It was merged with a hole for the clip that can't be read.
+#[test]
+fn a_take_is_merged_again_once_all_of_it_can_be_read() {
+    let clip = |path: &str, start_ms| AudioClip {
+        start_ms,
+        ..AudioClip::new(path, path, 1000)
+    };
+    let host = Host::selecting(&lane(vec![clip("one", 0), clip("two", 1000)]));
+    let stub = Stub::new(&["one", "two"], 10);
+    {
+        let mut s = stub.s();
+        s.unread.insert("one".to_string());
+        s.why_by_path
+            .insert("one".to_string(), NoAnalysis::Unreadable);
+    }
+    let mut cache = page_of("song", &stub, &store_of(1 << 30));
+    let mut d = Driver::default();
+    let mut show = |cache: &mut AnalysisCache| {
+        let effects = cache.ensure_selected_spectrogram(&host);
+        d.go(cache, &host, effects);
+    };
+    show(&mut cache);
+    let holds = |cache: &AnalysisCache| {
+        let m = cache.selected_metrics(&host).expect("merged");
+        m.active.iter().filter(|active| **active == 1).count()
+    };
+    let without = holds(&cache);
+    assert_eq!(cache.readable_again()(), Vec::<String>::new());
+
+    stub.s().unread.clear();
+    // There are no such files here, which it was to say too.
+    cache.take_file_change();
+    show(&mut cache);
+    assert!(cache.take_file_change(), "it is looked at as it is shown");
+    assert_eq!(cache.readable_again()(), ["one"]);
+    cache.file_is_back("one");
+    show(&mut cache);
+    assert!(holds(&cache) > without);
+    assert_eq!(cache.readable_again()(), Vec::<String>::new());
 }
 
 // They were looked at on the UI thread, as an analysis was asked for: on a disk
