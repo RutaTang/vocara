@@ -186,7 +186,7 @@ fn both_views_render_a_normal_take() {
     pump_views(&src);
     let mut ui = simulator(range, &src);
     let shown = texts(&mut ui);
-    for label in ["Range", "Tessitura", "A3 – A3"] {
+    for label in ["Range", "Tessitura", "A3"] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
     let mut ui = simulator(dynamics, &src);
@@ -211,7 +211,7 @@ fn the_range_says_that_it_is_of_most_of_the_singing_not_of_every_note() {
     sung.extend(sine(SR as usize * 3 / 10, 440.0, SR as f64));
     let src = analyzed(&sung);
     let shown = texts(&mut simulator(range, &src));
-    for label in ["A3 – A3", "0 semitones \u{00b7} 90% of singing"] {
+    for label in ["A3", "one note \u{00b7} 90% of singing"] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
     let notes = pitch_notes_of(src.metrics.as_ref().expect("metrics"));
@@ -534,7 +534,17 @@ fn profile(low: Option<i64>, high: Option<i64>) -> VoiceProfile {
 fn a_range_reads_its_width_in_semitones_singular_at_one() {
     assert_eq!(semitones_label(19), "19 semitones");
     assert_eq!(semitones_label(1), "1 semitone");
-    assert_eq!(semitones_label(0), "0 semitones");
+    assert_eq!(semitones_label(0), "one note");
+}
+
+/// A take of one note read "A3 – A3, 0 semitones", its tessitura "A3 – A3".
+#[test]
+fn a_take_of_one_note_is_said_to_be_of_one_note() {
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let shown = texts(&mut simulator(range, &src));
+    assert_eq!(shown.iter().filter(|t| *t == "A3").count(), 2, "{shown:?}");
+    let of_itself = |t: &&String| t.contains("A3 – A3") || t.contains("0 semitones");
+    assert_eq!(shown.iter().find(of_itself), None, "{shown:?}");
 }
 
 #[test]

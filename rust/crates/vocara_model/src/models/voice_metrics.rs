@@ -2054,6 +2054,15 @@ pub fn note_name_for_midi(midi: i64) -> String {
     name_for_midi(midi)
 }
 
+/// The notes from [low] to [high] by name: "A3 – E5", and "A3" for one note.
+pub fn note_span_for_midi(low: i64, high: i64) -> String {
+    if low == high {
+        name_for_midi(low)
+    } else {
+        format!("{} – {}", name_for_midi(low), name_for_midi(high))
+    }
+}
+
 /// A whole-take voice summary derived from [`VoiceMetrics`]: the sung range and
 /// comfortable tessitura, an estimated register break (passaggio), and the
 /// dynamic span. MIDI fields are `None` when there isn't enough voiced audio.

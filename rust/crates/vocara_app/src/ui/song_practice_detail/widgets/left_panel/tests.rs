@@ -1867,7 +1867,12 @@ fn the_range_bar_maps_the_sung_span() {
     // Clamped, and a one-note range spans a semitone.
     assert_eq!(range_x(90, 57, 76, 190.0), 190.0);
     assert_eq!(range_x(60, 60, 60, 100.0), 0.0);
-    assert_eq!(range_line(&profile()), Some(("A3 – E5".to_string(), 19)));
+    let line = |range: &str, span: &str| Some((range.to_string(), span.to_string()));
+    assert_eq!(range_line(&profile()), line("A3 – E5", "19 st"));
+    // It read "A3 – A3, 0 st".
+    let mut one = profile();
+    one.high_midi = one.low_midi;
+    assert_eq!(range_line(&one), line("A3", "one note"));
 }
 
 #[test]
