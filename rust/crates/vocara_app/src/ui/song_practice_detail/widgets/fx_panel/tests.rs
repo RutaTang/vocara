@@ -1980,7 +1980,7 @@ fn a_power_button_changes_its_fill_linearly_over_130_ms() {
     };
     let (off, _) = power_colors(false, false);
     let (on, _) = power_colors(true, false);
-    let view = |on| power_toggle(on, vec![Message::CommitFx]);
+    let view = |on| power_toggle(on, EFFECT_KEYS, vec![Message::CommitFx]);
     let mut window = anim::Frames::new(Size::new(40.0, 20.0));
     // Inside the circle, clear of the glyph.
     let at = |w: &anim::Frames, c: Color| anim::near(w.pixel(Point::new(3.0, 9.0)), over(c));
@@ -2008,7 +2008,8 @@ fn an_effects_power_button_takes_both_clicks_of_a_double_click() {
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ];
-    let view = |on: bool| held_modifiers::track(power_toggle(on, vec![Message::CommitFx]));
+    let view =
+        |on: bool| held_modifiers::track(power_toggle(on, EFFECT_KEYS, vec![Message::CommitFx]));
     last_press::forget();
     let mut window = anim::Frames::new(Size::new(40.0, 20.0));
     window.point_at(Point::new(9.0, 9.0));
@@ -2204,6 +2205,44 @@ fn the_keys_move_an_eq_band_by_frequency_gain_and_width_and_show_what_it_is_at()
     }
     window.does(up(Named::ArrowDown));
     assert_eq!(window.wait(RUN_END), [Message::CommitFx]);
+}
+
+/// Its button said that ↑ and ↓ go through its settings, and ↓ went to the
+/// Compressor; and with the ring on a band nothing named the keys for its width.
+#[test]
+fn the_equalizer_and_its_bands_say_what_the_keys_do() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use crate::ui::core::widgets::material_tooltip::RING_TIP_WAIT;
+    use iced::keyboard::key::Named;
+
+    let fx = with(|fx| (fx.eq_on, fx.comp_on) = (true, true));
+    let well = eq_box(&mut simulator(SIZE, view(track(Some(&fx)))));
+    let mut window = Window::new(SIZE, || page_scope(view(track(Some(&fx)))));
+    // From what comes before the effects.
+    let stops = window.stops::<Message>();
+    let button = stops.iter().position(|stop| stop.group.is_some());
+    for _ in 0..button.expect("the Equalizer's button") {
+        window.does::<Message>(key(Named::Tab));
+    }
+    let mut goes_to = |named, hint: &str| {
+        window.does::<Message>(key(named));
+        window.wait::<Message>(RING_TIP_WAIT);
+        window.wait::<Message>(200 * MS);
+        let hints = [EQ_KEYS, EQ_BAND_KEYS, EFFECT_KEYS, EFFECTS_KEYS];
+        let up = hints.map(|hint| window.reads::<Message>(hint));
+        assert_eq!(up, hints.map(|it| it == hint), "{hint:?}");
+        window.ring().expect("a ring").center()
+    };
+    assert!(goes_to(Named::Tab, EQ_KEYS).y < well.y);
+    assert!(goes_to(Named::ArrowDown, EFFECT_KEYS).y > well.y + well.height);
+    goes_to(Named::ArrowUp, EQ_KEYS);
+    for _ in 0..fx.eq.len() {
+        assert!(well.contains(goes_to(Named::Tab, EQ_BAND_KEYS)));
+    }
+    goes_to(Named::Tab, EFFECT_KEYS);
 }
 
 // An effect's value could be set by eye only.

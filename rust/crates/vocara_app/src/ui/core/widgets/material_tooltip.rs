@@ -153,6 +153,7 @@ pub fn material_tooltip<'a, M: 'a>(
         when_cut: false,
         cut_tip: None,
         ring_tip: None,
+        ring_within: false,
         for_pointer: false,
         for_ring: false,
         prefer_below: true,
@@ -170,6 +171,7 @@ pub struct MaterialTooltip<'a, M> {
     when_cut: bool,
     cut_tip: Option<String>,
     ring_tip: Option<String>,
+    ring_within: bool,
     for_pointer: bool,
     for_ring: bool,
     prefer_below: bool,
@@ -181,6 +183,13 @@ impl<M> MaterialTooltip<'_, M> {
     pub fn with_ring(mut self, tip: impl Into<String>) -> Self {
         self.ring_tip = Some(tip.into());
         self
+    }
+
+    /// [`Self::with_ring`], while any control in the target has the ring: what
+    /// the keys do with each of them, clear of them all.
+    pub fn with_ring_within(mut self, tip: impl Into<String>) -> Self {
+        self.ring_within = true;
+        self.with_ring(tip)
     }
 
     /// Comes for the pointer alone: the target's name and its value can be read
@@ -277,6 +286,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             tip: tip(tooltip.tip),
             cut_tip: tooltip.cut_tip.map(tip),
             ring_tip: tooltip.ring_tip.map(tip),
+            ring_within: tooltip.ring_within,
             for_pointer: tooltip.for_pointer,
             for_ring: tooltip.for_ring,
             gap: tooltip.gap,
@@ -294,6 +304,7 @@ struct Tooltip<'a, M> {
     cut_tip: Option<Element<'a, M>>,
     /// What it reads instead while the target has the ring.
     ring_tip: Option<Element<'a, M>>,
+    ring_within: bool,
     for_pointer: bool,
     for_ring: bool,
     gap: f32,
@@ -494,7 +505,12 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        let ringed = !self.for_pointer && focus_ring::has_ring_on(&tree.children[0]);
+        let target = &tree.children[0];
+        let ringed = if self.ring_within {
+            focus_ring::shows() && focus_ring::has_ring_in(target)
+        } else {
+            !self.for_pointer && focus_ring::has_ring_on(target)
+        };
         let state = tree.state.downcast_mut::<State>();
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {

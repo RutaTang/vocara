@@ -1051,7 +1051,7 @@ pub fn has_ring_on(tree: &Tree) -> bool {
 }
 
 /// Whether something in `tree` has the ring.
-fn has_ring_in(tree: &Tree) -> bool {
+pub fn has_ring_in(tree: &Tree) -> bool {
     let here =
         tree.tag == tree::Tag::of::<State>() && tree.state.downcast_ref::<State>().has_ring();
     here || tree.children.iter().any(has_ring_in)
