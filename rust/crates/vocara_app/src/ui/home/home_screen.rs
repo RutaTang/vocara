@@ -77,7 +77,7 @@ use vocara_store::sync::sync_engine::RemoteApplied;
 
 use super::view_model::{Effect, HomeViewModel, Landing};
 use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
-use super::widgets::practice_project_card::{card_id, practice_project_card};
+use super::widgets::practice_project_card::practice_project_card;
 use super::widgets::recovered_notice::{recovered_notice, CLOSE};
 use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
 use crate::app::library::{Library, RemoteAppliedBroadcast};
@@ -92,7 +92,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
-use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener};
+use crate::ui::core::widgets::focus_ring::control;
 use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
@@ -371,9 +371,6 @@ pub struct HomeScreen {
     /// tap until the pushed practice is popped (Dart's awaited push).
     opening: Option<Opening>,
     opens: u64,
-    /// The card a key opened last, which has the ring again once its
-    /// practice is left.
-    opener: Option<Opener>,
 
     /// The once-per-app-run update auto-check, deferred a beat after home
     /// mounts so it never competes with first paint. The service itself
@@ -471,7 +468,6 @@ impl HomeScreen {
             finished_analyses: Arc::clone(&services.finished_analyses),
             opening: None,
             opens: 0,
-            opener: None,
             update_check_pending: true,
             consent_pending: false,
             list_id: iced::widget::Id::unique(),
@@ -552,7 +548,6 @@ impl HomeScreen {
         if self.opening.is_some() {
             return; // ignore a rapid second tap while one open is in flight
         }
-        self.opener = opened_by_key(card_id(&id));
         self.opens += 1;
         self.opening = Some(Opening {
             seq: self.opens,
@@ -727,8 +722,14 @@ impl HomeScreen {
                 }),
                 Space::new().width(Length::Fill),
                 icon_button(glyphs::PLUS, Message::NewPractice).tooltip(NEW_PRACTICE),
-                icon_button(glyphs::TECHNIQUES, Message::OpenTechniques).tooltip("Techniques"),
-                icon_button(glyphs::SETTINGS, Message::OpenSettings).tooltip("Settings"),
+                // Named, so that they have the keyboard's ring again on the way
+                // back, as the cards do.
+                control(
+                    icon_button(glyphs::TECHNIQUES, Message::OpenTechniques).tooltip("Techniques")
+                )
+                .named("techniques"),
+                control(icon_button(glyphs::SETTINGS, Message::OpenSettings).tooltip("Settings"))
+                    .named("settings"),
             ]
             .spacing(14)
             .align_y(Vertical::Center),
@@ -1130,10 +1131,8 @@ impl Screen for HomeScreen {
         // Shown again: a card renamed on the last visit goes where the
         // store lists it (it stayed put meanwhile, under the pointer).
         self.vm.release_order();
-        // Back where it was, and the card a key opened with the ring: the
-        // pushed page took the list's widgets.
-        let ring = self.opener.take().map_or_else(Task::none, Opener::back);
-        let restore = self.restore_list_scroll().chain(ring);
+        // Back where it was: the pushed page took the list's widgets.
+        let restore = self.restore_list_scroll();
         let opening = match self.opening.take() {
             Some(o) if !o.dialog => o,
             other => {

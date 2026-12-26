@@ -70,7 +70,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::widget::image::{self, FilterMethod};
 use iced::widget::{container, mouse_area, stack, Space};
@@ -160,6 +160,9 @@ pub struct TechniqueVideoPlayer {
     frame: Option<Shown>,
     /// media_kit's fullscreen route is up.
     fullscreen: bool,
+    /// The poster and the controls' Play, one control to the keyboard's ring
+    /// (`focus_ring::control`): the key that starts the clip stops it.
+    play: Id,
 }
 
 impl TechniqueVideoPlayer {
@@ -169,6 +172,7 @@ impl TechniqueVideoPlayer {
             transport: Transport::new(path),
             frame: None,
             fullscreen: false,
+            play: Id::unique(),
         }
     }
 
@@ -353,11 +357,13 @@ impl TechniqueVideoPlayer {
 
     pub fn view(&self, play_blocked: bool) -> Element<'_, Message> {
         let content: Element<'_, Message> = if !self.transport.has_player() {
-            poster(self.unplayable(), play_blocked)
+            poster(self.unplayable(), play_blocked, self.play.clone())
         } else {
             stack![
                 self.picture(),
-                video_controls(self.playback(), Message::Controls).enabled(!play_blocked),
+                video_controls(self.playback(), Message::Controls)
+                    .enabled(!play_blocked)
+                    .play_named(self.play.clone()),
             ]
             .into()
         };
@@ -427,18 +433,25 @@ fn frame_handle(frame: &VideoFrame) -> image::Handle {
 /// `_Poster`: a dark surface with a centred play button (a translucent
 /// dark disc with a faint ring and the filled play glyph, "Play" to the
 /// widget tree), or why the clip cannot be played. While play is blocked the glyph dims to `TEXT_DISABLED`.
-fn poster<'a>(unplayable: Option<Unplayable>, play_blocked: bool) -> Element<'a, Message> {
+fn poster<'a>(
+    unplayable: Option<Unplayable>,
+    play_blocked: bool,
+    name: Id,
+) -> Element<'a, Message> {
     let black = |_: &Theme| boxed(Some(Color::BLACK), 0.0, None);
+    // It keeps the keyboard's ring when it can play nothing, as a button that
+    // greys under it does.
+    let stop = |surface: Element<'a, Message>| stop(surface).named(name);
     if let Some(why) = unplayable {
-        return container(
+        let why = container(
             studio_text(why.message())
                 .size(type_scale::BODY)
                 .line_height(iced::Pixels(type_scale::LINE))
                 .color(Studio::TEXT_FAINT),
         )
         .center(Length::Fill)
-        .style(black)
-        .into();
+        .style(black);
+        return stop(why.into()).into();
     }
     let glyph = if play_blocked {
         Studio::TEXT_DISABLED
@@ -459,12 +472,12 @@ fn poster<'a>(unplayable: Option<Unplayable>, play_blocked: bool) -> Element<'a,
         .center(Length::Fill)
         .style(black);
     if play_blocked {
-        return surface.into();
+        return stop(surface.into()).into();
     }
     let surface = mouse_area(surface)
         .on_press(Message::Play)
         .interaction(mouse::Interaction::Pointer);
-    stop(surface).press(vec![Message::Play]).into()
+    stop(surface.into()).press(vec![Message::Play]).into()
 }
 
 /// Flutter's `AspectRatio`: as wide as it may be, and `ratio` times

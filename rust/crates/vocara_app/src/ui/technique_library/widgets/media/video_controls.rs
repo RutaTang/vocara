@@ -128,7 +128,7 @@ use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::text::{self as core_text, Renderer as _};
-use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
 use iced::border::Radius;
@@ -878,6 +878,8 @@ pub struct VideoControls<'a, M> {
     stops: Vec<Element<'a, M>>,
     /// The button a key has pressed.
     asked: Rc<Cell<Option<Button>>>,
+    /// What Play is called (`focus_ring::Stop::named`).
+    play: Option<Id>,
 }
 
 /// The controls showing `playback`, reporting through `on_command`.
@@ -892,6 +894,7 @@ pub fn video_controls<'a, M: Clone + 'a>(
         on_command: Rc::new(on_command),
         stops: Vec::new(),
         asked: Rc::default(),
+        play: None,
     };
     controls.stops = controls.stops();
     controls
@@ -902,6 +905,13 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
     fn stops(&self) -> Vec<Element<'a, M>> {
         let one = |at: StopAt| {
             let mut one = stop(Space::new().width(Length::Fill).height(Length::Fill));
+            if let Some(play) = self
+                .play
+                .clone()
+                .filter(|_| at == StopAt::Button(Button::Play))
+            {
+                one = one.named(play);
+            }
             if !self.enabled {
                 return one.into();
             }
@@ -930,6 +940,13 @@ impl<'a, M: Clone + 'a> VideoControls<'a, M> {
             .into()
         };
         StopAt::ALL.into_iter().map(one).collect()
+    }
+
+    /// What Play is called.
+    pub fn play_named(mut self, name: Id) -> Self {
+        self.play = Some(name);
+        self.stops = self.stops();
+        self
     }
 
     /// Whether the pointer reaches them (`IgnorePointer(ignoring: !enabled)`),

@@ -1,0 +1,323 @@
+//! What a key has pressed keeps the keyboard's ring, or hands it to what takes
+//! its place: on every page, in every state of it. Without it the next Space
+//! would play the song, or press what nobody chose.
+
+use std::collections::HashMap;
+
+use iced::keyboard::key::Named;
+use iced::Rectangle;
+
+use super::by_keyboard::{full_technique, on_a_song, settings, state, State};
+use super::click_runs::{home, techniques};
+use super::keyboard_back::User;
+use super::*;
+use crate::ui::core::widgets::focus_traversal::testing::{give_to, stop_at, Stop};
+use crate::ui::song_practice_detail::widgets::track_context_menu::{
+    ADD_NOTE_AT_PLAYHEAD, ADD_TECHNIQUE_AT_PLAYHEAD, DELETE_TAKE, RENAME,
+};
+use crate::ui::song_practice_detail::widgets::track_row::TRACK_MENU;
+
+fn is_in(outer: &Rectangle, inner: &Rectangle) -> bool {
+    outer.expand(0.5).contains(inner.center())
+}
+
+impl User {
+    /// What the control at `at` reads or is labelled, its icons left out.
+    fn named(&mut self, at: &Rectangle) -> String {
+        let icon = |c| ('\u{e000}'..'\u{f8ff}').contains(&c);
+        let mut names: Vec<String> = self
+            .screen
+            .texts()
+            .into_iter()
+            .filter(|(text, on)| is_in(at, on) && !text.chars().any(icon))
+            .map(|(text, _)| text)
+            .collect();
+        names.dedup();
+        names.truncate(3);
+        names.join("/")
+    }
+
+    fn page_id(&self) -> Option<PageId> {
+        self.screen.app.top().map(|(id, _)| id)
+    }
+
+    /// Whether the ring is on what is at `on`.
+    fn stays(&mut self, on: &Rectangle) -> bool {
+        let ring = self.ring();
+        ring.is_some_and(|ring| is_in(&ring, on) && (ring.width - on.width).abs() < 2.0)
+    }
+}
+
+/// What hands the ring on, and to what: a button that says the other thing once
+/// pressed, one that goes with what it closes, a page's Back, and Sync, whose
+/// Space is the song's from then on.
+const HANDED: [(&str, &str); 16] = [
+    ("Hide inspector", "Show inspector"),
+    ("Show inspector", "Hide inspector"),
+    ("Hide side panel", "Show side panel"),
+    ("Show side panel", "Hide side panel"),
+    ("Hide analysis panel", "Show analysis panel"),
+    ("Show analysis panel", "Hide analysis panel"),
+    ("Hide mixer", "Show mixer"),
+    ("Hide analysis lanes", "Show analysis lanes"),
+    ("Show analysis lanes", "Hide analysis lanes"),
+    ("Enter focus view", "Exit focus view"),
+    ("Exit focus view", "Enter focus view"),
+    ("Cancel", "Edit"),
+    ("Save", "Edit"),
+    ("Done", "Sync lyrics to the song"),
+    ("Sync lyrics to the song", ""),
+    ("Back", ""),
+];
+
+/// Every control in `state` that the state before it, `known`, has not is
+/// pressed, twice. After each press the ring is on it or on one of the same
+/// name (it moved, a list with it), or it opened something (another page too), and
+/// Escape gives it back; or else it is on what [`HANDED`] says.
+fn what_is_pressed_keeps_the_ring(state: &State, known: Option<&State>) {
+    let kind = |user: &mut User, stop: &Stop| {
+        let name = user
+            .named(&stop.drawn)
+            .replace(|c: char| c.is_ascii_digit(), "");
+        (name, stop.drawn.width as i32, stop.drawn.height as i32)
+    };
+    let mut met = HashMap::new();
+    if let Some(known) = known {
+        let mut user = known.user();
+        for stop in user.stops() {
+            met.insert(kind(&mut user, &stop), 2);
+        }
+    }
+
+    let mut user = state.user();
+    let count = user.stops().len();
+    // Whether the page is as it was opened.
+    let mut fresh = true;
+    let mut pressed = 0;
+    let mut lost = Vec::new();
+    for n in 0..count {
+        if !fresh {
+            user = state.user();
+        }
+        let stop = user.stops()[n];
+        // Two of a kind stand for the rest (the cards, the takes).
+        let met = met.entry(kind(&mut user, &stop)).or_insert(0);
+        *met += 1;
+        if stop.field || *met > 2 {
+            fresh = true;
+            continue;
+        }
+        fresh = false;
+        pressed += 1;
+        give_to(n, |operation| user.screen.operate(operation));
+        let (on, name) = (stop.drawn, user.named(&stop.drawn));
+        let (page, dialogs) = (user.page_id(), user.dialogs());
+        for _ in 0..2 {
+            user.tap(Named::Space);
+            user.settles();
+            if !user.screen.all("Loading practice").is_empty() {
+                break;
+            }
+            if user.stays(&on) {
+                continue;
+            }
+            let ring = user.ring();
+            let to = ring.map(|ring| user.named(&ring)).unwrap_or_default();
+            let handed = |(from, on): &(&str, &str)| {
+                name.contains(from) && to.contains(on) && to.is_empty() == on.is_empty()
+            };
+            if (!name.is_empty() && to == name) || HANDED.iter().any(handed) {
+                break;
+            }
+            user.tap(Named::Escape);
+            user.settles();
+            let back = (user.page_id(), user.dialogs()) == (page, dialogs);
+            if !back || !user.stays(&on) {
+                lost.push((name.clone(), on, to));
+            }
+            break;
+        }
+    }
+    assert!(pressed > 0);
+    assert!(lost.is_empty(), "{:?}: from, to {lost:#?}", state.clicks);
+}
+
+/// `what_is_pressed_keeps_the_ring` in one state each.
+macro_rules! presses_all {
+    ($($name:ident: $state:expr, $known:expr;)*) => {
+        $(#[test]
+        fn $name() {
+            what_is_pressed_keeps_the_ring(&$state, $known);
+        })*
+    };
+}
+
+const SONG: State = on_a_song(&[]);
+
+presses_all! {
+    on_home: state(home, &[]), None;
+    in_the_settings: state(settings, &[]), None;
+    in_the_technique_library:
+        state(|| techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string()), &[]), None;
+    on_a_technique: state(|| full_technique(false), &[]), None;
+    in_the_techniques_editor: state(|| full_technique(true), &[]), None;
+    on_a_song_page: SONG, None;
+    with_a_take_and_its_notes: on_a_song(&["Take 2", "Notes"]), Some(&SONG);
+    with_a_takes_techniques: on_a_song(&["Take 1", "Techniques"]), Some(&SONG);
+    in_the_lyrics_editor: on_a_song(&["Edit lyrics"]), Some(&SONG);
+    in_the_lyrics_sync: on_a_song(&["Sync lyrics to the song"]), Some(&SONG);
+    in_the_lyrics_focus_view: on_a_song(&["Enter focus view"]), Some(&SONG);
+    in_the_analysis_lanes: on_a_song(&["Show analysis lanes"]), Some(&SONG);
+    in_the_mixer: on_a_song(&["Show analysis panel", "Mixer", "Loop"]), Some(&SONG);
+    in_the_analysis_panel: on_a_song(&["Show analysis panel", "Pitch"]), Some(&SONG);
+    with_a_bus: on_a_song(&["Bus 1"]), Some(&SONG);
+}
+
+impl User {
+    /// The last `label`'s control used from the keyboard.
+    fn uses(&mut self, label: &str) {
+        let on = *self.screen.all(label).last().expect(label);
+        self.uses_at(on);
+    }
+
+    fn uses_at(&mut self, on: Rectangle) {
+        let n = stop_at(&self.stops(), on.center());
+        give_to(n, |operation| self.screen.operate(operation));
+        self.tap(Named::Space);
+        self.settles();
+    }
+
+    /// What the control with the ring reads or is labelled.
+    fn on(&mut self) -> String {
+        let ring = self.ring();
+        ring.map(|ring| self.named(&ring)).unwrap_or_default()
+    }
+}
+
+/// A dialog that a menu's row opens gives the ring back to what opened the
+/// menu, whichever way it is answered.
+#[test]
+fn a_dialog_opened_from_a_menu_gives_the_ring_back_to_the_menus_button() {
+    for (row, cancel) in [
+        (RENAME, "Cancel"),
+        (ADD_NOTE_AT_PLAYHEAD, "Cancel"),
+        (ADD_TECHNIQUE_AT_PLAYHEAD, ""),
+        (DELETE_TAKE, "Cancel"),
+    ] {
+        for key in [Some(Named::Escape), None] {
+            if key.is_none() && cancel.is_empty() {
+                continue;
+            }
+            let mut user = on_a_song(&["Take 2"]).user();
+            // The first take's.
+            let menu = user.screen.all(TRACK_MENU)[0];
+            user.uses_at(menu);
+            user.uses(row);
+            match key {
+                Some(key) => {
+                    user.tap(key);
+                    user.settles();
+                }
+                None => user.uses(cancel),
+            }
+            assert!(user.screen.all(row).is_empty(), "closed");
+            let ring = user.ring().expect("a ring");
+            assert!(ring.contains(menu.center()), "{row}, {key:?}: {ring:?}");
+        }
+    }
+}
+
+/// What a key does away with leaves the ring on what takes its place, or on what
+/// it came from: a panel's button on the strip that unfolds it, an editor's
+/// Cancel on the pencil. It was gone, and the next Space played the song.
+#[test]
+fn the_ring_goes_to_what_takes_the_place_of_what_was_pressed() {
+    const ESCAPE: &str = "\u{1b}";
+    let technique = || state(|| full_technique(true), &[]);
+    let cases: [(State, &[&str], &str); 13] = [
+        (on_a_song(&[]), &["Hide inspector"], "Show inspector"),
+        (
+            on_a_song(&["Hide inspector"]),
+            &["Show inspector"],
+            "Hide inspector",
+        ),
+        (on_a_song(&[]), &["Hide side panel"], "Show side panel"),
+        (
+            on_a_song(&["Hide side panel"]),
+            &["Show side panel"],
+            "Hide side panel",
+        ),
+        (on_a_song(&[]), &["Edit lyrics", ESCAPE], "Edit lyrics"),
+        (on_a_song(&[]), &["Edit lyrics", "Cancel"], "Edit lyrics"),
+        (on_a_song(&["Edit lyrics"]), &["Cancel"], "Edit lyrics"),
+        (on_a_song(&["Edit lyrics"]), &["Save"], "Edit lyrics"),
+        (
+            on_a_song(&["Sync lyrics to the song"]),
+            &["Done"],
+            "Sync lyrics to the song",
+        ),
+        (
+            on_a_song(&[]),
+            &["Enter focus view", ESCAPE],
+            "Enter focus view",
+        ),
+        (
+            on_a_song(&["Enter focus view"]),
+            &["Exit focus view"],
+            "Enter focus view",
+        ),
+        (technique(), &["Cancel"], "Edit"),
+        (technique(), &["Save"], "Edit"),
+    ];
+    for (state, uses, on) in cases {
+        let mut user = state.user();
+        for label in uses {
+            if *label == ESCAPE {
+                user.tap(Named::Escape);
+                user.settles();
+            } else {
+                user.uses(label);
+            }
+        }
+        assert!(user.on().contains(on), "{uses:?}: on {:?}", user.on());
+        assert_eq!(user.dialogs(), 0);
+    }
+}
+
+/// The licenses are a page of their own over the settings: Tab begins at its
+/// top, not where it was on what they cover, and closed they leave the ring on
+/// what opened them.
+#[test]
+fn the_licenses_opened_with_a_key_give_the_ring_back() {
+    let mut user = state(settings, &[]).user();
+    // The last on the page.
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert!(user.on().contains("Licenses"));
+    user.tap(Named::Space);
+    user.settles();
+    assert_eq!(user.ring(), None);
+    user.tap(Named::Tab);
+    assert_eq!(user.on(), "Back");
+    user.tap(Named::Escape);
+    user.settles();
+    assert!(user.on().contains("Licenses"), "on {:?}", user.on());
+}
+
+/// Deleted from the keyboard, a take leaves Tab at its neighbour: it went on
+/// from as many controls down the page as had come before it, past the next
+/// take, or up in the inspector, which another take fills otherwise.
+#[test]
+fn tab_goes_on_at_the_neighbour_of_a_deleted_take() {
+    for (back, on) in [(false, "Take 2"), (true, "Interpretation 1")] {
+        // Take 1's effects fill the inspector.
+        let mut user = on_a_song(&["Take 1"]).user();
+        let menu = user.screen.all(TRACK_MENU)[0];
+        user.uses_at(menu);
+        user.uses(DELETE_TAKE);
+        user.uses("Delete");
+        assert!(user.screen.all("Take 1").is_empty(), "deleted");
+        assert_eq!(user.ring(), None);
+        user.press(iced::keyboard::Key::Named(Named::Tab), back);
+        assert!(user.on().contains(on), "{on}: on {:?}", user.on());
+    }
+}

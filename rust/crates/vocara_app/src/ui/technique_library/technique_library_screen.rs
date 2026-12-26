@@ -78,7 +78,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
-use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener, DELETE_KEYS};
+use crate::ui::core::widgets::focus_ring::DELETE_KEYS;
 use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
@@ -189,9 +189,6 @@ pub struct TechniqueLibraryScreen {
     /// (the pages beneath are not drawn), so its pop puts the offset back.
     grid_id: iced::widget::Id,
     grid_scroll: f32,
-    /// The card a key opened last, which has the ring again once its page is
-    /// left.
-    opener: Option<Opener>,
     /// What the sync engine announces after applying remote rows (the
     /// library's broadcast): a freshness reload.
     remote_applied: Arc<RemoteAppliedBroadcast>,
@@ -351,7 +348,6 @@ impl TechniqueLibraryScreen {
         let screen = Self {
             vm: Box::new(vm),
             opening: false,
-            opener: None,
             grid_id: iced::widget::Id::unique(),
             grid_scroll: 0.0,
             remote_applied: services.library.remote_applied.clone(),
@@ -540,10 +536,6 @@ impl TechniqueLibraryScreen {
             return None;
         }
         self.opening = true;
-        self.opener = match &route {
-            Route::Technique { id } | Route::TechniqueEdit { id } => opened_by_key(card_id(id)),
-            _ => None,
-        };
         Some(Navigation::Push(route))
     }
 
@@ -856,9 +848,7 @@ impl Screen for TechniqueLibraryScreen {
     fn returned(&mut self, _services: &Services) -> Update<Message> {
         let reload = self.vm.refresh();
         self.opening = false;
-        // Back where it was, and the card a key opened with the ring: the
-        // technique page took the grid's widgets.
-        let ring = self.opener.take().map_or_else(Task::none, Opener::back);
+        // Back where it was: the technique page took the grid's widgets.
         let restore = iced::widget::operation::scroll_to(
             self.grid_id.clone(),
             iced::widget::scrollable::AbsoluteOffset {
@@ -866,9 +856,7 @@ impl Screen for TechniqueLibraryScreen {
                 y: Some(self.grid_scroll),
             },
         );
-        Step::effect(reload)
-            .into_update()
-            .and_task(restore.chain(ring))
+        Step::effect(reload).into_update().and_task(restore)
     }
 
     fn dispose(&mut self, _services: &Services) {

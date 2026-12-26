@@ -131,6 +131,44 @@ fn a_key_plays_the_poster_as_a_click_does() {
     assert_eq!(pressed(&video, false), [Message::Play]);
 }
 
+/// The poster gives way to the controls, and the ring goes to their Play: the
+/// key that starts the clip stops it. It was gone, and Space was the page's.
+#[test]
+fn the_key_that_plays_the_poster_stops_the_clip() {
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use iced::keyboard::key::Named;
+
+    let players = FakeMediaPlayers::new();
+    // Another above it: each has its own Play.
+    let other = started(&FakeMediaPlayers::new()).0;
+    let mut video = TechniqueVideoPlayer::new(CLIP);
+    let mut frames = Frames::new(Size::new(1024.0, 800.0));
+    let at = std::time::Instant::now();
+    let mut does = |video: &TechniqueVideoPlayer, events: &[Event]| {
+        // (Told apart by where they lie: the other's are dropped.)
+        let page = iced::widget::column![
+            Element::from(container(other.view(false))).map(|m| (true, m)),
+            Element::from(container(video.view(false))).map(|m| (false, m)),
+        ];
+        frames.frame_messages(page_scope(page), events, at).1
+    };
+    assert!(does(&video, &[]).is_empty());
+    crate::ui::core::widgets::focus_ring::give(video.play.clone());
+    let sent = does(&video, &[]);
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(does(&video, &[key(Named::Space)]), [(false, Message::Play)]);
+    video.update(Message::Play, &players, false);
+    assert!(video.is_playing());
+    let sent = does(&video, &[key(Named::Space)]);
+    let [(false, pause @ Message::Controls(_))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    video.update(pause.clone(), &players, false);
+    assert_eq!(players.built()[0].pauses(), 1);
+}
+
 #[test]
 fn a_blocked_poster_takes_no_input() {
     let players = FakeMediaPlayers::new();

@@ -296,81 +296,6 @@ pub fn give(name: impl Into<Id>) {
     });
 }
 
-/// How many presses of the pointer the window has had.
-    presses: u64,
-    /// Whether what is being handed an event takes no input (a page sliding
-    /// out, a dialog fading).
-    unheard: bool,
-    /// Whether it lies in a scope that Escape closes.
-    closes: bool,
-    /// Whether Tab stops on controls ([`navigates`]).
-    navigates: bool,
-}
-
-thread_local! {
-    static RING: RefCell<Ring> = const { RefCell::new(Ring {
-        at: At::Nothing,
-        numbers: 0,
-        taken: Vec::new(),
-        back: Vec::new(),
-        left: None,
-        vanished: false,
-        presses: 0,
-        unheard: false,
-        closes: false,
-        navigates: true,
-    }) };
-}
-
-fn number() -> u64 {
-    RING.with_borrow_mut(|ring| {
-        ring.numbers += 1;
-        ring.numbers
-    })
-}
-
-/// [`RING`], unless the thread is ending: a widget's state may be dropped
-/// after it.
-fn ending(f: impl FnOnce(&mut Ring)) {
-    let _ = RING.try_with(|ring| f(&mut ring.borrow_mut()));
-}
-
-/// Whether Tab stops on controls, not on text fields alone (see the module
-/// docs).
-pub fn navigates() -> bool {
-    RING.with_borrow(|ring| ring.navigates)
-}
-
-/// Reads the system's setting: once the app's window has opened, and again
-/// each time it comes to the front ([`saw`]). Until then Tab stops on
-/// controls.
-pub fn read_setting() {
-    let navigates = vocara_services::keyboard_navigation::enabled();
-    RING.with_borrow_mut(|ring| ring.navigates = navigates);
-}
-
-/// Tab stops on controls or does not, whatever the system says.
-#[cfg(test)]
-pub(crate) fn set_navigates(navigates: bool) {
-    RING.with_borrow_mut(|ring| ring.navigates = navigates);
-}
-
-/// Whether something shows the ring.
-pub fn shows() -> bool {
-    RING.with_borrow(|ring| matches!(ring.at, At::Stop(_)))
-}
-
-/// Whether what had the ring left the window with it, and nothing has had it
-/// since.
-pub fn vanished() -> bool {
-    RING.with_borrow(|ring| ring.vanished)
-}
-
-/// How many presses of the pointer the window has had.
-fn presses() -> u64 {
-    RING.with_borrow(|ring| ring.presses)
-}
-
 /// Nothing has the ring (the window is another, a new app's), nor had it.
 pub fn forget() {
     RING.with_borrow_mut(|ring| {
@@ -1776,34 +1701,6 @@ impl Shown {
                 Background::Color(Color::TRANSPARENT),
             );
         });
-    }
-}
-
-/// The card a key opened a page from, which has the ring again as that page
-/// is left, unless the pointer was pressed meanwhile: the page takes the
-/// widgets under it out of the window, and the ring with them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opener {
-    card: Id,
-    presses: u64,
-}
-
-/// The card `card` is opened now: by a key, if there is an opener.
-pub fn opened_by_key(card: impl Into<Id>) -> Option<Opener> {
-    shows().then(|| Opener {
-        card: card.into(),
-        presses: presses(),
-    })
-}
-
-impl Opener {
-    /// The page it opened is left: the task that gives it the ring again.
-    pub fn back<T: Send + 'static>(self) -> iced::Task<T> {
-        if self.presses == presses() {
-            iced::widget::operation::focus(self.card)
-        } else {
-            iced::Task::none()
-        }
     }
 }
 

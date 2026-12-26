@@ -90,6 +90,7 @@ use crate::ui::core::widgets::controls::{
     PARAMETER_VALUE_WIDTH,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::control;
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
@@ -866,6 +867,10 @@ pub fn left_panel<'a, M: Clone + 'a>(
         .into()
 }
 
+/// What the button that hides the inspector and the rail that shows it are to
+/// the keyboard: one control, so that the key that did the one undoes it.
+const FOLD: &str = "inspector";
+
 /// `_Rail`: the thin collapsed rail (mirrors the right panel's rail,
 /// flipped) — the show-inspector icon over "Inspector" turned a quarter
 /// clockwise; a press anywhere on it opens the strip.
@@ -907,17 +912,15 @@ fn rail<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
             }
         })
         .on_press(on(Message::ToggleInspectorPanel));
-    container(row![
-        labelled(
-            material_tooltip(face, "Show inspector", 6.0),
-            "Show inspector"
-        ),
-        vline()
-    ])
-    .width(RAIL_WIDTH)
-    .height(Length::Fill)
-    .style(fill(Studio::PANEL))
-    .into()
+    let show = labelled(
+        material_tooltip(face, "Show inspector", 6.0),
+        "Show inspector",
+    );
+    container(row![control(show).named(FOLD), vline()])
+        .width(RAIL_WIDTH)
+        .height(Length::Fill)
+        .style(fill(Studio::PANEL))
+        .into()
 }
 
 /// The rail's "Inspector": 11 px semibold `TEXT_SECONDARY` (`DESIGN.md`,
@@ -965,9 +968,12 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
                 .line_height(Pixels(type_scale::LINE))
                 .color(Studio::TEXT_PRIMARY),
             Space::new().width(Length::Fill),
-            icon_button(glyphs::PANEL_LEFT, on(Message::ToggleInspectorPanel))
-                .panel()
-                .tooltip("Hide inspector"),
+            control(
+                icon_button(glyphs::PANEL_LEFT, on(Message::ToggleInspectorPanel))
+                    .panel()
+                    .tooltip("Hide inspector")
+            )
+            .named(FOLD),
         ]
         .align_y(Vertical::Center),
     )
