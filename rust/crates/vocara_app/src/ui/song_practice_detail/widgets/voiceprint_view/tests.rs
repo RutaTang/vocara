@@ -349,6 +349,12 @@ fn the_register_curve_the_legend_and_the_shares_agree() {
             (head, reg.head_pct.round()),
         ]
     );
+    // Whole percents that add up: each rounded by itself, the legend read
+    // 41, 40 and 20.
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    for share in ["Chest 41%", "Mix 39%", "Head 20%"] {
+        assert!(shown.iter().any(|t| t == share), "{shown:?}");
+    }
     assert!(reg.chest_pct > 30.0 && reg.mix_pct > 30.0 && reg.head_pct > 10.0);
 }
 
@@ -1621,21 +1627,19 @@ fn the_vibrato_tab_says_vibrato_once() {
 
 /// A take of nothing (macOS with the microphone not allowed) had numbers: its
 /// LTAS was one block with two readings of 0 dB, and it was a straight tone.
-/// What gives none says what to do, as it does before there is a take.
+/// What gives none says that nothing was sung, and not "Sing a passage…": in
+/// front of a recording that was an order to sing at it. Pitch, Timbre and
+/// Vowel said nothing: an empty plot beside a row of dashes.
 #[test]
 fn a_silent_take_has_no_readings_in_any_tab() {
     let mut src = analyzed(&vec![0.0; SR as usize * 3]);
     src.position = Duration::from_millis(1500);
     let state = VoiceprintState::new();
-    for (tab, says) in [
-        (ltas as Tab, "Sing a passage to see your average spectrum."),
-        (register as Tab, "Sing a passage to map your registers."),
-        (vibrato as Tab, NO_HELD_NOTE),
-    ] {
+    let nothing_sung = "No singing found in this recording.";
+    let or_live = format!("{nothing_sung}\n{LIVE_HINT}");
+    for tab in [ltas as Tab, register, vibrato, pitch, timbre, vowel] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
-        assert!(shown.iter().any(|t| t == says), "{says} in {shown:?}");
-        let reads = |t: &String| t.contains("0 dB") || t.contains('%') || t == "straight tone";
-        assert!(!shown.iter().any(reads), "{shown:?}");
+        assert_eq!(shown, [or_live.as_str()]);
     }
     let (spec, m) = (src.spectrogram.unwrap(), src.metrics.unwrap());
     let (column, formants) = power_readout(src.position, 3000, 0, &spec, Some(&m));
@@ -1690,16 +1694,18 @@ fn a_held_note_with_a_wide_vibrato_is_a_note_in_every_tab() {
 }
 
 /// With the playhead before the take, or on a note too short to have a
-/// vibrato, it read "None, straight tone": a judgement of nothing.
+/// vibrato, it read "None, straight tone": a judgement of nothing. And it
+/// told the singer to hold a note "on the playhead": what helps is to move
+/// the playhead, in a take that has a held note to move it to.
 #[test]
 fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
     let state = VoiceprintState::new();
     let long = analyzed(&sine(SR as usize * 2, 220.0, SR as f64));
     let short = analyzed(&sine(SR as usize / 2, 220.0, SR as f64));
-    for (src, at_ms, judged) in [
-        (&long, 1000, true),
-        (&long, 60_000, false),
-        (&short, 250, false),
+    for (src, at_ms, judged, hint) in [
+        (&long, 1000, true, FIND_HELD_NOTE_HINT),
+        (&long, 60_000, false, FIND_HELD_NOTE_HINT),
+        (&short, 250, false, NO_NOTE_HELD_HINT),
     ] {
         let src = Source {
             track: src.track.clone(),
@@ -1712,6 +1718,7 @@ fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
         let says = |what: &str| shown.iter().any(|t| t == what);
         assert_eq!(says("straight tone"), judged, "{at_ms}: {shown:?}");
         assert_eq!(says(NO_HELD_NOTE), !judged, "{at_ms}: {shown:?}");
+        assert_eq!(says(hint), !judged, "{at_ms}: {shown:?}");
     }
 }
 

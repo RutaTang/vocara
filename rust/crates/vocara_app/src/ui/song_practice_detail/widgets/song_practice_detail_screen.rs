@@ -123,7 +123,7 @@ use super::bottom_dock::{self, SummaryData};
 use super::detail_transport_bar;
 use super::fx_panel;
 use super::left_panel::{self, InspectorMenu};
-use super::lyrics_panel::{self, LyricsPanelState, NoteRef};
+use super::lyrics_panel::{self, LyricsPanelState, NoteRef, TechniqueRef};
 use super::note_editor::{self, NoteEditor};
 use super::ruler_bar;
 use super::technique_picker::{self, TechniquePicker};
@@ -659,6 +659,7 @@ struct Shown {
     /// The library's names, as last read (the markers read them).
     technique_names: TechniqueNames,
     all_notes: Vec<NoteRef>,
+    all_techniques: Vec<TechniqueRef>,
     summary: SummaryData,
     /// The FX panel's EQ analyzer input, for the selected take.
     eq_input: Option<EqInputColumn>,

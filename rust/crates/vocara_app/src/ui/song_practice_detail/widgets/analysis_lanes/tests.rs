@@ -31,6 +31,7 @@ use iced::advanced::renderer::Headless;
 use iced::widget::{column, row};
 use iced::{Font, Pixels, Settings};
 use iced_test::runtime::user_interface::{self, UserInterface};
+use iced_test::selector::Candidate;
 use iced_test::Simulator;
 use vocara_model::models::audio_track::AudioTrackKind;
 use vocara_model::models::practice_note::PracticeNote;
@@ -311,6 +312,43 @@ fn loudness_with_no_frames_says_what_can_be_analyzed() {
         empty.metrics,
     ));
     assert!(ui.find(NO_LOUDNESS_HINT).is_ok());
+}
+
+/// A recording of nothing (the microphone not allowed) was drawn as loud
+/// from end to end as a take can be, "Peak −180 dB" beside it, and its pitch
+/// lane was empty and said nothing.
+#[test]
+fn the_lanes_of_a_silent_take_say_so() {
+    let texts = |samples: &[f32]| {
+        let m = analyzed(samples).metrics;
+        let t = track(0, 1000);
+        let lanes = [
+            loudness_lane(&t, 20000, 0, 250, false, m.clone()),
+            super::super::pitch_lane::pitch_lane(&t, 20000, 250, 200.0, false, m).into(),
+        ];
+        lanes.map(|lane| {
+            let mut found = Vec::new();
+            let _ = iced_test::simulator(lane).find(|c: Candidate<'_>| {
+                if let Candidate::Text { content, .. } = c {
+                    found.push(content.to_string());
+                }
+                None::<()>
+            });
+            found
+        })
+    };
+    let sung = super::super::voiceprint_view::NOTHING_SUNG_HINT;
+    let [loudness, pitch] = texts(&vec![0.0; SR as usize]);
+    assert_eq!(loudness, ["Loudness", SILENT_HINT]);
+    assert!(pitch.iter().any(|t| t == sung), "{pitch:?}");
+    // One sung at -80 dBFS is quiet, not silent.
+    let quiet: Vec<f32> = sine(SR as usize, 220.0, SR as f64)
+        .iter()
+        .map(|v| v * 0.0002)
+        .collect();
+    let [loudness, pitch] = texts(&quiet);
+    assert!(loudness[1].starts_with("Peak −"), "{loudness:?}");
+    assert!(!pitch.iter().any(|t| t == sung), "{pitch:?}");
 }
 
 #[test]

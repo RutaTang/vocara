@@ -4169,6 +4169,132 @@ fn a_technique_already_marked_at_the_playhead_is_not_added_twice() {
     assert_eq!(h.track("t1").technique_markers.len(), 2);
 }
 
+// A technique added from the header of a take that was not selected changed
+// nothing on the page: it looked as if it had failed. The take is selected
+// now, as its menu selects it, so that the Techniques tab lists its own; and
+// where neither the tab nor the take's lane shows them, a snack bar says it.
+#[test]
+fn adding_a_technique_from_a_header_shows_that_it_was_added() {
+    let open = || {
+        Harness::open(Setup {
+            practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+            techniques: vec![Technique::new("T1", "Twang", at(), at())],
+            ..Setup::default()
+        })
+    };
+    let add = |h: &mut Harness| {
+        h.at_ms(2000);
+        h.send(Message::Row {
+            track_id: "t2".into(),
+            message: track_row::Message::AddTechnique,
+        });
+        h.settle();
+        h.click("Twang");
+        h.settle();
+        assert_eq!(h.track("t2").technique_markers.len(), 1);
+        assert_eq!(h.vm().selected_track_id(), Some("t2"));
+    };
+    let tab = |tab| Message::Lyrics(lyrics_panel::Message::SetRightTab(tab));
+
+    // On another tab: said, and the tab counts it.
+    let mut h = open();
+    assert_ne!(h.vm().selected_track_id(), Some("t2"));
+    add(&mut h);
+    assert_eq!(
+        h.screen.snack(),
+        Some("Added \u{201c}Twang\u{201d} at 0:02.")
+    );
+
+    // Its list shows it.
+    let mut h = open();
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    assert!(!h.shows("Twang"));
+    add(&mut h);
+    assert!(h.shows("Twang"));
+    assert_eq!(h.screen.snack(), None);
+
+    // That list folded away: said.
+    let mut h = open();
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    h.send(Message::Lyrics(lyrics_panel::Message::ToggleLyricsPanel));
+    add(&mut h);
+    assert!(h.screen.snack().is_some());
+
+    // Its lane shows it, folded out and not.
+    for folded_out in [true, false] {
+        let mut h = open();
+        h.send(Message::Lanes {
+            track_id: "t2".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t2".into(),
+                lane: AnalysisLane::Technique,
+            },
+        });
+        if folded_out {
+            h.send(Message::Row {
+                track_id: "t2".into(),
+                message: track_row::Message::ToggleExpand,
+            });
+        }
+        add(&mut h);
+        assert_eq!(h.screen.snack().is_none(), folded_out);
+    }
+}
+
+// The note button beside it selects the take too: the Notes tab listed
+// another take's notes, without the one just added.
+#[test]
+fn a_note_added_from_a_header_is_in_the_list_of_its_take() {
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::AddNote,
+    });
+    assert!(h.screen.note_editor().is_some());
+    assert_eq!(h.vm().selected_track_id(), Some("t2"));
+}
+
+// With a bus selected Notes listed every take's notes, and Techniques told
+// the singer to select a take: each lists every take's now.
+#[test]
+fn with_a_bus_selected_notes_and_techniques_both_list_every_takes() {
+    let marked = |id: &str, name: &str, technique: &str, position_ms| AudioTrack {
+        technique_markers: vec![TechniqueMarker {
+            id: format!("{id}-m"),
+            position_ms,
+            end_ms: None,
+            technique_id: String::new(),
+            technique_name: technique.into(),
+            created_at: at(),
+            updated_at: at(),
+        }],
+        ..take(id, name)
+    };
+    let mut song = practice(vec![
+        marked("t1", "Take 1", "Twang", 800),
+        marked("t2", "Take 2", "Belt", 400),
+    ]);
+    song.fx_buses = vec![Arc::new(FxBus::new("b1", "Bus 1", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: song,
+        ..Setup::default()
+    });
+    let tab = |tab| Message::Lyrics(lyrics_panel::Message::SetRightTab(tab));
+    h.send(Message::SelectBus("b1".into()));
+    h.send(tab(lyrics_panel::RightTab::Notes));
+    assert!(h.shows("All notes"));
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    assert!(h.shows("All techniques") && h.shows("Twang") && h.shows("Belt"));
+    // One tapped opens its take, at its time.
+    h.click("Twang");
+    assert_eq!(h.vm().selected_track_id(), Some("t1"));
+    assert_eq!(h.vm().position(), Duration::from_millis(800));
+    assert!(!h.shows("All techniques") && !h.shows("Belt"));
+}
+
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
 // marker reads its technique's name now, and one whose technique was

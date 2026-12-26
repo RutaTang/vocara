@@ -616,11 +616,7 @@ impl SongPracticeDetailScreen {
             }
             track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
-                // A clip selected on the take stays so.
-                if self.vm.picked_track_id() != Some(id) {
-                    let fx = self.vm.select_track(id);
-                    self.absorb(fx, step);
-                }
+                self.pick_take(id, step);
                 self.menu = Some(OpenMenu::Track(track_id));
                 return;
             }
@@ -635,11 +631,16 @@ impl SongPracticeDetailScreen {
                 });
                 return;
             }
+            // The buttons of the header do as the same items of its menu:
+            // the take is the one worked on, so the right panel lists the
+            // new note or technique with the take's others.
             track_row::Message::AddNote => {
+                self.pick_take(id, step);
                 let at = ms(self.vm.position());
                 return self.add_note_at(track_id, at, None, step);
             }
             track_row::Message::AddTechnique => {
+                self.pick_take(id, step);
                 let at = ms(self.vm.position());
                 return self.add_technique_at(track_id, at, None, step);
             }
@@ -680,6 +681,15 @@ impl SongPracticeDetailScreen {
             }
         };
         self.absorb(fx, step);
+    }
+
+    /// Selects take `id`, unless it is selected: a clip selected on it stays
+    /// so.
+    fn pick_take(&mut self, id: &str, step: &mut Step) {
+        if self.vm.picked_track_id() != Some(id) {
+            let fx = self.vm.select_track(id);
+            self.absorb(fx, step);
+        }
     }
 
     fn lanes(&mut self, track_id: String, m: analysis_lanes::Message, step: &mut Step) {

@@ -67,19 +67,19 @@ use vocara_model::models::audio_fx::{TrackSend, MAX_SENDS, SEND_OFF_DB};
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::voice_metrics::{
-    note_span_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
+    note_span_for_midi, Ltas, Register, RegisterMap, VoiceMetrics, VoiceProfile,
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
 use vocara_model::util::format::format_length_ms;
 use vocara_services::spectrogram_service::NoAnalysis;
 
-use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
+use super::pitch_lane::{longest_note_vibrato, pitch_in_tune_percent, pitch_notes_of};
 use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
-use super::voice_profile_view::{semitones_label, RANGE_SHARE};
+use super::voice_profile_view::{semitones_label, whole_dynamic_range, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
@@ -632,18 +632,6 @@ fn whole_db(v: f64) -> String {
     }
 }
 
-/// The vibrato of the longest sung note (the first, among equals), or
-/// `None` with no note held long enough to have one.
-fn longest_note_vibrato(m: &Arc<VoiceMetrics>, notes: &[PitchNote]) -> Option<Arc<Vibrato>> {
-    let mut longest = notes.first()?;
-    for n in notes {
-        if n.end_frame - n.start_frame > longest.end_frame - longest.start_frame {
-            longest = n;
-        }
-    }
-    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
-}
-
 /// The scorecard's six cells: in tune, vibrato, clarity, ring, dynamics and
 /// brightness, each with what it reads and the dock tab it opens.
 pub fn summary_cells(
@@ -653,7 +641,7 @@ pub fn summary_cells(
 ) -> [SummaryCell; 6] {
     let notes = pitch_notes_of(m);
     let in_tune = (!notes.is_empty()).then(|| pitch_in_tune_percent(&notes));
-    let held = longest_note_vibrato(m, &notes);
+    let held = longest_note_vibrato(m);
     let vib = held.as_ref().filter(|v| v.present);
     let ltas = ltas.filter(|l| l.has_data());
     [
@@ -734,7 +722,8 @@ pub fn summary_cells(
         SummaryCell {
             label: "Dynamics",
             value: if profile.has_dynamics() {
-                whole_db(profile.dynamic_range_db())
+                let range = whole_dynamic_range(profile.soft_db, profile.loud_db);
+                format!("{range} dB")
             } else {
                 "—".to_string()
             },
@@ -791,12 +780,8 @@ pub fn range_line(p: &VoiceProfile) -> Option<(String, String)> {
 
 /// "chest 40 · mix 35 · head 25".
 pub fn register_line(reg: &RegisterMap) -> String {
-    format!(
-        "chest {} · mix {} · head {}",
-        round_to_i64(reg.chest_pct),
-        round_to_i64(reg.mix_pct),
-        round_to_i64(reg.head_pct)
-    )
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
+    format!("chest {chest} · mix {mix} · head {head}")
 }
 
 /// The register bar's three widths on a bar `width` wide: each share's
@@ -1722,8 +1707,12 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
             .into();
     }
     match (summary.metrics, summary.profile) {
+        // A silent take: its cards were "No pitch detected" and six dashes.
+        (Some(_), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
+            return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into()
+        }
         (Some(_), Some(_)) => {}
-        (Some(_), None) => return studio_hint(SUMMARY_EMPTY_HINT).into(),
+        (Some(_), None) => return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into(),
         // The summary does not show the mic.
         (None, _) => {
             let why = summary.no_analysis;
@@ -1749,9 +1738,6 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     })
     .into()
 }
-
-/// The summary of a take analyzed with nothing sung in it.
-pub const SUMMARY_EMPTY_HINT: &str = "Sing a passage to see your voice summary.";
 
 /// The summary's inset from the dock's edges, and the gap between cards.
 const SUMMARY_INSET: f32 = 16.0;
@@ -1991,8 +1977,13 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
             .into()
         }
     };
-    summary_card(body, DockTab::Range)
+    summary_card(container(body).height(TOP_CARD_HEIGHT), DockTab::Range)
 }
+
+/// How tall what the range and the register card hold is: a label, a
+/// readout and a bar. Side by side, the range's (its bar with room for the
+/// passaggio's tick) was 2 px the taller.
+const TOP_CARD_HEIGHT: f32 = studio_theme::type_scale::LINE + 2.0 + 22.0 + 18.0;
 
 /// `_RangeBar`: a 4 px `CONTROL_ACTIVE` track (the sung range), the
 /// tessitura over it in the good-range green, and the passaggio as a 2 px
@@ -2187,19 +2178,11 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
         .align_y(Vertical::Center)
         .into()
     };
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
     let legend = row![
-        swatch(
-            register_color(Register::Chest),
-            format!("Chest {}%", round_to_i64(reg.chest_pct))
-        ),
-        swatch(
-            register_color(Register::Mix),
-            format!("Mix {}%", round_to_i64(reg.mix_pct))
-        ),
-        swatch(
-            register_color(Register::Head),
-            format!("Head {}%", round_to_i64(reg.head_pct))
-        ),
+        swatch(register_color(Register::Chest), format!("Chest {chest}%")),
+        swatch(register_color(Register::Mix), format!("Mix {mix}%")),
+        swatch(register_color(Register::Head), format!("Head {head}%")),
     ]
     .spacing(14)
     .align_y(Vertical::Center);
@@ -2215,7 +2198,8 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .height(6),
         ]
-        .width(Length::Fill),
+        .width(Length::Fill)
+        .height(TOP_CARD_HEIGHT),
         DockTab::Registers,
     )
 }

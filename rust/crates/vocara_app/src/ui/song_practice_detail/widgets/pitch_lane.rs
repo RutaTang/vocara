@@ -525,6 +525,19 @@ pub fn note_vibrato_of(m: &Arc<VoiceMetrics>, note: &PitchNote) -> Arc<Vibrato> 
     })
 }
 
+/// The vibrato of the longest sung note (the first, among equals), or
+/// `None` with no note held long enough to have one.
+pub fn longest_note_vibrato(m: &Arc<VoiceMetrics>) -> Option<Arc<Vibrato>> {
+    let notes = pitch_notes_of(m);
+    let mut longest = notes.first()?;
+    for n in notes.iter() {
+        if n.end_frame - n.start_frame > longest.end_frame - longest.start_frame {
+            longest = n;
+        }
+    }
+    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
+}
+
 /// The empty note list shown while loading or with no analysis (Dart's
 /// `const <PitchNote>[]`): one list, so its flagged-notes memo is one entry.
 fn no_notes() -> Arc<[PitchNote]> {
@@ -1255,6 +1268,9 @@ fn body<'a, M: 'a>(
             "Pitch is available for recorded WAV takes.",
         ));
     };
+    if notes.is_empty() {
+        return hint(super::voiceprint_view::NOTHING_SUNG_HINT);
+    }
     // The notes are their own layers, under the playhead: a playhead tick
     // redraws only the playhead.
     let painter = PitchLanePainter {
