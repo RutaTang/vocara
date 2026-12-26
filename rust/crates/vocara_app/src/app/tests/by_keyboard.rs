@@ -235,6 +235,11 @@ fn the_card_the_arrow_keys_reach_is_scrolled_into_view() {
 /// analyze, with notes, techniques and effects, a backing track, a bus, and
 /// lyrics, some of them timed.
 pub(super) fn full_song() -> Opened {
+    song_with(&["Twang"])
+}
+
+/// `full_song`, with these techniques in the library.
+fn song_with(names: &[&str]) -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -296,11 +301,13 @@ pub(super) fn full_song() -> Opened {
         ..created.clone()
     };
     library.song_repo.save_practice(&practice).expect("saved");
-    let technique = Technique::new(id("technique", 1), "Twang", day(), day());
-    library
-        .technique_repo
-        .save_technique(&technique)
-        .expect("saved");
+    for (n, name) in (1..).zip(names) {
+        let technique = Technique::new(id("technique", n), *name, day(), day());
+        library
+            .technique_repo
+            .save_technique(&technique)
+            .expect("saved");
+    }
     let app = opened(library, &crate::router::song_practice(&created.id));
     Opened {
         app,
@@ -982,4 +989,42 @@ fn the_licenses_are_a_list_and_a_text_that_the_keys_go_through() {
     // Back to the package that shows, not to the first.
     user.press(iced::keyboard::Key::Named(Named::Tab), true);
     assert!(is_on(&mut user, n), "on {}", user.on());
+}
+
+/// The picker has one highlight, and the ring keeps to it: they were on two
+/// rows, and Return picked the one that did not light up.
+#[test]
+fn the_technique_pickers_ring_and_its_highlight_are_on_one_row() {
+    let open = || song_with(&["Belt", "Cry", "Hum", "Sob"]);
+    let clicks = &["Techniques", "Add technique at playhead"];
+    let mut user = state(open, clicks).user();
+    // From the search field, the highlight alone.
+    user.tap(Named::ArrowDown);
+    assert_eq!(user.ring(), None);
+    for (key, on) in [
+        (Named::Tab, "Cry"),
+        (Named::ArrowDown, "Hum"),
+        (Named::ArrowDown, "Sob"),
+        (Named::Home, "Sob"),
+        (Named::ArrowUp, "Hum"),
+    ] {
+        user.tap(key);
+        assert!(user.is_on_the_last(on), "{key:?}: {on}");
+    }
+    // The pointer takes both along.
+    let belt = user.screen.all("Belt").last().expect("a row").center();
+    let at = user.later();
+    user.screen.move_to(belt, at);
+    user.settles();
+    assert!(user.is_on_the_last("Belt"));
+    // One stop of Tab's: on from the list, and back to the same row.
+    user.tap(Named::Tab);
+    assert!(!user.is_on_the_last("Cry"), "{}", user.on());
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert!(user.is_on_the_last("Belt"));
+    user.tap(Named::ArrowDown);
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!(user.screen.all("Hum").len(), 0, "closed");
+    assert!(!user.screen.all("Cry").is_empty(), "added");
 }

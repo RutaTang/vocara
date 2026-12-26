@@ -59,7 +59,8 @@ use crate::ui::core::theme::{self, font, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::focus_ring::{self, control};
+use crate::ui::core::widgets::focus_traversal::{column_of, focus_scope};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, name_tooltip};
 use crate::ui::core::widgets::studio_button::studio_button;
 use crate::ui::core::widgets::studio_hint::spinner;
@@ -420,11 +421,22 @@ impl TechniquePicker {
             // would: with every match added, the first one stood
             // highlighted while Return did nothing.
             let added = self.is_marked(t);
-            technique_row(t, i == highlight && !added, added)
+            let highlighted = i == highlight && !added;
+            // The ring is on the highlighted row, or on none: Tab comes to
+            // it, and it goes where the highlight does. Left behind, it was
+            // on one row while the other lit up, and Return picked the first.
+            let name = match highlighted {
+                true => "highlighted".to_string(),
+                false => format!("technique {}", t.id),
+            };
+            control(technique_row(t, highlighted, added))
+                .named(name)
+                .current(highlighted)
+                .into()
         }))
         .width(Length::Fill)
         .padding(LIST_PADDING);
-        let list = scrollable(rows)
+        let list = scrollable(column_of("techniques", rows))
             .id(self.list.clone())
             .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
             .fading();
@@ -745,7 +757,9 @@ const CARD_MARGIN: f32 = 24.0;
 /// Takes Up and Down (with no modifier) before its content sees them, as
 /// [`Message::Previous`] and [`Message::Next`]: the search field's own Up
 /// and Down move its caret to the ends of the text, under the typing. With
-/// Shift they are still the field's, selecting.
+/// Shift they are still the field's, selecting. Home and End are the field's
+/// alone: on a row of the list's, whose ring keeps to the highlight, they do
+/// nothing.
 struct ArrowKeys<'a> {
     content: Element<'a, Message>,
 }
@@ -833,8 +847,16 @@ impl Widget<Message, Theme, Renderer> for ArrowKeys<'_> {
                 keyboard::key::Named::ArrowDown => Some(Message::Next),
                 _ => None,
             };
+            let to_an_end = matches!(
+                named,
+                keyboard::key::Named::Home | keyboard::key::Named::End
+            );
             if let Some(step) = step.filter(|_| modifiers.is_empty()) {
                 shell.publish(step);
+                shell.capture_event();
+                return;
+            }
+            if to_an_end && focus_ring::shows() {
                 shell.capture_event();
                 return;
             }

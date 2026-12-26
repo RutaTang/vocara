@@ -252,7 +252,7 @@ impl Screen {
     }
 
     /// Moves the pointer to `to` at `at`, if it is not there.
-    fn move_to(&mut self, to: Point, at: Instant) {
+    pub(super) fn move_to(&mut self, to: Point, at: Instant) {
         self.drawn(at);
         if self.pointer != to {
             self.pointer = to;
