@@ -1018,7 +1018,7 @@ fn a_run_of_quick_clicks_on_a_menus_button_leaves_the_menu_open() {
 }
 
 /// The song page's view model.
-fn practice(screen: &Screen) -> &SongPracticeDetailViewModel {
+pub(super) fn practice(screen: &Screen) -> &SongPracticeDetailViewModel {
     match screen.app.top() {
         Some((_, Page::Song(song))) => song.view_model(),
         _ => panic!("the song page"),

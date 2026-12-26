@@ -1058,7 +1058,12 @@ fn module<'a>(
     // In its layer on and off, so that the power button is the same one after
     // its press: a key's ring stays on it.
     let opacity = if on { 1.0 } else { BYPASSED_OPACITY };
-    let header = opacity_layer(opacity, module_header(title, on, badge, on_toggle));
+    let keys = match (on, above.is_empty()) {
+        (false, _) => EFFECTS_KEYS,
+        (true, true) => EFFECT_KEYS,
+        (true, false) => EQ_KEYS,
+    };
+    let header = opacity_layer(opacity, module_header(title, on, badge, keys, on_toggle));
     let mut content = Column::new().width(Length::Fill).push(header);
     if on {
         content = content.extend(above);
@@ -1099,6 +1104,10 @@ const EFFECTS: &str = "effects";
 pub const EFFECT_KEYS: &str =
     "\u{2191} and \u{2193} go through its settings, \u{2190} and \u{2192} change one";
 
+/// The same of the Equalizer: its bands have all the arrow keys themselves
+/// ([`EQ_BAND_KEYS`]), so each is a stop of Tab's.
+pub const EQ_KEYS: &str = "Tab goes to its bands, \u{2191} and \u{2193} to the other effects";
+
 /// The same of one that is off, which has none.
 pub const EFFECTS_KEYS: &str = "\u{2191} and \u{2193} go to the other effects";
 
@@ -1108,11 +1117,13 @@ pub const EFFECT_SLIDER_KEYS: &str =
 
 /// A module's header: the drag handle's dots, the power button, the name
 /// (12 px medium) and the badge (11 px `TEXT_FAINT`, tabular). (The
-/// handle's drag is the chain's: see `chain`.)
+/// handle's drag is the chain's: see `chain`.) `keys` is what the button says of
+/// the keys while it has the ring.
 fn module_header<'a>(
     title: &'static str,
     on: bool,
     badge: Badge,
+    keys: &'static str,
     on_toggle: Vec<Message>,
 ) -> Element<'a, Message> {
     let badge_text = |text: String| {
@@ -1135,7 +1146,7 @@ fn module_header<'a>(
     };
     row![
         canvas_widget(HandleDots).width(6).height(10),
-        power_toggle(on, on_toggle),
+        power_toggle(on, keys, on_toggle),
         studio_text(title)
             .size(type_scale::BODY)
             .font(font::MEDIUM)
@@ -1203,7 +1214,7 @@ pub const TOGGLE_ANIMATION: Duration = Duration::from_millis(130);
 /// reports `on_tap` (the live edit and its commit), a double click's second
 /// too: it switches in place, so it is no `controls::view_toggle`. The fill
 /// changes over 130 ms, linear (`AnimatedContainer`); the glyph's colour at once.
-fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
+fn power_toggle<'a>(on: bool, keys: &'static str, on_tap: Vec<Message>) -> Element<'a, Message> {
     let (_, glyph) = power_colors(on, false);
     let face = animated_container(
         line_icon(glyphs::POWER, 9.0, glyph).stroke(1.2),
@@ -1214,7 +1225,6 @@ fn power_toggle<'a>(on: bool, on_tap: Vec<Message>) -> Element<'a, Message> {
     .align((0.0, 0.0))
     .style(move |hovered| Decoration::fill(power_colors(on, hovered).0, POWER_SIZE / 2.0));
     let button = tap(face, on_tap, Some(mouse::Interaction::Pointer));
-    let keys = if on { EFFECT_KEYS } else { EFFECTS_KEYS };
     material_tooltip(button, keys, 6.0).for_ring().into()
 }
 
@@ -1525,7 +1535,7 @@ fn eq_graph<'a>(
     });
     let graph = stack![each(graph), bands].height(EQ_HEIGHT);
     material_tooltip(graph, with_keys_hint(EQ_TIP, EQ_KEYS_HINT), 6.0)
-        .for_pointer()
+        .with_ring_within(EQ_BAND_KEYS)
         .into()
 }
 
@@ -1538,6 +1548,10 @@ pub const EQ_TIP: &str = "Drag a band to move it\nDouble-click it to reset its g
 
 /// Its last line: the keys of a band that has the ring (`eq::band_steps`).
 pub const EQ_KEYS_HINT: &str = "Tab to a band to use the arrow keys, with \u{2325} for its width";
+
+/// And what each of them does, while a band has the ring.
+pub const EQ_BAND_KEYS: &str = "\u{2190} and \u{2192} set its frequency, \u{2191} and \u{2193} \
+     its gain,\n\u{2325}\u{2191} and \u{2325}\u{2193} its width";
 
 /// The EQ graph over a chain the panel owns for this view.
 struct OwnedEq<'a> {

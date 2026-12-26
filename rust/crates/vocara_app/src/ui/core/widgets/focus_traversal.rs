@@ -20,10 +20,11 @@
 //! setting keeps it to text fields ([`focus_ring::navigates`]).
 //!
 //! Controls that belong together are one stop of Tab's where there are many
-//! such ([`row_of`], [`column_of`]: a take's header, an effect), as a table's
-//! row or a toolbar is on the Mac: Tab lands on the first, the arrow keys along
-//! them go from one to the next, and those across a row to what is in the same
-//! place in the row over or under it. A slider among them has the other two.
+//! such ([`row_of`], [`column_of`], [`strip_of`]: a take's header, an effect, a
+//! strip of the mixer), as a table's row or a toolbar is on the Mac: Tab lands on
+//! the first, the arrow keys along them go from one to the next, and those across
+//! them to what is in the same place in the row over or under it, or the strip
+//! beside it. A slider among them has the other two.
 //! With 24 takes the page had 282 stops, and the panel under them was the
 //! 270th. F6 and Shift+F6 go from one of a page's panels to the next
 //! ([`panel`]).
@@ -134,7 +135,8 @@ enum Kind {
     Text,
 }
 
-/// Controls that are one stop of Tab's ([`row_of`], [`column_of`]).
+/// Controls that are one stop of Tab's ([`row_of`], [`column_of`],
+/// [`strip_of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Group {
     /// What the keys go on to at its ends, or across it: the others of this
@@ -199,7 +201,7 @@ pub fn card_grid<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M
 /// first of them, ← and → go from one to the next, and ↑ and ↓ to what is in the
 /// same place in the row over or under it, of all those of the same `table`.
 /// Home and End are the first and the last. A slider among them is set with ↑
-/// and ↓.
+/// and ↓, and those keys come to none from another row: the next would set it.
 pub fn row_of<'a, M: 'a>(
     table: &'static str,
     content: impl Into<Element<'a, M>>,
@@ -224,6 +226,17 @@ pub fn column_of<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     group_of(table, Along::Column, false, content)
+}
+
+/// [`row_of`] on its side, for controls under one another in one of many that
+/// lie side by side (the mixer's strips): ↑ and ↓ go from one to the next, and ←
+/// and → to what is in the same place in the strip beside it. A slider among
+/// them is set with ← and →.
+pub fn strip_of<'a, M: 'a>(
+    table: &'static str,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    group_of(table, Along::Strip, false, content)
 }
 
 fn group_of<'a, M: 'a>(
@@ -254,8 +267,10 @@ pub fn read_by_keys<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> El
     scope(focus_ring::stop(content).radius(0.0).reads(), Kind::Text)
 }
 
-/// What a panel's button says of [`panel`]'s keys.
-pub const PANELS_HINT: &str = "F6 goes from panel to panel";
+/// What a panel's button says of [`panel`]'s keys. The app has F6 either way: on
+/// a Mac's own keyboard it is fn-F6, unless the system's setting makes the top row
+/// function keys, and on others F6.
+pub const PANELS_HINT: &str = "F6 (or fn-F6) goes from panel to panel";
 
 fn scope<'a, M: 'a>(content: impl Into<Element<'a, M>>, kind: Kind) -> Element<'a, M> {
     Element::new(FocusScope {
@@ -333,6 +348,8 @@ struct Item {
     group: Option<usize>,
     /// Tab comes to it, not to the first of its group.
     current: bool,
+    /// Arrow keys set its value.
+    slides: bool,
     panel: Option<&'static str>,
     /// A field's text box, or the whole of a control.
     bounds: Rectangle,
@@ -375,6 +392,7 @@ impl Operation for Survey {
         let left = stop.is_some_and(focus_ring::State::was_left);
         let widget = stop.map(focus_ring::State::number);
         let current = stop.is_some_and(focus_ring::State::is_current);
+        let slides = stop.is_some_and(focus_ring::State::slides);
         let lines_up = stop.is_some_and(|stop| !stop.takes_every_arrow());
         let group = (self.grouped && lines_up).then(|| self.groups.len() - 1);
         if let Some(item) = traversable(state) {
@@ -387,6 +405,7 @@ impl Operation for Survey {
                 widget,
                 group,
                 current,
+                slides,
                 panel: self.panel,
                 bounds,
             });
@@ -496,37 +515,55 @@ impl Survey {
         let n = self.items[at].group?;
         let all: Vec<usize> = self.group(n).collect();
         let k = all.iter().position(|&i| i == at)?;
+        let along = self.groups[n].along;
         let open = |i: &usize| self.items[*i].open;
-        // The nearest other of its table that way, and what is there.
-        let group = |down: bool| {
+        // The nearest other of its table that way, and what is there. From
+        // across, no slider: the next such key would set it (the Master's level,
+        // after the mute of each of the others).
+        let group = |onward: bool| {
             let table = |g: &usize| self.groups[*g].table == self.groups[n].table;
+            let comes = |i: &usize| open(i) && (along == Along::Column || !self.items[*i].slides);
             let there = |g: usize| -> Option<Vec<usize>> {
-                let there: Vec<usize> = self.group(g).filter(open).collect();
+                let there: Vec<usize> = self.group(g).filter(comes).collect();
                 (!there.is_empty()).then_some(there)
             };
-            if down {
+            if onward {
                 (n + 1..self.groups.len()).filter(table).find_map(there)
             } else {
                 (0..n).rev().filter(table).find_map(there)
             }
         };
-        // Of its left and its right edge: a take's header lies round all that
-        // is in it.
+        // How far two begin and end from one another across the table: a take's
+        // header lies round all that is in it.
+        let apart = |(a, along_a): (f32, f32), (b, along_b): (f32, f32)| {
+            (a - b).abs() + (a + along_a - b - along_b).abs()
+        };
         let aside = |i: usize| {
             let (a, b) = (self.items[at].bounds, self.items[i].bounds);
-            (a.x - b.x).abs() + (a.x + a.width - b.x - b.width).abs()
+            if along == Along::Row {
+                return apart((a.x, a.width), (b.x, b.width));
+            }
+            // And how far in: two buttons lie side by side in a strip.
+            let left = |i: usize| {
+                let first = self.items[i].group.and_then(|g| self.group(g).next());
+                first.map_or(0.0, |first| self.items[first].bounds.x)
+            };
+            let across = (a.x - left(at)) - (b.x - left(i));
+            apart((a.y, a.height), (b.y, b.height)) + across.abs()
         };
-        let under =
+        let beside =
             |all: Vec<usize>| (all.into_iter()).min_by(|&a, &b| aside(a).total_cmp(&aside(b)));
         let onward = || all[k + 1..].iter().copied().find(open);
         let back = || all[..k].iter().copied().rfind(open);
-        match (self.groups[n].along, to) {
+        match (along, to) {
             (_, Arrow::First) => all.iter().copied().find(open),
             (_, Arrow::Last) => all.iter().copied().rfind(open),
-            (Along::Row, Arrow::Right) => onward(),
-            (Along::Row, Arrow::Left) => back(),
-            (Along::Row, Arrow::Down) => group(true).and_then(under),
-            (Along::Row, Arrow::Up) => group(false).and_then(under),
+            (Along::Row, Arrow::Right) | (Along::Strip, Arrow::Down) => onward(),
+            (Along::Row, Arrow::Left) | (Along::Strip, Arrow::Up) => back(),
+            (Along::Row, Arrow::Down) | (Along::Strip, Arrow::Right) => {
+                group(true).and_then(beside)
+            }
+            (Along::Row, Arrow::Up) | (Along::Strip, Arrow::Left) => group(false).and_then(beside),
             (Along::Column, Arrow::Down) => onward().or_else(|| group(true)?.first().copied()),
             (Along::Column, Arrow::Up) => back().or_else(|| group(false)?.last().copied()),
             (Along::Column, Arrow::Left | Arrow::Right) => None,
@@ -1613,6 +1650,8 @@ pub(crate) mod testing {
         pub focused: bool,
         /// The widget it is (`focus_ring::State`), none for a field.
         pub widget: Option<u64>,
+        /// Arrow keys set its value.
+        pub slides: bool,
         /// Which group it is reached in, and how that lies.
         pub group: Option<(usize, Along)>,
         /// Its place in that.
@@ -1630,8 +1669,8 @@ pub(crate) mod testing {
         match (along, stops[target].place > stops[at].place) {
             (Along::Row, true) => Named::ArrowRight,
             (Along::Row, false) => Named::ArrowLeft,
-            (Along::Column, true) => Named::ArrowDown,
-            (Along::Column, false) => Named::ArrowUp,
+            (Along::Column | Along::Strip, true) => Named::ArrowDown,
+            (Along::Column | Along::Strip, false) => Named::ArrowUp,
         }
     }
 
@@ -1671,6 +1710,7 @@ pub(crate) mod testing {
                     field: item.field,
                     focused: item.focused,
                     widget: item.widget,
+                    slides: item.slides,
                     group: item.group.map(|n| (n, survey.groups[n].along)),
                     place: place.unwrap_or_default(),
                 }

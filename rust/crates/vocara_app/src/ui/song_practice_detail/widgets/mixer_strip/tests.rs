@@ -1950,7 +1950,7 @@ fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
 // locked one still says why it is locked, and nothing of a reset.
 #[test]
 fn the_monitor_knob_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::with_reset_hint;
+    use crate::ui::core::widgets::controls::with_reset_and_keys;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let tracks = one_take();
     let strip = |allowed| MixerStrip {
@@ -1962,7 +1962,7 @@ fn the_monitor_knob_says_a_double_click_resets_it() {
         ..desk(&tracks, &[], true)
     };
     let at = monitor_knob(&mut simulator(STRIP, strip(true).view()), "50%");
-    let hinted = with_reset_hint(MONITOR_TIP);
+    let hinted = with_reset_and_keys(MONITOR_TIP, STRIP_SLIDER_KEYS);
     assert!(tip_reads(STRIP, at, strip(true).view(), &hinted));
     let at = monitor_knob(&mut simulator(STRIP, strip(false).view()), "spkr");
     let why = monitor_lock_message(&strip(false).mic).expect("locked");
@@ -2072,7 +2072,7 @@ fn a_route_reads_its_bus_name_or_the_master() {
 // A double click put a mixer fader back at 0 dB, and nothing said so.
 #[test]
 fn a_mixer_fader_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::with_reset_hint;
+    use crate::ui::core::widgets::controls::with_reset_and_keys;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     use iced::widget::container;
     let fader = |tip: &'static str| -> Element<'static, Message> {
@@ -2094,18 +2094,16 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
     };
     let size = Size::new(200.0, 240.0);
     let at = Point::new(20.0 + FADER_WIDTH / 2.0, 100.0);
+    let hinted = |tip| with_reset_and_keys(tip, STRIP_SLIDER_KEYS);
     for tip in [FADER_TIP, RECORD_GAIN_TIP] {
-        assert!(
-            tip_reads(size, at, fader(tip), &with_reset_hint(tip)),
-            "{tip}"
-        );
+        assert!(tip_reads(size, at, fader(tip), &hinted(tip)), "{tip}");
     }
     // A meter alone, with no fader to reset, has none.
     let meter: Element<'static, Message> = container(fader_meters(0.5, Vec::new(), None))
         .padding(20)
         .height(200)
         .into();
-    assert!(!tip_reads(size, at, meter, &with_reset_hint(FADER_TIP)));
+    assert!(!tip_reads(size, at, meter, &hinted(FADER_TIP)));
 }
 
 // Such a name lay past its strip's right edge, on the next one's
@@ -2261,59 +2259,53 @@ fn the_keys_move_each_fader_and_knob_of_the_desk_and_save_a_run_of_them_once() {
         let column = field.center_x() - fader_meters_width(meters) / 2.0 + FADER_WIDTH / 2.0;
         Point::new(column, field.y - 40.0)
     };
-    // Each one's place, what it is, where it is, and where ↑, ⇧↓, Home and
-    // End take it from there.
-    let off = f64::NEG_INFINITY;
+    // Each one's place, what it is, and where → and ⇧← take it from there.
     let controls = [
         (
             monitor_knob(&mut ui, "50%"),
-            ("monitor", 0.51, 0.4, 0.0, 1.0),
+            ("monitor", 0.51, 0.4),
             Message::CommitAudioGains,
         ),
         (
             over(&mut ui, "+12.0", 1),
-            ("record gain", 12.5, 9.0, 0.0, 40.0),
+            ("record gain", 12.5, 9.0),
             Message::CommitAudioGains,
         ),
         (
             monitor_knob(&mut ui, "R20"),
-            ("take's pan", 0.21, 0.1, -1.0, 1.0),
+            ("take's pan", 0.21, 0.1),
             Message::CommitTrackVolume,
         ),
         (
             over(&mut ui, &strip_db(0.5), 2),
-            ("take's level", -6.0, -9.0, off, 0.0),
+            ("take's level", -6.0, -9.0),
             Message::CommitTrackVolume,
         ),
         (
             monitor_knob(&mut ui, "L50"),
-            ("bus's pan", -0.49, -0.6, -1.0, 1.0),
+            ("bus's pan", -0.49, -0.6),
             Message::CommitFx,
         ),
         (
             over(&mut ui, &strip_db(0.25), 2),
-            ("bus's level", -12.0, -15.0, off, 0.0),
+            ("bus's level", -12.0, -15.0),
             Message::CommitFx,
         ),
         (
             over(&mut ui, MASTER_DB, 2),
-            ("master's level", -1.5, -3.0, off, 0.0),
+            ("master's level", -1.5, -3.0),
             Message::CommitMasterVolume,
         ),
     ];
     let mut window = Window::new(size, || page_scope(desk.view()));
-    for (at, (what, fine, coarse, least, most), save) in controls {
+    for (at, (what, fine, coarse), save) in controls {
         // The pointer over it does not make the keys its own.
         window.frames.point_at(at);
-        assert_eq!(window.does(key(Named::ArrowUp)), [], "{what}");
+        assert_eq!(window.does(key(Named::ArrowRight)), [], "{what}");
         window.reach(at);
         for (event, to) in [
-            (key(Named::ArrowUp), fine),
             (key(Named::ArrowRight), fine),
-            (shift(Named::ArrowDown), coarse),
-            (key(Named::PageDown), coarse),
-            (key(Named::Home), least),
-            (key(Named::End), most),
+            (shift(Named::ArrowLeft), coarse),
         ] {
             let sent = window.does(event);
             assert_eq!(sent.len(), 1, "{what}: {sent:?}");
@@ -2324,9 +2316,14 @@ fn the_keys_move_each_fader_and_knob_of_the_desk_and_save_a_run_of_them_once() {
                 "{sent:?}, not {to}"
             );
         }
-        window.does(up(Named::End));
+        window.does(up(Named::ArrowLeft));
         assert_eq!(window.wait(RUN_END - MS), []);
         assert_eq!(window.wait(MS), [save], "{what}");
+        // Those along the strip, and to its ends, go on and set nothing.
+        for named in [Named::ArrowUp, Named::ArrowDown, Named::Home, Named::End] {
+            window.reach(at);
+            assert_eq!(window.does(key(named)), [], "{what}: {named:?}");
+        }
         // The ring gone, so are the keys.
         window.does(press());
         window.does(release());
@@ -2351,7 +2348,7 @@ fn a_locked_monitor_takes_no_key() {
         let knob = monitor_knob(&mut ui, reading);
         let mut frames = crate::ui::core::widgets::animated::testing::Frames::new(STRIP);
         let stops = stops(|operation| frames.operate(desk.view(), operation));
-        stops.iter().any(|stop| stop.drawn.contains(knob))
+        (stops.iter()).any(|stop| stop.slides && stop.drawn.contains(knob))
     };
     assert_eq!((of(true), of(false)), (true, false));
 }

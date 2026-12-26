@@ -110,7 +110,7 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
-use crate::ui::core::widgets::focus_ring::{stop, DELETE_KEYS};
+use crate::ui::core::widgets::focus_ring::{stop, Stop, DELETE_KEYS};
 use crate::ui::core::widgets::focus_traversal::{row_of, timeline_of};
 use crate::ui::core::widgets::gesture::{is_double, pointer, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
@@ -905,14 +905,24 @@ pub fn header_taps<'a, M: Clone + 'a>(
     ))
     .interaction(mouse::Interaction::Pointer);
     let header = stop(area).press(vec![select]).key([Named::F2], rename);
-    row_of(
-        HEADERS,
-        material_tooltip(header, HEADER_KEYS, 6.0).for_ring(),
-    )
+    header_row(header, HEADER_KEYS)
 }
 
-/// The headers of the takes and the buses, as the keys go from one to the next
-/// (`focus_traversal::row_of`), and what lies in the takes' lanes.
+/// The Master's header over `content`. A click on it does nothing, nor do Space
+/// and Return; the keys come to it after the last bus, and its level lies in it
+/// as the others' do in theirs.
+pub fn master_header<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    let area = container(content).width(Length::Fill).height(Length::Fill);
+    header_row(stop(area).rests(), MASTER_KEYS)
+}
+
+/// `header` as one of [`HEADERS`], which says `keys` while it has the ring.
+fn header_row<'a, M: Clone + 'a>(header: Stop<'a, M>, keys: &'static str) -> Element<'a, M> {
+    row_of(HEADERS, material_tooltip(header, keys, 6.0).for_ring())
+}
+
+/// The headers of the takes, the buses and the Master, as the keys go from one
+/// to the next (`focus_traversal::row_of`), and what lies in the takes' lanes.
 const HEADERS: &str = "headers";
 const LANES: &str = "lanes";
 
@@ -920,6 +930,10 @@ const LANES: &str = "lanes";
 /// is in it.
 pub const HEADER_KEYS: &str =
     "\u{2190} and \u{2192} go to its buttons, \u{2191} and \u{2193} to other tracks";
+
+/// What the Master's says, which has no buttons, nor other tracks over it in an
+/// empty song.
+pub const MASTER_KEYS: &str = "\u{2192} goes to its level";
 
 /// How the keys come to set the fader in a header, its tooltip's last line.
 pub const HEADER_FADER_KEYS: &str =

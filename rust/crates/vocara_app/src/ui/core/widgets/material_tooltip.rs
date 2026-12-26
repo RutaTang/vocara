@@ -153,6 +153,7 @@ pub fn material_tooltip<'a, M: 'a>(
         when_cut: false,
         cut_tip: None,
         ring_tip: None,
+        ring_within: false,
         for_pointer: false,
         for_ring: false,
         prefer_below: true,
@@ -170,6 +171,7 @@ pub struct MaterialTooltip<'a, M> {
     when_cut: bool,
     cut_tip: Option<String>,
     ring_tip: Option<String>,
+    ring_within: bool,
     for_pointer: bool,
     for_ring: bool,
     prefer_below: bool,
@@ -181,6 +183,13 @@ impl<M> MaterialTooltip<'_, M> {
     pub fn with_ring(mut self, tip: impl Into<String>) -> Self {
         self.ring_tip = Some(tip.into());
         self
+    }
+
+    /// [`Self::with_ring`], while any control in the target has the ring: what
+    /// the keys do with each of them, clear of them all.
+    pub fn with_ring_within(mut self, tip: impl Into<String>) -> Self {
+        self.ring_within = true;
+        self.with_ring(tip)
     }
 
     /// Comes for the pointer alone: the target's name and its value can be read
@@ -277,6 +286,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
             tip: tip(tooltip.tip),
             cut_tip: tooltip.cut_tip.map(tip),
             ring_tip: tooltip.ring_tip.map(tip),
+            ring_within: tooltip.ring_within,
             for_pointer: tooltip.for_pointer,
             for_ring: tooltip.for_ring,
             gap: tooltip.gap,
@@ -294,6 +304,7 @@ struct Tooltip<'a, M> {
     cut_tip: Option<Element<'a, M>>,
     /// What it reads instead while the target has the ring.
     ring_tip: Option<Element<'a, M>>,
+    ring_within: bool,
     for_pointer: bool,
     for_ring: bool,
     gap: f32,
@@ -379,12 +390,16 @@ impl State {
         let for_ring = self.ringed && !self.pressed;
         if self.wanted && (for_pointer || for_ring) {
             self.exit_at = None;
-            if !showing {
-                let after = |on: bool, since: &mut Option<Instant>, wait| {
-                    on.then(|| *since.get_or_insert(now) + wait)
-                };
+            let after = |on: bool, since: &mut Option<Instant>, wait| {
+                on.then(|| *since.get_or_insert(now) + wait)
+            };
+            let ring = after(for_ring, &mut self.ringed_at, RING_TIP_WAIT);
+            if showing {
+                // It says then what it says for the ring: a knob's went on
+                // saying how the keys come to it after they had.
+                due = ring.filter(|at| *at > now);
+            } else {
                 let pointer = after(for_pointer, &mut self.entered_at, wait);
-                let ring = after(for_ring, &mut self.ringed_at, RING_TIP_WAIT);
                 let at = pointer.into_iter().chain(ring).min();
                 if at.is_some_and(|at| at <= now) {
                     self.fade.forward(now);
@@ -392,7 +407,7 @@ impl State {
                     due = at;
                 }
             }
-            self.for_ring = for_ring && ringed_long(self.ringed_at, now);
+            self.for_ring = ring.is_some_and(|at| at <= now);
         } else if showing {
             // The keyboard has gone on: a tip there still would name the wrong
             // one.
@@ -413,11 +428,6 @@ impl State {
             shell.request_redraw_at(at);
         }
     }
-}
-
-/// Whether the ring has been there since `at` for long enough by `now`.
-fn ringed_long(at: Option<Instant>, now: Instant) -> bool {
-    at.is_some_and(|at| at + RING_TIP_WAIT <= now)
 }
 
 impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
@@ -494,7 +504,12 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        let ringed = !self.for_pointer && focus_ring::has_ring_on(&tree.children[0]);
+        let target = &tree.children[0];
+        let ringed = if self.ring_within {
+            focus_ring::shows() && focus_ring::has_ring_in(target)
+        } else {
+            !self.for_pointer && focus_ring::has_ring_on(target)
+        };
         let state = tree.state.downcast_mut::<State>();
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -517,15 +532,17 @@ impl<M> Widget<M, Theme, Renderer> for Tooltip<'_, M> {
                     state.hovered = false;
                     state.dismissed = true;
                 }
-                let was_up = state.is_up();
+                let up = |state: &State| state.is_up().then_some(state.for_ring);
+                let was_up = up(state);
                 state.frame(*at, self.wait, shell);
-                // The tip came or went with this frame: the window laid its
-                // overlays out before the frame and draws them after it,
-                // pairing each with a node of that layout in turn. Without
-                // a new layout, a tip that came as another went was drawn
-                // with the gone one's node (a toggle's tip, a level deeper
-                // than a button's, with a leaf of it: the app panicked).
-                if state.is_up() != was_up {
+                // The tip came or went with this frame, or says another
+                // thing: the window laid its overlays out before the frame
+                // and draws them after it, pairing each with a node of that
+                // layout in turn. Without a new layout, a tip that came as
+                // another went was drawn with the gone one's node (a toggle's
+                // tip, a level deeper than a button's, with a leaf of it: the
+                // app panicked).
+                if up(state) != was_up {
                     shell.invalidate_layout();
                 }
             }
@@ -1052,6 +1069,39 @@ mod tests {
         window.does::<()>(key(Named::Escape));
         window.wait::<()>(FADE_OUT + MS);
         assert!(!window.reads::<()>("Loop"));
+    }
+
+    /// With the pointer's tip up as the ring came, it went on saying how to come
+    /// there with the keys.
+    #[test]
+    fn a_tip_that_is_up_for_the_pointer_says_what_it_says_for_the_ring_once_that_rests() {
+        use crate::ui::core::widgets::focus_ring::stop;
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        let mut window = Window::new(Size::new(200.0, 100.0), || {
+            let control = stop(Space::new().width(40).height(20)).press(vec![()]);
+            page_scope(material_tooltip(control, "Pan\nTab to it", 6.0).with_ring("Pan: L20"))
+        });
+        let reads = |window: &mut Window<_>| {
+            ["Pan\nTab to it", "Pan: L20"].map(|tip| window.reads::<()>(tip))
+        };
+        let over = Point::new(20.0, 10.0);
+        window.frames.point_at(over);
+        window.does::<()>(iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: over,
+        }));
+        window.wait::<()>(200 * MS);
+        assert_eq!(reads(&mut window), [true, false]);
+        window.does::<()>(key(Named::Tab));
+        window.wait::<()>(RING_TIP_WAIT - MS);
+        assert_eq!(reads(&mut window), [true, false]);
+        window.wait::<()>(2 * MS);
+        assert_eq!(reads(&mut window), [false, true]);
+        // The pointer still there, the ring gone.
+        window.does::<()>(key(Named::Escape));
+        window.wait::<()>(200 * MS);
+        assert_eq!(reads(&mut window), [true, false]);
     }
 
     #[test]

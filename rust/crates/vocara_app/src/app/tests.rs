@@ -15,6 +15,7 @@ use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
 mod by_keyboard;
 mod click_runs;
+mod key_hints;
 mod keyboard_back;
 mod ring_stays;
 

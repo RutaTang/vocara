@@ -317,6 +317,7 @@ mod controls {
     use crate::ui::core::widgets::button::button;
     use crate::ui::core::widgets::focus_ring::testing::{key, repeat, shift, up, with};
     use crate::ui::core::widgets::focus_ring::{self, stop, Steps, RING_COLOR, RUN_END};
+    use crate::ui::core::widgets::focus_traversal::strip_of;
     use crate::ui::core::widgets::focus_traversal::testing::Window;
 
     #[derive(Debug, Clone, PartialEq)]
@@ -884,6 +885,83 @@ mod controls {
         ] {
             assert_eq!(app.to(key(named)), at(0.0, y), "{named:?}");
         }
+    }
+
+    /// Three strips side by side: over a slider and a button (11, 12, 13 and
+    /// 21, 22, 23), two more beside one another, in one 100 wide and in one of
+    /// 140; and one with a slider alone.
+    fn strips() -> Element<'static, Msg> {
+        let strip = |width: f32, content: Column<'static, Msg>| {
+            let content = container(content.align_x(iced::Center)).center_x(width);
+            strip_of("strip", stop(content).rests())
+        };
+        let full = |n: usize| {
+            let buttons = row![small(n + 1), small(n + 2)];
+            column![buttons, slider(5.0), small(n + 3)]
+        };
+        let last = column![Space::new().height(20), slider(5.0)];
+        page_scope(row![
+            strip(100.0, full(10)),
+            strip(140.0, full(20)),
+            strip(100.0, last),
+        ])
+    }
+
+    /// Each strip of the mixer was six stops of Tab's, and no key went from one
+    /// to the next.
+    #[test]
+    fn a_strip_is_one_stop_and_the_keys_across_it_go_to_the_same_in_the_next() {
+        use Named::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home};
+        let whole = |x: f32, width: f32, height: f32| {
+            Some(Rectangle::new(Point::new(x, 0.0), Size::new(width, height)))
+        };
+        let of = [
+            whole(0.0, 100.0, 60.0),
+            whole(100.0, 140.0, 60.0),
+            whole(240.0, 100.0, 40.0),
+        ];
+        let mut app = window(strips);
+        for ring in of.into_iter().chain([of[0]]) {
+            assert_eq!(app.to(tab(false)), ring);
+        }
+        // Along the first, past its slider.
+        for (named, x, y) in [
+            (ArrowDown, 0.0, 0.0),
+            (ArrowDown, 50.0, 0.0),
+            (ArrowDown, 25.0, 20.0),
+            (ArrowDown, 25.0, 40.0),
+            (ArrowDown, 25.0, 40.0),
+            // Across, to the same in the next and back.
+            (ArrowRight, 145.0, 40.0),
+            (ArrowLeft, 25.0, 40.0),
+            (ArrowUp, 25.0, 20.0),
+            (ArrowUp, 50.0, 0.0),
+            (ArrowRight, 170.0, 0.0),
+            (ArrowLeft, 50.0, 0.0),
+            (ArrowUp, 0.0, 0.0),
+            (ArrowRight, 120.0, 0.0),
+        ] {
+            assert_eq!(app.does(key(named)), [], "{named:?} sets nothing");
+            assert_eq!(app.ring(), at(x, y), "{named:?}");
+        }
+        // To the ends, from a slider too.
+        assert_eq!(app.to(key(End)), at(145.0, 40.0));
+        app.does(key(ArrowUp));
+        assert_eq!(app.does(key(Home)), []);
+        assert_eq!(app.ring(), of[1]);
+        // The slider has the keys across the strip.
+        app.does(key(End));
+        app.does(key(ArrowUp));
+        assert_eq!(app.does(key(ArrowRight)), [Msg::Level(5.5)]);
+        assert_eq!(app.does(key(ArrowLeft)), [Msg::Level(4.5)]);
+        assert_eq!(app.does(key(ArrowDown)), [Msg::Save], "on, the run over");
+        assert_eq!(app.ring(), at(145.0, 40.0));
+        // The keys come to no slider from the next strip: they would set it.
+        for _ in 0..3 {
+            assert_eq!(app.does(key(ArrowRight)), []);
+            assert_eq!(app.ring(), of[2]);
+        }
+        assert_eq!(app.to(key(ArrowLeft)), of[1]);
     }
 
     /// Review 26, 4: they set the slider in a row to its least and its most,
