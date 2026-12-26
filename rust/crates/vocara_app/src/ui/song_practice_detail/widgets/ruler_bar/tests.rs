@@ -167,11 +167,11 @@ fn the_keys_move_the_playhead_and_the_loops_edges() {
     let sent = window.does(key(Named::ArrowLeft));
     assert_eq!(starts(&sent), [1_900]);
     let sent = window.does(key(Named::End));
-    assert_eq!(starts(&sent), [6_000], "no further than the end");
+    assert_eq!(starts(&sent), [5_850], "as short as a loop can be");
     let edge = window.to(key(Named::Tab)).expect("the end");
     assert!((edge.center_x() - at(6_000.0).x).abs() < 1.0, "{edge:?}");
     let sent = window.all(&[key(Named::PageUp), key(Named::Home)]);
-    assert_eq!(ends(&sent), [7_000, 2_000]);
+    assert_eq!(ends(&sent), [7_000, 2_150]);
 
     // With no loop there is the playhead alone.
     let r = not_looping(2_000, 6_000);

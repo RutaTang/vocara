@@ -63,6 +63,7 @@ use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::waveform_painter::{
     crisp, line_runs, playhead_marker, playhead_x, ruler_label_boxes, TimeRulerPainter,
 };
+use crate::ui::song_practice_detail::view_model::playback_controller::PlaybackController;
 
 #[cfg(test)]
 mod tests;
@@ -322,6 +323,7 @@ fn keys<'a>(ruler: RulerBar) -> Element<'a, Message> {
     }
     let (start, end) = (ruler.loop_start_ms, ruler.loop_end_ms);
     let latest = seen.max(ruler.song_end_ms).max(end);
+    let least = PlaybackController::MIN_LOOP_MS;
     let handles = responsive(move |size: Size| {
         let handle = |ms: i64, ends: (i64, i64), message: fn(i64) -> Message| {
             let (w, wide) = (f64::from(size.width), f64::from(LOOP_HANDLE_WIDTH));
@@ -340,8 +342,12 @@ fn keys<'a>(ruler: RulerBar) -> Element<'a, Message> {
             ) as f32)
         };
         stack![
-            handle(start, (0, end), Message::SetLoopStart),
-            handle(end, (start, latest), Message::SetLoopEnd),
+            handle(start, (0, (end - least).max(0)), Message::SetLoopStart),
+            handle(
+                end,
+                ((start + least).min(latest), latest),
+                Message::SetLoopEnd
+            ),
         ]
         .into()
     });
