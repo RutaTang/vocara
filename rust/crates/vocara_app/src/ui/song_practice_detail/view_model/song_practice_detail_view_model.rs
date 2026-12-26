@@ -2361,8 +2361,7 @@ impl SongPracticeDetailViewModel {
     /// and nothing told why there was no sound. It hides nothing else that is
     /// said as playback or a take starts.
     fn tell_missing_audio(&mut self, from_ms: i64) {
-        let is_missing = |path: &str| self.files.is_missing(path);
-        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h, from_ms, is_missing));
+        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h, from_ms));
         lanes.retain(|(t, _)| self.missing_told.insert(t.id.clone()));
         if lanes.is_empty() {
             return;
@@ -2391,6 +2390,7 @@ impl SongPracticeDetailViewModel {
         let host = MixerView {
             c: &self.c,
             recording: &self.recording,
+            files: &self.files,
             target,
             position: self.playback.position(),
         };
@@ -2453,6 +2453,7 @@ impl SongPracticeDetailViewModel {
         let mut host = MixerView {
             c: &mut self.c,
             recording: &self.recording,
+            files: &self.files,
             target,
             position: self.playback.position(),
         };

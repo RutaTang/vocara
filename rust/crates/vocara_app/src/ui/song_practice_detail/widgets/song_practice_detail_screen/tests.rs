@@ -6187,6 +6187,30 @@ fn a_take_says_that_the_backing_it_is_sung_to_has_gone() {
     assert_eq!(h.screen.snack(), None, "and not said again");
 }
 
+// Its clip looked as it does with its file: only the take selected said so,
+// in the dock.
+#[test]
+fn a_clip_says_that_its_file_is_missing_while_it_is() {
+    let mut setup = Setup::default();
+    setup.practice.vocal_tracks = vec![without_audio(take("t1", "Take 1"))];
+    assert!(Harness::open(setup).shows(track_row::MISSING_FILE));
+
+    let (mut h, dir) = sung_to_a_file(|_| {});
+    let (file, aside) = (dir.path().join("backing.wav"), dir.path().join("aside"));
+    for round in 0..2 {
+        assert!(!h.shows(track_row::MISSING_FILE), "{round}: it is there");
+        // While a take records, over which the song is not read again.
+        std::fs::rename(&file, &aside).expect("moved away");
+        h.send(Message::LookAtFiles);
+        h.settle();
+        assert!(h.shows(track_row::MISSING_FILE), "{round}: it went");
+        std::fs::rename(&aside, &file).expect("put back");
+        h.send(Message::LookAtFiles);
+        h.settle();
+    }
+    assert!(!h.shows(track_row::MISSING_FILE), "it is back");
+}
+
 // What a take is sung to is not built anew under it.
 #[test]
 fn a_backing_replaced_as_a_take_starts_is_taken_in_after_it() {

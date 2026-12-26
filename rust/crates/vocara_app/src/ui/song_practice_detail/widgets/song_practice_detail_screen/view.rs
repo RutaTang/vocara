@@ -768,6 +768,7 @@ impl SongPracticeDetailScreen {
         let expanded = vm.analysis().is_track_expanded(&track.id);
         // Another lane soloed silences this one: it dims as a muted take.
         let silenced = !vm.with_mixer(|m, h| m.resolve_solo(h).track_in_solo(&track.id));
+        let missing = track.clips.iter().filter(|c| vm.is_missing(c));
         let mut row = track_row(
             track,
             track.display_name.clone(),
@@ -788,6 +789,7 @@ impl SongPracticeDetailScreen {
         } else {
             None
         })
+        .missing_clips(missing.map(|c| c.id.clone()).collect())
         .reorderable(!track.is_backing())
         .expand(!track.is_backing(), expanded, true)
         .lane_drag(self.lane_drag.as_deref())

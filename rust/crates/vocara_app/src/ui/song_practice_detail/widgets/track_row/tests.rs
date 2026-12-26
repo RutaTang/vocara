@@ -1299,6 +1299,28 @@ fn the_row_draws_everything_it_can_show() {
     ui.snapshot(&app_theme()).expect("it draws");
 }
 
+// One the store had no waveform for read "Analyzing…" for good.
+#[test]
+fn a_clip_without_its_file_says_so_whatever_its_length_and_waveform() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    fn missing(track: &AudioTrack) -> TrackRow<'_, Message> {
+        row_of(track).missing_clips(vec!["t1-c0".into()])
+    }
+    for peaks in [vec![0.5; 100], Vec::new()] {
+        let track = take("t1", 5000, peaks);
+        let mut ui = sim(missing(&track));
+        assert!(ui.find(MISSING_FILE).is_ok());
+        assert!(ui.find("Analyzing…").is_err());
+    }
+    // Whole in a tooltip where the clip has no room for the words.
+    for (length_ms, tip) in [(5000, false), (400, true)] {
+        let track = &take("t1", length_ms, vec![0.5; 100]);
+        let at = clip_center(0, length_ms);
+        let shown = tip_fades_in(WINDOW, at, || Element::from(missing(track)));
+        assert_eq!(shown, tip, "{length_ms} ms");
+    }
+}
+
 // ------------------------------------------------------- reordering
 
 /// Two frames, the first `held` from now: what is held so long is in them.

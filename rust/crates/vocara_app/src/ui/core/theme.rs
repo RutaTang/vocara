@@ -181,6 +181,9 @@ pub mod clip {
     pub const WAVEFORM: f32 = 0.92;
     /// A muted clip's waveform (the clip itself at [`MUTED_OPACITY`]).
     pub const WAVEFORM_MUTED: f32 = 0.45;
+    /// The waveform of a clip whose audio file is missing: a trace of what
+    /// is not there to be heard, under the words that say so.
+    pub const WAVEFORM_MISSING: f32 = 0.12;
     /// A muted clip's opacity.
     pub const MUTED_OPACITY: f32 = 0.60;
 }

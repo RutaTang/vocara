@@ -15,6 +15,7 @@ use super::super::interpretations_controller::{InterpretationsAnalysis, Interpre
 use super::super::mixer_controller::MixerHost;
 use super::super::playback_controller::{PlaybackController, PlaybackHost};
 use super::super::recording_controller::{RecordingController, RecordingHost};
+use super::files::SongFiles;
 use super::{Core, Effect};
 use crate::util::busy_gate::BusyGate;
 
@@ -95,6 +96,7 @@ impl<C: CoreAccess> PlaybackHost for PlaybackView<'_, C> {
 pub(super) struct MixerView<'a, C> {
     pub c: C,
     pub recording: &'a RecordingController,
+    pub files: &'a SongFiles,
     /// The take a recording punches into (frozen while it records, which is
     /// the only time the mixer reads it).
     pub target: Option<String>,
@@ -124,6 +126,10 @@ impl<C: CoreAccess> MixerHost for MixerView<'_, C> {
         if let Some(c) = self.c.core_mut() {
             c.update_track(id, update);
         }
+    }
+
+    fn is_missing(&self, path: &str) -> bool {
+        self.files.is_missing(path)
     }
 
     fn toast(&mut self, message: &str) {

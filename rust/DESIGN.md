@@ -75,7 +75,8 @@ for the 3 px header stripe, the clip and its waveform:
 (master). A clip is filled with the colour at 10 % (16 % selected), outlined
 1 px at 32 % (selected: `#E8A99D`, 1 px), with a 13 px header band at 22 %
 (34 % selected) holding the name at 10 px; its waveform is the colour at
-92 % (45 % when muted; the clip at 60 % opacity).
+92 % (45 % when muted; the clip at 60 % opacity). A clip whose audio file
+is missing says so, over its waveform at 12 %.
 
 ## Type
 
