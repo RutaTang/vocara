@@ -102,6 +102,18 @@ fn analysis_rate(sample_rate: u32) -> u32 {
 /// File bytes per decode chunk of [`read_wav_mono_chunked`] (4 MiB).
 const CHUNK_BUDGET: usize = 4 << 20;
 
+/// How many samples are analyzed before it is asked again whether anyone wants
+/// the result: those of three quarters of a second at 44.1 kHz. A chunk of a
+/// mono take holds 48 s, and a take that was deleted meanwhile was worked on to
+/// the end of it.
+const PIECE: usize = 1 << 15;
+
+/// [samples] in pieces of a [`PIECE`], one of them at least.
+fn in_pieces(samples: &[f32]) -> impl Iterator<Item = &[f32]> {
+    let (first, rest) = samples.split_at(samples.len().min(PIECE));
+    std::iter::once(first).chain(rest.chunks(PIECE))
+}
+
 /// What the song screens need from the spectrogram service (Dart tests faked
 /// this class by overriding these methods). Every method blocks: run it on a
 /// worker thread.
@@ -617,8 +629,8 @@ fn read_wav_mono_halved(
 /// Whether a caller that waited its turn at the gate no longer wants the
 /// result (its screen closed, or its file changed): the queued analyses of a
 /// song left with several lanes open each still ran a full-take compute,
-/// holding up the next screen's behind them. Asked again at every chunk of the
-/// file: an hour's take works for the best part of a minute, and one left
+/// holding up the next screen's behind them. Asked again at every [`PIECE`] of
+/// the file: an hour's take works for the best part of a minute, and one left
 /// meanwhile kept its slot from the next screen all that time.
 fn unwanted(wanted: Option<&dyn Fn() -> bool>) -> bool {
     wanted.is_some_and(|w| !w())
@@ -752,11 +764,13 @@ fn spectrogram_of(
     );
     let mut any = false;
     read_wav_mono_halved(path, admission, halvings, |chunk, _| {
-        any = !unwanted(wanted);
-        if !any {
-            return ControlFlow::Break(());
+        for piece in in_pieces(chunk) {
+            any = !unwanted(wanted);
+            if !any {
+                return ControlFlow::Break(());
+            }
+            builder.add(piece);
         }
-        builder.add(chunk);
         ControlFlow::Continue(())
     })?;
     Ok(any.then(|| builder.finish()))
@@ -783,12 +797,15 @@ fn take_analysis_of(
         spectrogram,
     );
     let mut any = false;
-    read_wav_mono_halved(path, admission, halvings, |chunk, loudest| {
-        any = !unwanted(wanted);
-        if !any {
-            return ControlFlow::Break(());
+    read_wav_mono_halved(path, admission, halvings, |chunk, mut loudest| {
+        for piece in in_pieces(chunk) {
+            any = !unwanted(wanted);
+            if !any {
+                return ControlFlow::Break(());
+            }
+            // Only looked through for its peak, so all of it with the first.
+            analyzer.add(piece, Some(std::mem::take(&mut loudest)));
         }
-        analyzer.add(chunk, Some(loudest));
         ControlFlow::Continue(())
     })?;
     Ok(any.then(|| analyzer.finish()))
@@ -1834,6 +1851,49 @@ mod tests {
             };
             assert!(none, "compute {compute}");
             assert_eq!(asked.get(), 3, "compute {compute}: read on");
+        }
+    }
+
+    // It was asked for with each 4 MiB of the file, 48 s of a mono take: one
+    // that was deleted meanwhile kept a core at work for as long as those took.
+    #[test]
+    fn whether_a_take_is_still_wanted_is_asked_with_each_second_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (rate, channels) in [(44_100, 1), (96_000, 2)] {
+            let seconds = 6;
+            let frame = 2 * u32::from(channels);
+            let path = dir.path().join(format!("{rate}.wav"));
+            let silence = zeros((seconds * rate * frame) as usize);
+            fs::write(&path, wav(1, channels, rate, 16, &silence)).unwrap();
+            assert!(silence.len() < CHUNK_BUDGET, "one chunk");
+            let path = path.to_string_lossy().into_owned();
+            let asked = Cell::new(0);
+            let wanted = || {
+                asked.set(asked.get() + 1);
+                true
+            };
+            let (s, params) = (SpectrogramService, AnalysisParams::default());
+            let mut each = Vec::new();
+            for compute in 0..3 {
+                asked.set(0);
+                let done = match compute {
+                    0 => s
+                        .compute_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                    1 => s
+                        .compute_metrics_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                    _ => s
+                        .compute_both_from_file(&path, params, Some(&wanted))
+                        .unwrap()
+                        .is_some(),
+                };
+                assert!(done);
+                each.push(asked.get());
+            }
+            assert!(each.iter().all(|asked| *asked >= seconds), "{each:?}");
         }
     }
 
