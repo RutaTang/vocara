@@ -636,3 +636,88 @@ fn clipping_reads_a_held_rail_not_a_loud_low_note_cresting_above_it() {
     assert!(clipped.is_clipped());
     assert!(clipped.clipped_fraction > 0.5);
 }
+
+/// A take of `secs` that swells 6 dB and back every two seconds, its sung
+/// part at -20 dBFS, with a pause of `pause` of the time in each two seconds:
+/// the singing, and how loud it is meant at each sample (0 in a pause).
+fn swelling(secs: f64, pause: f64) -> (Vec<f64>, Vec<f64>) {
+    let sr = SR as f64;
+    let mut phase = 0.0;
+    (0..(secs * sr) as usize)
+        .map(|i| {
+            let t = i as f64 / sr;
+            let into = (t % 2.0) / 2.0;
+            let note = [0.0, 2.0, 4.0, 5.0][(t / 0.5) as usize % 4];
+            phase += 2.0 * PI * 220.0 * pow2((note + 0.3 * (2.0 * PI * 5.5 * t).sin()) / 12.0) / sr;
+            let voice: f64 = (1..=10)
+                .map(|k| (f64::from(k) * phase).sin() / f64::from(k))
+                .sum();
+            // The voice comes and goes within 5 ms.
+            let sung = if pause > 0.0 {
+                (400.0 * (into - pause).min(1.0 - into)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let level = 0.1 * pow2(-0.5 * (2.0 * PI * into).cos()) * sung;
+            (0.8 * voice * level, level)
+        })
+        .unzip()
+}
+
+/// `singing` and noise of the loudness `level` gives each sample, both as
+/// powers.
+fn in_noise(singing: &[f64], level: impl Fn(usize) -> f64) -> VoiceMetrics {
+    let mut rng = DartRandom::new(5);
+    let samples: Vec<f32> = singing
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v + level(i) * 12f64.sqrt() * (rng.next_double() - 0.5)) as f32)
+        .collect();
+    metrics(&samples, SR)
+}
+
+/// The quietest tenth of a take was its noise: in a phrase sung in one breath
+/// that is its softest singing, and a clean take read "Low SNR (3 dB)".
+#[test]
+fn a_clean_take_is_not_noisy_however_few_its_pauses() {
+    for (secs, pause) in [(0.3, 0.0), (4.0, 0.0), (4.0, 0.05), (4.0, 0.25)] {
+        for room in [0.0, 1e-4] {
+            let m = in_noise(&swelling(secs, pause).0, |_| room);
+            assert!(!m.is_low_snr(), "{secs} s, {pause}: {} dB", m.snr_db);
+        }
+    }
+    let m = in_noise(&swelling(4.0, 0.25).0, |_| 1e-4);
+    assert_close(m.snr_db, 60.0, 3.0, "the pauses' noise");
+}
+
+/// A room 5 dB under the voice is told by its pauses, by the singing alone,
+/// and where the pauses were cut to silence.
+#[test]
+fn a_noisy_room_is_told_with_pauses_and_without() {
+    let room = 0.1 * pow2(-5.0 / 6.02);
+    for pause in [0.0, 0.05, 0.25] {
+        let m = in_noise(&swelling(4.0, pause).0, |_| room);
+        assert!(m.is_low_snr(), "{pause}: {} dB", m.snr_db);
+        assert!(m.snr_db > 4.0, "{pause}: {} dB", m.snr_db);
+    }
+    let (singing, level) = swelling(4.0, 0.25);
+    let m = in_noise(&singing, |i| if level[i] > 0.0 { room } else { 0.0 });
+    assert!(m.is_low_snr(), "pauses cut: {} dB", m.snr_db);
+}
+
+/// A breathy voice's breath swells with it, and a long hiss is far louder
+/// than what is under the singing: neither is the room's.
+#[test]
+fn the_noise_a_singer_makes_is_not_the_rooms() {
+    let (singing, level) = swelling(4.0, 0.0);
+    let breathy = in_noise(&singing, |i| 0.5 * level[i]);
+    assert!(!breathy.is_low_snr(), "breathy: {} dB", breathy.snr_db);
+    let hissed = |i: usize| (i as f64 / SR as f64 - 2.0).abs() < 0.25;
+    let singing: Vec<f64> = singing
+        .iter()
+        .enumerate()
+        .map(|(i, v)| if hissed(i) { 0.0 } else { *v })
+        .collect();
+    let m = in_noise(&singing, |i| if hissed(i) { 0.05 } else { 1e-4 });
+    assert!(!m.is_low_snr(), "hissed: {} dB", m.snr_db);
+}

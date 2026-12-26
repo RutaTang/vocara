@@ -86,8 +86,8 @@ pub struct VoiceMetrics {
     /// the recording is audibly clipped and the spectral metrics are unreliable.
     pub clipped_fraction: f64,
     /// Rough signal-to-noise ratio (dB): the median loudness of voiced frames over
-    /// the noise floor (10th-percentile frame loudness). NaN when undetermined
-    /// (the Dart default).
+    /// the room's noise, measured in the pauses or, without any, under the singing.
+    /// NaN when undetermined (the Dart default).
     pub snr_db: f64,
 }
 

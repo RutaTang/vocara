@@ -577,6 +577,44 @@ fn a_narrow_range_has_an_axis_and_names_each_c_once() {
     assert_eq!(bar.range, (70.0, 120.0));
 }
 
+/// A take of one held note printed "C♯4C♯4", and two ends a semitone or two
+/// apart ran into each other, on every width of the dock.
+#[test]
+fn the_ranges_end_notes_never_run_into_each_other() {
+    for width in [200.0, 360.0, 700.0, 1400.0] {
+        for low in 57..69 {
+            for high in low..low + 30 {
+                let bar =
+                    range_bar(&profile(Some(low), Some(high)), width, 100.0).expect("a range");
+                let spans: Vec<(f64, f64)> = range_ends(bar.range, low, high)
+                    .into_iter()
+                    .map(|(midi, x, align)| {
+                        let name = note_name_for_midi(midi);
+                        let wide = f64::from(line_width(&name, type_scale::LABEL, font::MEDIUM));
+                        let left = match align {
+                            Alignment::Left => x,
+                            Alignment::Center => x - wide / 2.0,
+                            _ => x - wide,
+                        };
+                        (left, left + wide)
+                    })
+                    .collect();
+                let what = format!("{low} to {high} on {width} px: {spans:?}");
+                assert_eq!(spans.len(), if low == high { 1 } else { 2 }, "{what}");
+                assert!(spans.windows(2).all(|w| w[1].0 - w[0].1 >= 4.0), "{what}");
+                let inset = f64::from(RANGE_INSET);
+                assert!(spans[0].0 >= -inset, "{what}");
+                assert!(spans[spans.len() - 1].1 <= width + inset, "{what}");
+            }
+        }
+    }
+    // With room they are under the bar's two ends, as they were.
+    assert_eq!(
+        range_ends((90.0, 280.0), 57, 76),
+        [(57, 90.0, Alignment::Left), (76, 280.0, Alignment::Right)]
+    );
+}
+
 #[test]
 fn the_range_bar_never_leaves_the_panel() {
     // One note: an octave each side of it.
