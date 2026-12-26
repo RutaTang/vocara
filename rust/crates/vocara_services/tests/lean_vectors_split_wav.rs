@@ -67,8 +67,7 @@ fn read_wav(path: &str) -> Vec<[u8; 4]> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let len = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
     assert_eq!((&bytes[36..40], len), (&b"data"[..], bytes.len() - 44));
-    let frames = bytes[44..].chunks_exact(4);
-    frames.map(|f| f.try_into().unwrap()).collect()
+    bytes[44..].as_chunks().0.to_vec()
 }
 
 #[test]

@@ -86,7 +86,7 @@ fn metrics(part: usize, frames: usize, sample_rate: i64, hop: i64) -> VoiceMetri
         f3: curve(0.7),
         h1h2: curve(0.8),
         active: (0..frames).map(|f| ((part + f) % 2) as u8).collect(),
-        steady: Some((0..frames).map(|f| (part + f) % 3 == 0).collect()),
+        steady: Some((0..frames).map(|f| (part + f).is_multiple_of(3)).collect()),
         ring_avg: 0.0,
         tilt_avg: 0.0,
         cpp_avg: 0.0,

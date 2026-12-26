@@ -60,8 +60,8 @@ fn read_wav(path: &str) -> Vec<i16> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let len = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
     assert_eq!((&bytes[36..40], len), (&b"data"[..], bytes.len() - 44));
-    let samples = bytes[44..].chunks_exact(2);
-    samples.map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    let samples = bytes[44..].as_chunks().0.iter();
+    samples.map(|b| i16::from_le_bytes(*b)).collect()
 }
 
 /// A take of the model's clips `[start_ms, frames]`, of files numbered from
