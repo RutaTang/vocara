@@ -1862,4 +1862,32 @@ mod tests {
         }
         assert_eq!(window.does(key(Named::Enter)), [Msg::Level(1.0), Msg::End]);
     }
+
+    /// Review 26, 3: Return within the run of the arrow keys sends the run's
+    /// save, so the view is built anew before it is drawn, with another `Ask`,
+    /// and the field asked for never came up.
+    #[test]
+    fn return_soon_after_an_arrow_key_types_over_a_fader() {
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        use iced::keyboard::key::Named;
+
+        let value = std::cell::Cell::new(0.5);
+        let view = || {
+            let fader = studio_fader(value.get(), Msg::Level, Msg::End);
+            page_scope(container(fader).width(80))
+        };
+        let mut window = Window::new(Size::new(300.0, 300.0), view);
+        window.does::<Msg>(key(Named::Tab));
+        let sent = window.does(key(Named::ArrowDown));
+        let [Msg::Level(level)] = sent[..] else {
+            panic!("a step down: {sent:?}");
+        };
+        value.set(level);
+        window.does::<Msg>(key(Named::Enter));
+        let stops = window.stops::<Msg>();
+        let typed = stops.iter().any(|stop| stop.field && stop.focused);
+        assert!(typed, "its field: {stops:?}");
+    }
 }

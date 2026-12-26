@@ -167,6 +167,9 @@ struct Ring {
     closes: bool,
     /// How what it lies in is lined up, if the arrow keys go along that.
     along: Option<Along>,
+    /// The stop whose Return asks for the field its value is typed in, until
+    /// that comes up ([`takes_asked`]).
+    asks: Option<u64>,
     /// Whether Tab stops on controls ([`navigates`]).
     navigates: bool,
 }
@@ -184,6 +187,7 @@ thread_local! {
         unheard: None,
         closes: false,
         along: None,
+        asks: None,
         navigates: true,
     }) };
 }
@@ -196,6 +200,7 @@ impl Ring {
         self.left.clear();
         self.from = None;
         self.sought = None;
+        self.asks = None;
     }
 
     /// The stop `number`, called `names`, is a stop no more, or is another now.
@@ -590,6 +595,20 @@ pub fn give_back(event: &Event) -> bool {
             None => {}
         }
         true
+    })
+}
+
+/// Whether the stop `number`, which has the ring, asked for the field its value
+/// is typed in: once. The ring keeps it, not the two widgets, whose view may be
+/// another by the time the field's is asked: that Return ends a run of the arrow
+/// keys, and saves what they set.
+pub(super) fn takes_asked(number: u64) -> bool {
+    RING.with_borrow_mut(|ring| {
+        let asks = ring.at == At::Stop(number) && ring.asks == Some(number);
+        if asks {
+            ring.asks = None;
+        }
+        asks
     })
 }
 
@@ -1234,6 +1253,9 @@ impl<'a, M> Stop<'a, M> {
         state.inside = self.reads;
         state.enabled = self.on_press.is_some() || self.steps.is_some() || self.reads;
         state.place = self.place;
+        if let Some(field) = &self.types {
+            field.is_of(state.number);
+        }
         let steps = self.steps.as_ref();
         state.takes_every_arrow = steps.is_some_and(Steps::takes_every_arrow);
         state.radius = self.radius;
@@ -1295,8 +1317,8 @@ impl<M: Clone> Stop<'_, M> {
         }
         match named {
             Named::Enter if self.types.is_some() && !greyed => {
-                if let (Some(field), false) = (&self.types, repeat) {
-                    field.ask();
+                if !repeat {
+                    RING.with_borrow_mut(|ring| ring.asks = Some(state.number));
                     shell.request_redraw();
                 }
                 true

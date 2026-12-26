@@ -1448,8 +1448,9 @@ pub(crate) mod testing {
     use crate::ui::core::widgets::animated::testing::Frames;
     use crate::ui::core::widgets::pan_zoom::testing::set_event_time;
 
-    /// A window whose view is built anew for each event, as the app's is, and
-    /// which is used from the keyboard.
+    /// A window whose view is built anew for each event and again for the frame
+    /// after it, as the app's is ([`Frames::turn`]), and which is used from the
+    /// keyboard.
     pub struct Window<F> {
         pub frames: Frames,
         view: F,
@@ -1487,7 +1488,7 @@ pub(crate) mod testing {
             F: Fn() -> Element<'a, M>,
         {
             set_event_time(Some(self.at));
-            self.frames.frame_messages((self.view)(), events, self.at).1
+            self.frames.turn(&self.view, events, self.at)
         }
 
         /// What it publishes by itself, `time` later.

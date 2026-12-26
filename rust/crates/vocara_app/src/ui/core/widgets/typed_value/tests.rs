@@ -18,9 +18,9 @@ enum Msg {
 }
 
 /// A strip with a level, −6 at first, which its keys and what is typed over
-/// its number set.
+/// its number set. Its fader is over the number, or under it.
 #[derive(Clone)]
-struct Strip(Rc<RefCell<f64>>);
+struct Strip(Rc<RefCell<f64>>, bool);
 
 /// Where its number is, and where nothing is.
 const NUMBER: Point = Point::new(45.0, 30.0);
@@ -44,7 +44,12 @@ impl Strip {
             |db| vec![Msg::Level(db), Msg::Save],
             ask,
         );
-        let strip = mouse_area(column![fader, number]).on_release(Msg::Strip);
+        let parts = if self.1 {
+            column![fader, number]
+        } else {
+            column![number, fader]
+        };
+        let strip = mouse_area(parts).on_release(Msg::Strip);
         page_scope(container(strip).width(Length::Fill).height(Length::Fill))
     }
 }
@@ -60,7 +65,11 @@ struct App<F> {
 }
 
 fn app() -> App<impl Fn() -> Element<'static, Msg>> {
-    let strip = Strip(Rc::new(RefCell::new(-6.0)));
+    app_of(true)
+}
+
+fn app_of(fader_first: bool) -> App<impl Fn() -> Element<'static, Msg>> {
+    let strip = Strip(Rc::new(RefCell::new(-6.0)), fader_first);
     let shown = strip.clone();
     let window = Window::new(Size::new(400.0, 300.0), move || shown.view());
     App { window, strip }
@@ -226,6 +235,24 @@ fn return_types_a_value_that_has_the_ring_and_gives_the_ring_back() {
     app.types("-9");
     app.does(key(Named::Enter));
     assert_eq!(app.window.ring(), None);
+}
+
+/// Return ends the run of the arrow keys, which saves it: by the time a number
+/// that comes before its fader (a send's level) hears of it, the view is another.
+#[test]
+fn return_soon_after_an_arrow_key_types_over_the_number_whichever_comes_first() {
+    for fader_first in [true, false] {
+        let mut app = app_of(fader_first);
+        app.does(key(Named::Tab));
+        assert_eq!(app.does(key(Named::ArrowUp)), [Msg::Level(-5.0)]);
+        assert_eq!(app.does(key(Named::Enter)), [Msg::Save]);
+        app.keys("-30");
+        assert_eq!(
+            app.does(key(Named::Enter)),
+            [Msg::Level(-30.0), Msg::Save],
+            "{fader_first}"
+        );
+    }
 }
 
 #[test]

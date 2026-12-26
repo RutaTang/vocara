@@ -46,19 +46,20 @@ use crate::ui::core::theme::{self, radius, type_scale, Studio};
 #[cfg(test)]
 mod tests;
 
-/// Asks for the field from the control beside it: its Return key
-/// (`focus_ring::Stop::types`), which is another widget. The two share it for
-/// one view.
+/// Which control's Return asks for the field (`focus_ring::Stop::types`): the
+/// one beside the number, another widget. The two share it for one view, each
+/// with its own, and the ring keeps what was asked from one to the next.
 #[derive(Debug, Clone, Default)]
-pub struct Ask(Rc<Cell<bool>>);
+pub struct Ask(Rc<Cell<Option<u64>>>);
 
 impl Ask {
-    pub fn ask(&self) {
-        self.0.set(true);
+    /// It is the stop of this number's.
+    pub(super) fn is_of(&self, stop: u64) {
+        self.0.set(Some(stop));
     }
 
     fn take(&self) -> bool {
-        self.0.take()
+        self.0.get().is_some_and(focus_ring::takes_asked)
     }
 }
 
@@ -383,6 +384,12 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
                 shell,
                 viewport,
             );
+            // By this key: the next may come before a frame, and is the
+            // field's.
+            if self.ask.take() {
+                self.open(tree, shell);
+                return;
+            }
             let press = matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
