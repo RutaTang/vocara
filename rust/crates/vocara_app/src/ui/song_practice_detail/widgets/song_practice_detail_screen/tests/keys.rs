@@ -8,6 +8,14 @@ use iced::keyboard::{self, key::Named};
 
 use super::super::shortcuts::{shortcut, Shortcut};
 use super::*;
+use crate::ui::core::widgets::animated::testing::redraw;
+use crate::ui::core::widgets::focus_ring::testing as keys;
+use crate::ui::core::widgets::focus_traversal::{page_scope, testing::ring};
+use crate::ui::core::widgets::pan_zoom::testing::handled_at;
+use crate::ui::song_practice_detail::view_model::playback_controller::{
+    PlaybackController, PlaybackHost,
+};
+use crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::RightTab;
 
 fn key_with(named: Named, modifiers: keyboard::Modifiers) -> keyboard::Event {
     let key = keyboard::Key::Named(named);
@@ -229,6 +237,118 @@ fn the_note_editor_holds_the_keyboard() {
     assert!(!h.vm().playback().is_playing());
     tap(&mut h, &mut ui, Named::Backspace);
     assert!(h.dialog.is_none(), "no delete asked");
+}
+
+/// A key on the page as the app lays it out (`focus_traversal::page_scope`):
+/// what it published, fed back to the page. The next frame comes after it.
+fn key(h: &mut Harness, ui: &mut LiveUi, event: IcedEvent) -> Vec<Message> {
+    let frame = redraw(std::time::Instant::now());
+    let messages = ui.run(page_scope(h.screen.view()), [event, frame]);
+    h.feed(messages.clone());
+    messages
+}
+
+/// Whether the keyboard's ring goes round `label`.
+fn rings(h: &Harness, ui: &mut LiveUi, label: &'static str) -> bool {
+    let ring = ring(|operation| ui.operate(page_scope(h.screen.view()), operation));
+    let shown = ui.find(page_scope(h.screen.view()), label).expect(label);
+    ring.is_some_and(|ring| ring.contains(shown.bounds().center()))
+}
+
+// A control that has the keyboard's ring has Space, and a second press of it
+// too, though the first chose the tab it is; and a value typed over its
+// number may have a space in it.
+#[test]
+fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
+    let mut h = Harness::open(Setup::default());
+    let mut ui = LiveUi::new(h.size);
+    for _ in 0..200 {
+        if rings(&h, &mut ui, "Techniques") {
+            break;
+        }
+        assert!(!plays(&key(&mut h, &mut ui, keys::key(Named::Tab))));
+    }
+    for _ in 0..2 {
+        let pressed = key(&mut h, &mut ui, keys::key(Named::Space));
+        assert!(!plays(&pressed), "{pressed:?}");
+        assert_eq!(h.vm().right_tab(), RightTab::Techniques);
+        assert!(rings(&h, &mut ui, "Techniques"));
+    }
+    let _ = key(&mut h, &mut ui, keys::key(Named::Escape));
+    assert!(plays(&key(&mut h, &mut ui, keys::key(Named::Space))));
+    assert!(plays(&key(&mut h, &mut ui, keys::key(Named::Space))));
+
+    let number = ui
+        .find(page_scope(h.screen.view()), "0.0 dB")
+        .expect("the take's level in the inspector")
+        .bounds();
+    ui.point_at(number.center());
+    let now = std::time::Instant::now();
+    for (event, after) in [
+        (live_ui::press(), 0),
+        (live_ui::release(), 40),
+        (live_ui::press(), 150),
+        (live_ui::release(), 190),
+    ] {
+        let at = now + std::time::Duration::from_millis(after);
+        handled_at(at, || key(&mut h, &mut ui, event));
+    }
+    let mut typed: Vec<Message> = Vec::new();
+    for event in keys::typed("-6 dB") {
+        typed.extend(key(&mut h, &mut ui, event));
+    }
+    assert!(!plays(&typed), "{typed:?}");
+    let _ = key(&mut h, &mut ui, keys::key(Named::Enter));
+    let volume = h.track("t1").volume;
+    assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
+}
+
+/// Escape takes the ring away first; the page's is the next.
+#[test]
+fn escape_is_the_rings_before_it_is_the_clips() {
+    let (mut h, clip) = clip_selected();
+    let mut ui = LiveUi::new(h.size);
+    let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+    let _ = key(&mut h, &mut ui, keys::key(Named::Escape));
+    assert_eq!(h.vm().selected_clip_id(), Some(clip.as_str()));
+    let _ = key(&mut h, &mut ui, keys::key(Named::Escape));
+    assert_eq!(h.vm().selected_clip_id(), None);
+}
+
+// The bar under the timeline took the pointer alone.
+#[test]
+fn the_keys_scroll_the_timeline_on_its_bar() {
+    let mut h = Harness::open(Setup::default());
+    h.send(Message::ZoomView {
+        factor: 0.25,
+        anchor: 0.0,
+    });
+    let mut ui = LiveUi::new(h.size);
+    let view = |h: &Harness| {
+        let at = |p: &PlaybackController, h: &dyn PlaybackHost| {
+            (p.view_start_ms(h), p.view_span_ms(h), p.extent_ms(h))
+        };
+        h.screen.vm.with_playback(at)
+    };
+    let (start, span, extent) = view(&h);
+    assert!(start == 0 && extent > 2 * span, "{start} {span} {extent}");
+    for _ in 0..200 {
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+        let ring = ring(|operation| ui.operate(page_scope(h.screen.view()), operation));
+        if ring.is_some_and(|ring| ring.height < 20.0 && ring.width > 300.0) {
+            break;
+        }
+    }
+    for (named, to) in [
+        (Named::ArrowRight, span / 10),
+        (Named::PageUp, span / 10 + span),
+        (Named::ArrowLeft, span),
+        (Named::End, extent - span),
+        (Named::Home, 0),
+    ] {
+        let _ = key(&mut h, &mut ui, keys::key(named));
+        assert!((view(&h).0 - to).abs() <= 1, "{named:?}: {:?}", view(&h));
+    }
 }
 
 // A focused field's keys are its own: Space types, and Escape, the

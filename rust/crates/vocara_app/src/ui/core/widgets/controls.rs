@@ -18,13 +18,16 @@
 //! | Section label | `cap_label` (sentence case, 11 px semibold) | |
 //! | Fader and meters (mixer) | [`draw_fader`], [`draw_meter`] | 22 px column, 4 px meters |
 //!
-//! Every button here is an iced `button` whose style sets its fill and its
-//! text colour by status; its label and icon take that colour (they set
-//! none of their own, [`line_icon_inherit`]), so the hover reaches both at
-//! once. Outlines are iced borders, which iced draws inside the box: the
-//! inset 1 px outline `DESIGN.md` asks for, taking no room. Icon-only
-//! buttons take a tooltip ([`IconButton::tooltip`]); iced has no
-//! accessibility tree, so the tooltip is the label a pointer user reads.
+//! Every button here is the app's `button`, which Tab reaches as a click
+//! does (`focus_ring`), and the slider, the fader and the knob take the arrow
+//! keys there: what is made from them is used from the keyboard as it is.
+//! A button's style sets its fill and its text colour by status; its label
+//! and icon take that colour (they set none of their own,
+//! [`line_icon_inherit`]), so the hover reaches both at once. Outlines are
+//! iced borders, which iced draws inside the box: the inset 1 px outline
+//! `DESIGN.md` asks for, taking no room. Icon-only buttons take a tooltip
+//! ([`IconButton::tooltip`]); iced has no accessibility tree, so the tooltip
+//! is the label a pointer user reads.
 //!
 //! Behaviour (what a press does, menus, drags) stays with the callers: the
 //! pop-up button only looks like one; the menu it opens is its caller's.
@@ -36,7 +39,7 @@ use std::time::Instant;
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::widget::canvas::{self, gradient, Frame, Geometry, Gradient, Path, Stroke};
-use iced::widget::{button, canvas as canvas_widget, container, row, stack, Space};
+use iced::widget::{canvas as canvas_widget, container, row, stack, Space};
 use iced::{
     mouse, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow,
     Size, Theme, Vector,
@@ -53,6 +56,7 @@ use super::studio_text::studio_text;
 use super::typed_value::Ask;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 
 /// What an icon button shows: a line glyph (the design's own set) or a
 /// glyph of the Lucide font.
@@ -952,6 +956,7 @@ impl<'a, M: Clone + 'a> From<Segmented<'a, M>> for Element<'a, M> {
                 .padding(Padding::from([0, 10]))
                 .height(inner)
                 .on_press_maybe((!on).then_some(message))
+                .current(on)
                 .style(move |_, status| {
                     if on {
                         styled(
@@ -2482,6 +2487,32 @@ mod tests {
             Studio::SEGMENT_SELECTED
         ));
         assert!(near(window.pixel(Point::new(1.0, 11.0)), Studio::SEGMENTED));
+    }
+
+    // The segment a key chose was no button any more: the ring went off it,
+    // and the next Space was the page's.
+    #[test]
+    fn a_segment_chosen_from_the_keyboard_keeps_the_ring() {
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+        use iced::keyboard::key::Named;
+
+        let on = std::cell::Cell::new(1);
+        let options = [(1u8, "Backing track"), (2u8, "Original")];
+        let view = || page_scope(segmented(&options, on.get(), Msg::Pick));
+        let mut window = Window::new(Size::new(300.0, 40.0), view);
+        let first = window.to(key(Named::Tab)).expect("the segment that is on");
+        let second = window.to(key(Named::Tab)).expect("the other");
+        assert!(second.x > first.x);
+        assert_eq!(window.does(key(Named::Space)), [Msg::Pick(2)]);
+        on.set(2);
+        assert_eq!(window.does(key(Named::Space)), [], "it is on");
+        // (Drawn bolder, it is a hair wider.)
+        let near = |ring: Option<Rectangle>, x: f32| ring.is_some_and(|r| (r.x - x).abs() < 2.0);
+        let ring = window.ring();
+        assert!(near(ring, second.x), "{ring:?}");
+        let ring = window.to(key(Named::Tab));
+        assert!(near(ring, first.x), "and round: {ring:?}");
     }
 
     #[test]

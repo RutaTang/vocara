@@ -280,6 +280,14 @@ Line height 16 px for 11–12 px text unless noted.
 - **Text fields**: 28 px (single line), radius 6, `INSET` `#0F0F12` with an
   inset outline; focused outline `ACCENT` at 60 %; 12 px text; placeholder
   `TEXT_FAINT`.
+- **Keyboard ring** (`focus_ring`): what Tab or the arrow keys have come to
+  is outlined 2 px in `ACCENT_BRIGHT`, 1 px clear of it, following its
+  corners (along the inside of a menu's row); a text field shows its own
+  focused outline instead. It shows for the keyboard alone: a press of the
+  pointer or Escape takes it away. Space and Return press what has it; arrow
+  keys take a value one fine step, Shift or Page Up and Page Down a coarse
+  one, Home and End to its ends. A new control is made from `controls` and
+  `widgets::button`, or wrapped in `focus_ring::stop`.
 - **Lyrics**: rows of a 34 px time column (10 px tabular) and 13 px text
   with a 20 px line; the current line `#24242A` background radius 6, text
   white medium, its time `ACCENT_BRIGHT`; sung lines `TEXT_FAINT`, upcoming

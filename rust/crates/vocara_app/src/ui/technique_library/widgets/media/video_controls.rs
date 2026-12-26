@@ -114,22 +114,27 @@
 //! - The position text is Inter 12 at line height 1, its glyphs placed in
 //!   the line as cosmic-text centres them, under a pixel below Flutter's
 //!   proportional leading.
-//! - Nothing here can take Tab's focus (iced has no focus traversal), so
-//!   the buttons' focus highlight and the slider's own arrow keys (when
-//!   Tab had focused it) do not exist.
+//! - What Tab reaches (`focus_ring`) is the play/pause button, the volume
+//!   button, the seek bar and the fullscreen button, in that order, whether
+//!   they show or not: the ring coming to one shows them, and they stay for
+//!   as long as it does. Its arrow keys seek and set the volume by as much as
+//!   the shortcuts do.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::text::{self as core_text, Renderer as _};
-use iced::advanced::widget::{tree, Tree};
+use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
 use iced::border::Radius;
 use iced::time::Instant;
 use iced::widget::canvas::{self, path::Arc, Frame, Path, Stroke};
+use iced::widget::Space;
 use iced::{
     gradient, keyboard, mouse, window, Background, Border, Color, Element, Event, Length, Pixels,
     Point, Radians, Rectangle, Renderer, Shadow, Size, Theme,
@@ -141,6 +146,7 @@ use crate::ui::core::material_icons::{self, MaterialIcon};
 use crate::ui::core::motion::{Controller, Curve, Implicit};
 use crate::ui::core::theme::{faded, font, Studio};
 use crate::ui::core::widgets::confirm_dialog::settle;
+use crate::ui::core::widgets::focus_ring::{self, stop, Step, Steps};
 use crate::ui::core::widgets::gesture::{pointer, CLICK_SLOP, DRAG_SLOP, DRIFT_SLOP};
 use crate::ui::core::widgets::opacity_layer::Effects as _;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
@@ -261,6 +267,12 @@ pub const VOLUME_THUMB_SIZE: f32 = 12.0;
 
 /// A wheel step over the volume button.
 pub const VOLUME_STEP: f64 = 5.0;
+
+/// How far an arrow key takes the clip while the seek bar has the keyboard's
+/// ring, and one with ⇧: as far as ← and → do without it, and J and I. (On
+/// the audio player's, too.)
+pub const SEEK_STEP: Duration = Duration::from_secs(2);
+pub const SEEK_FAR: Duration = Duration::from_secs(10);
 
 /// The position text's size.
 pub const POSITION_TEXT_SIZE: f32 = 12.0;
@@ -550,6 +562,29 @@ impl Button {
     }
 }
 
+/// What the keyboard stops on, in the order of [`VideoControls::stops`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopAt {
+    Button(Button),
+    Seek,
+}
+
+impl StopAt {
+    const ALL: [StopAt; 4] = [
+        StopAt::Button(Button::Play),
+        StopAt::Button(Button::Volume),
+        StopAt::Seek,
+        StopAt::Button(Button::Fullscreen),
+    ];
+
+    fn rect(self, g: &Geometry) -> Rectangle {
+        match self {
+            StopAt::Button(button) => button.rect(g),
+            StopAt::Seek => g.seek,
+        }
+    }
+}
+
 fn target(g: &Geometry, at: Point, mounted: bool) -> Option<Target> {
     if !g.bounds.contains(at) {
         return None;
@@ -768,6 +803,8 @@ struct State {
     shift: bool,
     /// Where the pointer last moved to.
     cursor: Option<Point>,
+    /// What of it has the keyboard's ring.
+    ringed: Option<StopAt>,
 }
 
 impl State {
@@ -789,6 +826,7 @@ impl State {
             buttons: 0,
             shift: false,
             cursor: None,
+            ringed: None,
         }
     }
 
@@ -834,32 +872,119 @@ pub struct VideoControls<'a, M> {
     playback: Playback,
     fullscreen: bool,
     enabled: bool,
-    on_command: Box<dyn Fn(Command) -> M + 'a>,
+    on_command: Rc<dyn Fn(Command) -> M + 'a>,
+    /// What the keyboard stops on, over what is drawn there
+    /// ([`StopAt::ALL`]).
+    stops: Vec<Element<'a, M>>,
+    /// The button a key has pressed.
+    asked: Rc<Cell<Option<Button>>>,
 }
 
 /// The controls showing `playback`, reporting through `on_command`.
-pub fn video_controls<'a, M>(
+pub fn video_controls<'a, M: Clone + 'a>(
     playback: Playback,
     on_command: impl Fn(Command) -> M + 'a,
 ) -> VideoControls<'a, M> {
-    VideoControls {
+    let mut controls = VideoControls {
         playback,
         fullscreen: false,
         enabled: true,
-        on_command: Box::new(on_command),
+        on_command: Rc::new(on_command),
+        stops: Vec::new(),
+        asked: Rc::default(),
+    };
+    controls.stops = controls.stops();
+    controls
+}
+
+impl<'a, M: Clone + 'a> VideoControls<'a, M> {
+    /// What the keyboard stops on, each to be laid out over its control.
+    fn stops(&self) -> Vec<Element<'a, M>> {
+        let one = |at: StopAt| {
+            let mut one = stop(Space::new().width(Length::Fill).height(Length::Fill));
+            if !self.enabled {
+                return one.into();
+            }
+            let on_command = Rc::clone(&self.on_command);
+            if let StopAt::Button(button) = at {
+                let asked = Rc::clone(&self.asked);
+                one = one.radius(BUTTON_RADIUS).press_with(move |shell| {
+                    asked.set(Some(button));
+                    shell.request_redraw();
+                });
+            }
+            match at {
+                StopAt::Button(Button::Volume) => one.steps(Steps::even(
+                    self.playback.volume,
+                    (0.0, FULL_VOLUME),
+                    (VOLUME_STEP, 2.0 * VOLUME_STEP),
+                    move |volume| on_command(Command::SetVolume(volume)),
+                )),
+                StopAt::Seek => one.steps(Steps::new(
+                    self.playback.position.as_secs_f64(),
+                    seek_step(self.playback.duration),
+                    move |to| on_command(Command::Seek(Duration::from_secs_f64(to))),
+                )),
+                StopAt::Button(_) => one,
+            }
+            .into()
+        };
+        StopAt::ALL.into_iter().map(one).collect()
+    }
+
+    /// Whether the pointer reaches them (`IgnorePointer(ignoring: !enabled)`),
+    /// and the keyboard.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self.stops = self.stops();
+        self
+    }
+}
+
+/// Where a key on the seek bar takes the clip, `duration` long: this one's,
+/// and the audio player's.
+pub(super) fn seek_step(duration: Duration) -> impl Fn(f64, Step) -> f64 {
+    let end = duration.as_secs_f64();
+    let (fine, far) = (SEEK_STEP.as_secs_f64(), SEEK_FAR.as_secs_f64());
+    move |at, step| {
+        let to = match step {
+            Step::Up => at + fine,
+            Step::Down => at - fine,
+            Step::FarUp => at + far,
+            Step::FarDown => at - far,
+            Step::Least => 0.0,
+            Step::Most => end,
+        };
+        to.clamp(0.0, end)
     }
 }
 
 impl<M> VideoControls<'_, M> {
+    /// What a press of `button` does.
+    fn press(&self, button: Button, bars: &mut Bars, shell: &mut Shell<'_, M>) {
+        match button {
+            Button::Play => self.publish(shell, Command::PlayOrPause),
+            Button::Volume => self.toggle_mute(&mut bars.volume, shell),
+            Button::Fullscreen => self.publish(shell, Command::ToggleFullscreen),
+        }
+        shell.request_redraw();
+    }
+
+    /// The ring has come to one of the controls, moved to another or gone:
+    /// they show while it is there, and hide a while after.
+    fn follow_ring(&self, state: &mut State, stops: &[Tree], shell: &mut Shell<'_, M>) {
+        let has = |tree: &Tree| tree.state.downcast_ref::<focus_ring::State>().has_ring();
+        let ringed = (stops.iter().position(has)).map(|at| StopAt::ALL[at]);
+        if ringed != state.ringed {
+            state.ringed = ringed;
+            state.show(&self.playback);
+            shell.request_redraw();
+        }
+    }
+
     /// In the fullscreen view (its button shows `fullscreen_exit`).
     pub fn fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
-        self
-    }
-
-    /// Whether the pointer reaches them (`IgnorePointer(ignoring: !enabled)`).
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
         self
     }
 
@@ -929,6 +1054,10 @@ impl<M> VideoControls<'_, M> {
         if std::mem::take(&mut state.restart) {
             state.hide_at = Some(now + CONTROLS_HOVER_DURATION);
         }
+        if state.ringed.is_some() {
+            state.visible = true;
+            state.hide_at = None;
+        }
         if state.hide_at.is_some_and(|at| now >= at) {
             state.hide_at = None;
             state.visible = false;
@@ -970,7 +1099,7 @@ impl<M> VideoControls<'_, M> {
             );
             follow(
                 &mut seek.thumb,
-                if seek.hover || seek.click {
+                if seek.hover || seek.click || state.ringed == Some(StopAt::Seek) {
                     SEEK_BAR_THUMB_SIZE
                 } else {
                     0.0
@@ -1050,6 +1179,7 @@ impl<M> VideoControls<'_, M> {
     /// Hover over the column's parts (their `MouseRegion`s), as the mouse
     /// tracker found it.
     fn track(&self, state: &mut State, g: &Geometry, at: Option<Point>) -> bool {
+        let ringed = state.ringed;
         let Some(bars) = state.bars.as_mut() else {
             return false;
         };
@@ -1077,7 +1207,7 @@ impl<M> VideoControls<'_, M> {
         let over_volume = matches!(
             target,
             Some(Target::Button(Button::Volume) | Target::Strip | Target::Slider)
-        );
+        ) || ringed == Some(StopAt::Button(Button::Volume));
         changed |= bars.volume.hover != over_volume;
         bars.volume.hover = over_volume;
         for button in Button::ALL {
@@ -1119,7 +1249,7 @@ fn animating(state: &State, now: Instant) -> bool {
     })
 }
 
-impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
+impl<M: Clone> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -1132,13 +1262,44 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
         tree::State::new(State::new())
     }
 
+    fn children(&self) -> Vec<Tree> {
+        self.stops.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.stops);
+    }
+
     fn layout(
         &mut self,
-        _tree: &mut Tree,
-        _renderer: &Renderer,
+        tree: &mut Tree,
+        renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::Node::new(limits.max())
+        let size = limits.max();
+        // (None of them is on the strip or past it.)
+        let g = geometry(Rectangle::with_size(size), VOLUME_STRIP_LEAD);
+        let stops = self.stops.iter_mut().zip(&mut tree.children);
+        let nodes = StopAt::ALL.into_iter().zip(stops);
+        let nodes = nodes.map(|(at, (stop, tree))| {
+            let over = at.rect(&g);
+            let limits = layout::Limits::new(Size::ZERO, over.size());
+            (stop.as_widget_mut().layout(tree, renderer, &limits)).move_to(over.position())
+        });
+        layout::Node::with_children(size, nodes.collect())
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let stops = self.stops.iter_mut().zip(&mut tree.children);
+        for ((stop, tree), layout) in stops.zip(layout.children()) {
+            (stop.as_widget_mut()).operate(tree, layout, renderer, operation);
+        }
     }
 
     fn update(
@@ -1147,13 +1308,23 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let stops = self.stops.iter_mut().zip(&mut tree.children);
+        for ((stop, tree), layout) in stops.zip(layout.children()) {
+            (stop.as_widget_mut()).update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
         let state = tree.state.downcast_mut::<State>();
+        self.follow_ring(state, &tree.children, shell);
+        if let (Some(button), Some(bars)) = (self.asked.take(), state.bars.as_mut()) {
+            self.press(button, bars, shell);
+        }
         let now = state.now.unwrap_or_else(Instant::now);
         let g = geometry(bounds, state.strip(now));
         // IgnorePointer: out of the pointer's reach.
@@ -1331,12 +1502,7 @@ impl<M> Widget<M, Theme, Renderer> for VideoControls<'_, M> {
                 }
                 if let Some(press) = bars.press.take() {
                     bars.ink[press.button.index()].pressed = false;
-                    match press.button {
-                        Button::Play => self.publish(shell, Command::PlayOrPause),
-                        Button::Volume => self.toggle_mute(&mut bars.volume, shell),
-                        Button::Fullscreen => self.publish(shell, Command::ToggleFullscreen),
-                    }
-                    shell.request_redraw();
+                    self.press(press.button, bars, shell);
                 }
                 let volume = &mut bars.volume;
                 if let Some(press) = volume.press {
@@ -1652,7 +1818,7 @@ fn draw_spinner(renderer: &mut Renderer, g: &Geometry, elapsed: Duration) {
     renderer.draw_geometry(frame.into_geometry());
 }
 
-impl<'a, M: 'a> From<VideoControls<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<VideoControls<'a, M>> for Element<'a, M> {
     fn from(controls: VideoControls<'a, M>) -> Self {
         Element::new(controls)
     }

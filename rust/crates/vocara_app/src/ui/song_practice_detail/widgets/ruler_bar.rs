@@ -43,15 +43,21 @@
 //! handle lay under the playhead's marker at 0:00, where a practice opens,
 //! so a drag on the marker moved the hidden loop edge and the playhead
 //! stayed put; turning Loop on later started the loop mid-song.)
+//!
+//! From the keyboard (`focus_ring`) the ruler is the playhead's slider, and
+//! each edge of the loop, while it shows, one of its own ([`keys`]).
 
 use std::time::Duration;
 
 use iced::widget::canvas::{self, Geometry, Path, Stroke};
-use iced::widget::{canvas as canvas_widget, column, container, row, stack, Space};
+use iced::widget::{
+    canvas as canvas_widget, column, container, pin, responsive, row, stack, Space,
+};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use vocara_model::util::dart_num::{clamp_f64, round_to_i64};
 
-use crate::ui::core::theme::{alpha, fill, Studio};
+use crate::ui::core::theme::{alpha, fill, radius, Studio};
+use crate::ui::core::widgets::focus_ring::{stop, Steps};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::waveform_painter::{
@@ -79,6 +85,11 @@ pub use super::track_row::{TIMELINE_H_MARGIN, TRACK_HEADER_W};
 /// How far a press may stray from where it went down and still be a tap
 /// (`kTouchSlop`, the tap recognizer's slop).
 pub const TAP_SLOP: f32 = 18.0;
+
+/// How far an arrow key moves the playhead, and one with ⇧, in seconds; and an
+/// edge of the loop, which is set more finely.
+const PLAYHEAD_STEPS: (f64, f64) = (1.0, 10.0);
+const LOOP_STEPS: (f64, f64) = (0.1, 1.0);
 
 /// What the ruler asks of the detail view model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +279,7 @@ pub fn ruler_bar<'a>(ruler: RulerBar) -> Element<'a, Message> {
         canvas_widget(Marker { ruler })
             .width(Length::Fill)
             .height(Length::Fill),
+        keys(ruler),
     ];
     let bar = container(row![corner, container(lane).width(Length::Fill).clip(true)])
         .width(Length::Fill)
@@ -284,6 +296,54 @@ pub fn ruler_bar<'a>(ruler: RulerBar) -> Element<'a, Message> {
     .height(RULER_HEIGHT)
     .style(fill(RULER_BACKGROUND))
     .into()
+}
+
+/// What the keyboard stops on, over the ticks: all of them for the playhead,
+/// then each of the loop's handles where it is, or at the edge it lies past.
+fn keys<'a>(ruler: RulerBar) -> Element<'a, Message> {
+    let secs = |ms: i64| ms as f64 / 1000.0;
+    let seen = ruler.view_start_ms + ruler.timeline_duration_ms;
+    let end = if ruler.song_end_ms > 0 {
+        ruler.song_end_ms
+    } else {
+        seen
+    };
+    let all = Space::new().width(Length::Fill).height(Length::Fill);
+    let playhead = stop(all).steps(Steps::even(
+        ruler.position.as_secs_f64(),
+        (0.0, secs(end)),
+        PLAYHEAD_STEPS,
+        |to| Message::Seek(Duration::from_secs_f64(to)),
+    ));
+    if !ruler.loop_enabled {
+        return playhead.into();
+    }
+    let (start, end) = (ruler.loop_start_ms, ruler.loop_end_ms);
+    let latest = seen.max(ruler.song_end_ms).max(end);
+    let handles = responsive(move |size: Size| {
+        let handle = |ms: i64, ends: (i64, i64), message: fn(i64) -> Message| {
+            let (w, wide) = (f64::from(size.width), f64::from(LOOP_HANDLE_WIDTH));
+            let x = x_of(ms, ruler.view_start_ms, ruler.timeline_duration_ms, w) - wide / 2.0;
+            let handle = Space::new().width(LOOP_HANDLE_WIDTH).height(Length::Fill);
+            let steps = Steps::even(
+                secs(ms),
+                (secs(ends.0), secs(ends.1)),
+                LOOP_STEPS,
+                move |to| message(round_to_i64(to * 1000.0)),
+            );
+            pin(stop(handle).radius(radius::SMALL).steps(steps)).x(clamp_f64(
+                x,
+                0.0,
+                (w - wide).max(0.0),
+            ) as f32)
+        };
+        stack![
+            handle(start, (0, end), Message::SetLoopStart),
+            handle(end, (start, latest), Message::SetLoopEnd),
+        ]
+        .into()
+    });
+    stack![playhead, handles].into()
 }
 
 /// How far the song's end line keeps from the ticks' labels.

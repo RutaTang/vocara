@@ -90,10 +90,11 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
+use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, mouse_area, pin, responsive, row,
-    stack, Space,
+    canvas as canvas_widget, center, column, container, mouse_area, pin, responsive, row, stack,
+    Space,
 };
 use iced::{
     keyboard, mouse, touch, widget, window, Border, Color, Element, Event, Length, Padding, Point,
@@ -105,8 +106,10 @@ use vocara_model::util::dart_num::round_to_i64;
 
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
-use crate::ui::core::theme::{alpha, boxed, clip, fill, font, type_scale, Studio};
+use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{icon_button, labelled, msr_button, view_toggle, MsrKind};
+use crate::ui::core::widgets::focus_ring::stop;
 use crate::ui::core::widgets::gesture::{is_double, pointer, tap_time, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -831,14 +834,16 @@ fn header<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
 /// the name's row (the header's top half) renames it (`on_rename`), as in a
 /// DAW, and a right-click opens its menu (`on_menu`). The first click of a
 /// double click selects; elsewhere on the header a double click is two
-/// taps. A press a control in it took (a button, the fader) is no tap.
+/// taps. A press a control in it took (a button, the fader) is no tap. From
+/// the keyboard, Space and Return select it, and F2 renames it.
 pub fn header_taps<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     on_select: M,
     on_rename: M,
     on_menu: M,
 ) -> Element<'a, M> {
-    mouse_area(Wrap::<M, TapState>::new(
+    let (select, rename) = (on_select.clone(), on_rename.clone());
+    let area = mouse_area(Wrap::<M, TapState>::new(
         container(content).width(Length::Fill).height(Length::Fill),
         Box::new(move |state, event, bounds, cursor, shell| match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
@@ -863,8 +868,11 @@ pub fn header_taps<'a, M: Clone + 'a>(
             }
         }),
     ))
-    .interaction(mouse::Interaction::Pointer)
-    .into()
+    .interaction(mouse::Interaction::Pointer);
+    stop(area)
+        .press(vec![select])
+        .key([Named::F2], rename)
+        .into()
 }
 
 /// The armed take's red dot's tooltip (and label): the selected take is
@@ -985,6 +993,7 @@ pub fn track_menu_button<'a, M: Clone + 'a>(on_tap: M) -> Element<'a, M> {
     let glyph = container(line_icon(glyphs::MORE, 14.0, Studio::TEXT_FAINT))
         .center_x(20)
         .center_y(18);
+    let pressed = on_tap.clone();
     let target = Wrap::<M, ()>::new(
         glyph,
         Box::new(move |_, event, bounds, cursor, shell| {
@@ -1001,6 +1010,7 @@ pub fn track_menu_button<'a, M: Clone + 'a>(on_tap: M) -> Element<'a, M> {
             .is_over(bounds)
             .then_some(mouse::Interaction::Pointer)
     }));
+    let target = stop(target).press(vec![pressed]);
     labelled(material_tooltip(target, TRACK_MENU, 6.0), TRACK_MENU)
 }
 
@@ -1304,6 +1314,10 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
                 muted,
                 block_height,
             );
+            // From the keyboard, as a click on it does.
+            let region = stop(region)
+                .radius(radius::SMALL)
+                .press(vec![Message::SelectClip(clip.id.clone())]);
             layers.push(pin(region).x(v.left as f32).y(CLIP_INSET).into());
         }
         // The selected clip's outline again, over the clips after it: one
@@ -1340,7 +1354,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         }
         for note in &track.notes {
             let at = note_box(note_x(note.position_ms, dur, view_start, width), size);
-            layers.push(pin(note_marker()).x(at.x).y(at.y).into());
+            let marker = stop(note_marker()).press(vec![Message::EditNote(note.id.clone())]);
+            layers.push(pin(marker).x(at.x).y(at.y).into());
         }
         layers.push(
             canvas_widget(PlayheadPainter {
@@ -1551,7 +1566,8 @@ fn forming_clip<'a>(painter: LiveWaveformPainter, width: f32, height: f32) -> El
 }
 
 /// `_NoteMarker`: a 5 px `TEXT_PRIMARY` diamond centred in a 16 px box (the
-/// lane's input opens the note on a tap).
+/// lane's input opens the note on a tap, as Space and Return do while it has
+/// the keyboard's ring).
 fn note_marker<'a>() -> Element<'a, Message> {
     canvas_widget(Diamond).width(16).height(16).into()
 }

@@ -40,9 +40,10 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ui::core::text;
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::waveform_painter::mark_time_phrase;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, center, column, container, row, stack, Space};
+use iced::widget::{center, column, container, row, stack, Space};
 use iced::{
     keyboard, widget, Background, Border, Color, Element, Event, Length, Padding, Pixels, Shadow,
     Task,

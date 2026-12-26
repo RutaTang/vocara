@@ -45,7 +45,7 @@ use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{button, center, column, container, row, stack, Column, Space};
+use iced::widget::{center, column, container, row, stack, Column, Space};
 use iced::{
     keyboard, mouse, widget, Element, Event, Length, Padding, Pixels, Rectangle, Renderer, Size,
     Task, Theme, Vector,
@@ -55,6 +55,7 @@ use vocara_model::util::name::{NameOrder, Search};
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::confirm_dialog::{self, barrier, settling, Fade};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_traversal::focus_scope;

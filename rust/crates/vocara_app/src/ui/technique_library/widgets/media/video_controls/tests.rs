@@ -545,6 +545,52 @@ fn the_volume_button_mutes_restores_and_from_zero_goes_full() {
     assert_eq!(sent, vec![Command::SetVolume(FULL_VOLUME)]);
 }
 
+// Nothing here took the keyboard's focus: a video was played, sought and
+// silenced from the keyboard by its shortcuts alone, over the video.
+#[test]
+fn the_keyboard_uses_the_controls_which_show_while_it_does() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+
+    let p = halfway();
+    let mut window = Window::new(WINDOW, || page_scope(view(p)));
+    let shows = |window: &Window<_>| is_white(window.frames.pixel(SHOWN_PROBE));
+    assert!(!shows(&window));
+    // Play, the volume, the seek bar and fullscreen, as they lie.
+    let play = window.to(key(Named::Tab)).expect("play");
+    assert!(play.contains(PLAY), "{play:?}");
+    window.wait(200 * MS);
+    assert!(shows(&window), "the ring brings them up");
+    window.wait(s(10));
+    window.wait(200 * MS);
+    assert!(shows(&window), "for as long as it is there");
+    assert_eq!(window.does(key(Named::Space)), [Command::PlayOrPause]);
+    let volume = window.to(key(Named::Tab)).expect("the volume");
+    assert!(volume.contains(VOLUME), "{volume:?}");
+    let up = window.does(key(Named::ArrowUp));
+    assert_eq!(up, [Command::SetVolume(85.0)]);
+    let far = window.does(key(Named::PageDown));
+    assert_eq!(far, [Command::SetVolume(70.0)]);
+    let muted = window.does(key(Named::Enter));
+    assert_eq!(muted, [Command::SetVolume(0.0)]);
+    let seek = window.to(key(Named::Tab)).expect("the seek bar");
+    assert!(seek.contains(on_seek_bar(0.5)), "{seek:?}");
+    let on = window.does(key(Named::ArrowRight));
+    assert_eq!(on, [Command::Seek(s(5) + SEEK_STEP)]);
+    let ends = window.all(&[key(Named::Home), key(Named::PageUp), key(Named::End)]);
+    assert_eq!(ends.last(), Some(&Command::Seek(s(10))));
+    assert!(ends.contains(&Command::Seek(s(0))), "{ends:?}");
+    let fullscreen = window.to(key(Named::Tab)).expect("fullscreen");
+    assert!(fullscreen.contains(FULLSCREEN), "{fullscreen:?}");
+    let pressed = window.does(key(Named::Space));
+    assert_eq!(pressed, [Command::ToggleFullscreen]);
+    // The ring gone, they go a while after.
+    assert_eq!(window.to(key(Named::Escape)), None);
+    window.wait(s(4));
+    window.wait(200 * MS);
+    assert!(!shows(&window));
+}
+
 #[test]
 fn the_mute_goes_with_the_bars() {
     let t0 = Instant::now();

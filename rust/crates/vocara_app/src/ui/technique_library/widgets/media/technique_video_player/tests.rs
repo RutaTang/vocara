@@ -113,11 +113,30 @@ fn the_player_is_created_on_the_first_play_and_opens_playing() {
     assert!(built[0].disposed(), "released with the widget");
 }
 
+/// What Space does on the poster, where Tab goes to it.
+fn pressed(video: &TechniqueVideoPlayer, play_blocked: bool) -> Vec<Message> {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let view = || page_scope(container(video.view(play_blocked)));
+    let mut window = Window::new(Size::new(1024.0, 400.0), view);
+    window.does(key(Named::Tab));
+    window.does(key(Named::Space))
+}
+
+#[test]
+fn a_key_plays_the_poster_as_a_click_does() {
+    let video = TechniqueVideoPlayer::new(CLIP);
+    assert_eq!(pressed(&video, false), [Message::Play]);
+}
+
 #[test]
 fn a_blocked_poster_takes_no_input() {
     let players = FakeMediaPlayers::new();
     let mut video = TechniqueVideoPlayer::new(CLIP);
     assert!(clicked(&video, true, POSTER).is_empty());
+    assert!(pressed(&video, true).is_empty());
     video.update(Message::Play, &players, true);
     assert!(players.built().is_empty());
 }

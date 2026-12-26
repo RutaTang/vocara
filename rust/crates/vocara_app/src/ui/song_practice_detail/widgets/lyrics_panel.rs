@@ -79,8 +79,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Geometry};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, hover, responsive, row, stack,
-    Column, Space,
+    canvas as canvas_widget, center, column, container, hover, responsive, row, stack, Column,
+    Space,
 };
 use iced::{
     keyboard, mouse, widget, Border, Color, Element, Event, Length, Padding, Pixels, Point,
@@ -95,10 +95,12 @@ use vocara_model::util::format::format_clock_ms;
 use crate::ui::core::icons::Icon;
 use crate::ui::core::motion::{Curve, Implicit};
 use crate::ui::core::theme::{self, alpha, boxed, fill, font, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{
     icon_button, labelled, primary_button, secondary_button, tab, tab_strip, TabSize,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::stop;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::{keyed, keyed_in_place};
@@ -1223,6 +1225,7 @@ fn bare<'a>(
     button(content)
         .padding(0)
         .style(theme::bare_button)
+        .ring_radius(theme::radius::WELL)
         .on_press(on_press)
 }
 
@@ -2024,6 +2027,7 @@ fn sync_line<'a>(
         .padding(0)
         .width(Length::Fill)
         .style(theme::bare_button)
+        .ring_radius(theme::radius::WELL)
         .on_press(Message::StampLyricAt(i));
     container(line).width(Length::Fill).id(id).into()
 }
@@ -2378,13 +2382,15 @@ fn technique_tile<'a>(
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and
 /// release over `content` that nothing inside it took (a button within)
-/// reports `messages`, in order; a right press, `on_menu`.
+/// reports `messages`, in order, as do Space and Return while it has the
+/// keyboard's ring; a right press, `on_menu`.
 fn tap_area<'a>(
     content: Element<'a, Message>,
     messages: Vec<Message>,
     on_menu: Message,
 ) -> Element<'a, Message> {
-    Wrap::<Message, bool>::new(
+    let pressed_by_key = messages.clone();
+    let area = Wrap::<Message, bool>::new(
         content,
         Box::new(move |pressed, event, bounds, cursor, shell| match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -2414,8 +2420,8 @@ fn tap_area<'a>(
         cursor
             .is_over(bounds)
             .then_some(mouse::Interaction::Pointer)
-    }))
-    .into()
+    }));
+    stop(area).press(pressed_by_key).into()
 }
 
 // -------------------------------------------------------------- Focus view

@@ -16,12 +16,13 @@ use std::time::Duration;
 
 use crate::ui::core::text;
 use iced::alignment::Vertical;
-use iced::widget::{button, container, row};
+use iced::widget::{container, row};
 use iced::{Color, Element, Length};
 
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
+use crate::ui::core::widgets::button::button;
 
 /// The look of a [`StudioButton`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -187,7 +188,8 @@ impl<'a, M: Clone + 'a> From<StudioButton<M>> for Element<'a, M> {
             .width(width)
             .padding([0, 12])
             .on_press_maybe(enabled.then_some(b.on_tap))
-            .style(bare_button);
+            .style(bare_button)
+            .ring_radius(RADIUS);
         // The decoration animates behind the button (the pointer over it is
         // the `MouseRegion`'s hover).
         animated_container(tap, ANIMATION)

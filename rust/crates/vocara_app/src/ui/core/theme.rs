@@ -19,9 +19,10 @@
 //! its counterpart (not iced's `scale_alpha`, which multiplies).
 
 use crate::ui::core::text;
+use crate::ui::core::widgets::button;
 use iced::border::Radius;
 use iced::font::{Family, Weight};
-use iced::widget::{button, container, scrollable, text_input};
+use iced::widget::{container, scrollable, text_input};
 use iced::{Background, Border, Color, Font, Padding, Shadow, Theme, Vector};
 
 /// The design system's colour tokens (`rust/DESIGN.md`, Colour tokens):

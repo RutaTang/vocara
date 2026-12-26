@@ -57,7 +57,7 @@ use iced::border::Radius;
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, Column, Space,
+    canvas as canvas_widget, center, column, container, responsive, row, Column, Space,
 };
 use iced::{
     mouse, Background, Color, Element, Event, Length, Padding, Pixels, Point, Rectangle, Renderer,
@@ -83,6 +83,7 @@ use super::voice_profile_view::RANGE_SHARE;
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{
     icon_button, labelled, msr_button, popup_button, thin_slider, MsrKind, PARAMETER_LABEL_WIDTH,

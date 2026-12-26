@@ -392,6 +392,31 @@ impl Frames {
         (more, messages)
     }
 
+    /// The cursor `view`, as the last frame left it, asks for with the
+    /// pointer at each of `points`.
+    pub fn interactions<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        points: impl IntoIterator<Item = Point>,
+    ) -> Vec<(Point, mouse::Interaction)> {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
+        let mut asked = Vec::new();
+        for at in points {
+            let cursor = mouse::Cursor::Available(at);
+            let (renderer, clipboard) = (&mut self.renderer, &mut clipboard::Null);
+            let (state, _) = ui.update(&[], cursor, renderer, clipboard, &mut Vec::new());
+            if let user_interface::State::Updated {
+                mouse_interaction, ..
+            } = state
+            {
+                asked.push((at, mouse_interaction));
+            }
+        }
+        self.cache = ui.into_cache();
+        asked
+    }
+
     /// Runs `operation` over `view`, as the last frame left it.
     pub fn operate<'a, M>(
         &mut self,

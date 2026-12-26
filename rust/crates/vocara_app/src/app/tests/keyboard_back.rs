@@ -22,7 +22,7 @@ use crate::ui::technique_library::widgets::technique_detail_screen::{LineField, 
 /// second between one thing they do and the next.
 pub(super) struct User {
     pub(super) screen: Screen,
-    at: Instant,
+    pub(super) at: Instant,
 }
 
 impl User {

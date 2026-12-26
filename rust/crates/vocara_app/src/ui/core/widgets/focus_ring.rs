@@ -624,6 +624,9 @@ pub struct State {
     /// have come round yet: two keys in one frame are two steps.
     reached: Option<Vec<f64>>,
     run: Option<Run>,
+    /// Whether something in it had the ring when it last said so
+    /// ([`Stop::on_ring_within`]).
+    within: bool,
 }
 
 impl State {
@@ -635,6 +638,7 @@ impl State {
             radius: radius::CONTROL,
             reached: None,
             run: None,
+            within: false,
         }
     }
 
@@ -667,6 +671,22 @@ impl State {
     pub fn radius(&self) -> f32 {
         self.radius
     }
+}
+
+/// Nothing in `tree` has the ring: what it is for is another thing now, though
+/// its widgets are kept.
+pub fn let_go_in(tree: &Tree) {
+    if tree.tag == tree::Tag::of::<State>() {
+        tree.state.downcast_ref::<State>().let_go();
+    }
+    tree.children.iter().for_each(let_go_in);
+}
+
+/// Whether something in `tree` has the ring.
+fn has_ring_in(tree: &Tree) -> bool {
+    let here =
+        tree.tag == tree::Tag::of::<State>() && tree.state.downcast_ref::<State>().has_ring();
+    here || tree.children.iter().any(has_ring_in)
 }
 
 impl Drop for State {
@@ -751,6 +771,7 @@ pub struct Stop<'a, M> {
     radius: f32,
     tells: Option<Rc<Cell<bool>>>,
     types: Option<Ask>,
+    within: Option<Box<dyn Fn(bool) -> M + 'a>>,
 }
 
 /// `content`, a control, as a stop of the keyboard's (see the module docs):
@@ -767,6 +788,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         radius: radius::CONTROL,
         tells: None,
         types: None,
+        within: None,
     }
 }
 
@@ -830,6 +852,14 @@ impl<'a, M> Stop<'a, M> {
     /// then (an EQ band's readout).
     pub fn tells(mut self, has: Rc<Cell<bool>>) -> Self {
         self.tells = Some(has);
+        self
+    }
+
+    /// `message` says that the ring has come to something in it, and that it
+    /// has gone, for what shows more then (the buttons of a card that show
+    /// under the pointer).
+    pub fn on_ring_within(mut self, message: impl Fn(bool) -> M + 'a) -> Self {
+        self.within = Some(Box::new(message));
         self
     }
 
@@ -1067,6 +1097,14 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
                 (&self.tells, event)
             {
                 has.set(state.enabled && state.has_ring());
+            }
+            if let (Some(message), Event::Window(window::Event::RedrawRequested(_))) =
+                (&self.within, event)
+            {
+                let within = has_ring_in(&tree.children[0]);
+                if std::mem::replace(&mut state.within, within) != within {
+                    shell.publish(message(within));
+                }
             }
             if let Event::Keyboard(key) = event {
                 if !shell.is_event_captured()

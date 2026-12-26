@@ -32,6 +32,7 @@ pub struct Button<'a, M> {
     radius: Option<f32>,
     card: Option<Id>,
     keys: Vec<(Vec<Named>, M)>,
+    current: bool,
 }
 
 /// A button that shows `content` and is disabled until it is told what a
@@ -44,6 +45,7 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         radius: None,
         card: None,
         keys: Vec::new(),
+        current: false,
     }
 }
 
@@ -98,6 +100,15 @@ impl<'a, M: Clone + 'a> Button<'a, M> {
         self
     }
 
+    /// It is the one chosen of several (a segmented control's), if `current`:
+    /// a press does nothing, and it looks disabled to the pointer, but the
+    /// keyboard stops on it as on the others. The ring stays where a key chose
+    /// it, and a second press of that key is not the page's.
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+
     /// It is one of a grid of cards, `id`, which the arrow keys move between
     /// (`focus_traversal::card_grid`).
     pub fn card(mut self, id: impl Into<Id>) -> Self {
@@ -121,6 +132,7 @@ impl<'a, M: Clone + 'a> From<Button<'a, M>> for Element<'a, M> {
             radius,
             card,
             keys,
+            current,
         } = it;
         let radius = radius.or_else(|| {
             let style = style.as_ref()?;
@@ -137,6 +149,8 @@ impl<'a, M: Clone + 'a> From<Button<'a, M>> for Element<'a, M> {
         let mut stop = stop(button);
         if let Some(on_press) = on_press {
             stop = stop.press_with(move |shell| shell.publish(on_press()));
+        } else if current {
+            stop = stop.press_with(|_| {});
         }
         if let Some(radius) = radius {
             stop = stop.radius(radius);

@@ -13,8 +13,7 @@ use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Geometry, Path};
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, mouse_area, opaque, responsive, row, stack,
-    Space,
+    canvas as canvas_widget, column, container, mouse_area, opaque, responsive, row, stack, Space,
 };
 use iced::{
     keyboard, mouse, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
@@ -39,11 +38,13 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::Curve;
 use crate::ui::core::theme::{self, alpha, bare_button, boxed, fill, font, Studio};
 use crate::ui::core::widgets::animated::{animated, animated_container, Decoration};
+use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::click_through::click_through;
 use crate::ui::core::widgets::controls::{
     ghost_button, msr_button, popup_button, secondary_button, segmented, MsrKind,
 };
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::{stop, Step, Steps};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::{just_placed, just_placed_to_destroy};
@@ -1259,8 +1260,7 @@ impl SongPracticeDetailScreen {
         // take runs beyond its end: the practice's alone pinned the thumb at
         // the right end and panned at the wrong rate.
         let extent = self.vm.with_playback(|p, h| p.extent_ms(h));
-        container(row![
-            Space::new().width(TRACK_HEADER_W),
+        let mut bar = stop(
             canvas_widget(Scrollbar {
                 start_ms: view_start,
                 span_ms: span,
@@ -1268,14 +1268,35 @@ impl SongPracticeDetailScreen {
             })
             .width(Length::Fill)
             .height(Length::Fill),
-        ])
-        .height(SCROLLBAR_HEIGHT)
-        .padding(Padding {
-            left: TIMELINE_H_MARGIN,
-            right: TIMELINE_H_MARGIN,
-            ..Padding::ZERO
-        })
-        .into()
+        );
+        // From the keyboard, a tenth of the view at a time, or all of it.
+        if extent > span {
+            let most = (extent - span) as f64;
+            let step = move |at: f64, step: Step| {
+                let to = match step {
+                    Step::Up => at + span as f64 / 10.0,
+                    Step::Down => at - span as f64 / 10.0,
+                    Step::FarUp => at + span as f64,
+                    Step::FarDown => at - span as f64,
+                    Step::Least => 0.0,
+                    Step::Most => most,
+                };
+                to.clamp(0.0, most)
+            };
+            let from = Cell::new(view_start);
+            bar = bar.steps(Steps::new(view_start as f64, step, move |to| {
+                let to = round_to_i64(to);
+                Message::PanView(to - from.replace(to))
+            }));
+        }
+        container(row![Space::new().width(TRACK_HEADER_W), bar])
+            .height(SCROLLBAR_HEIGHT)
+            .padding(Padding {
+                left: TIMELINE_H_MARGIN,
+                right: TIMELINE_H_MARGIN,
+                ..Padding::ZERO
+            })
+            .into()
     }
 }
 
@@ -1629,6 +1650,7 @@ fn hint_row<'a>(
     let tap = button(drop_hint(icon, hint, highlighted))
         .padding(0)
         .style(bare_button)
+        .ring_radius(theme::radius::WELL)
         .width(Length::Fill)
         .on_press(browse);
     let inset = (TRACK_ROW_HEIGHT - DROP_HINT_HEIGHT) / 2.0;

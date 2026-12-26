@@ -127,7 +127,7 @@ use std::time::{Duration, Instant};
 use crate::ui::core::text;
 use iced::alignment::Horizontal;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{button, column, container, row, stack, Column, Space};
+use iced::widget::{column, container, row, stack, Column, Space};
 use iced::{
     Background, Border, Color, Element, Length, Padding, Pixels, Shadow, Task, Theme, Vector,
 };
@@ -138,6 +138,7 @@ use vocara_services::update_check_service::UpdateCheckService;
 use crate::ui::core::motion::{Controller, Curve};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::ink_hover;
+use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
@@ -1088,6 +1089,7 @@ fn package_tile<'a>(
         .padding(0)
         .width(Length::Fill)
         .style(theme::bare_button)
+        .ring_radius(TILE_RADIUS)
         .on_press(Message::Select(index));
     container(ink_hover(row, TILE_HOVER, TILE_RADIUS))
         .width(Length::Fill)

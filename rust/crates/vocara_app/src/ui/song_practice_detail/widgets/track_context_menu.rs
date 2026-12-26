@@ -37,7 +37,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, row, Column, Row, Space};
+use iced::widget::{column, container, row, Column, Row, Space};
 use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
@@ -51,9 +51,11 @@ use super::left_panel::MASTER;
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
+use crate::ui::core::widgets::focus_traversal::{menu_scope, ring_in};
 use crate::ui::core::widgets::gesture::barrier_holds;
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::{key_of, menu_just_placed};
@@ -1371,7 +1373,8 @@ fn color_swatch<'a, M: Clone + 'a>(swatch: Swatch, on_tap: M) -> Element<'a, M> 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum MenuAnchor {
     /// At the last press inside the host: the right-click or tap-down that
-    /// opened it (`details.globalPosition`).
+    /// opened it (`details.globalPosition`), or just below the control whose
+    /// key did.
     #[default]
     Press,
     /// Just below the host's bottom-left corner, `dy` lower
@@ -1448,7 +1451,8 @@ pub fn menu_position(at: Point, menu: Size, window: Size) -> Point {
 /// menu's barrier.
 #[derive(Debug, Default)]
 struct HostState {
-    /// The last press inside the host, from its top-left.
+    /// The last press inside the host, from its top-left: a key's counts as
+    /// one below what has the keyboard's ring.
     press: Option<Vector>,
     /// What lies around the open menu, a tap on which dismisses it.
     barrier: MenuBarrier,
@@ -1570,6 +1574,12 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        let ringed = match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
+                ring_in(&mut self.content, &mut tree.children[0], layout, renderer)
+            }
+            _ => None,
+        };
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -1584,6 +1594,10 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
         // Every press inside counts, the ones a child took too (the ⋯
         // button's tap-down): the last one opened the menu.
         let bounds = layout.bounds();
+        if let Some(at) = ringed {
+            let below = Point::new(at.x, at.y + at.height + MENU_ANCHOR_BELOW_DY);
+            state.press = Some(below - bounds.position());
+        }
         let pressed = match event {
             Event::Mouse(mouse::Event::ButtonPressed(_))
             | Event::Touch(touch::Event::FingerPressed { .. }) => cursor.position_over(bounds),
@@ -1660,7 +1674,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
 impl<'a, M: Clone + 'a> From<MenuHost<'a, M>> for Element<'a, M> {
     fn from(mut host: MenuHost<'a, M>) -> Self {
         let which = host.which;
-        host.menu = host.menu.map(|menu| menu_just_placed(which, menu));
+        host.menu = host
+            .menu
+            .map(|menu| menu_scope(menu_just_placed(which, menu)));
         Element::new(host)
     }
 }

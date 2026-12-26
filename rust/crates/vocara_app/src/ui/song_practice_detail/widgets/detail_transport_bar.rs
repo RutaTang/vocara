@@ -44,7 +44,7 @@ use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, Space};
+use iced::widget::{container, row, Space};
 use iced::{
     mouse, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer,
     Shadow, Size, Theme, Vector,
@@ -53,6 +53,7 @@ use vocara_model::models::song_practice::SongPractice;
 use vocara_model::util::format::format_clock_tenths;
 
 use crate::ui::core::theme::{alpha, boxed, font, height, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{
     group_button, group_toggle, icon_button, labelled, take_toggle, thin_slider, ToolbarGroup,
 };
@@ -444,7 +445,7 @@ pub fn detail_transport_bar<'a>(bar: TransportBar<'a>) -> Element<'a, Message> {
         .align_y(Vertical::Center);
 
     let slots = Arranged::new(
-        vec![left, right.into(), center.into()],
+        vec![left, center.into(), right.into()],
         Size::new(Length::Fill, Length::Fill),
         Box::new(arrange_bar),
     );
@@ -637,7 +638,7 @@ fn title_row<'a, M: 'a>(
     .into()
 }
 
-/// `_BarLayout`, over `[left, right, center]` (Dart's paint order).
+/// `_BarLayout`, over `[left, center, right]`: the order the keyboard goes in.
 fn arrange_bar<M>(
     children: &mut [Element<'_, M>],
     trees: &mut [Tree],
@@ -646,20 +647,20 @@ fn arrange_bar<M>(
 ) -> layout::Node {
     let size = limits.max();
     let loose = |max: Size| layout::Limits::new(Size::ZERO, max);
-    let center = children[2]
+    let center = children[1]
         .as_widget_mut()
-        .layout(&mut trees[2], renderer, &loose(size));
+        .layout(&mut trees[1], renderer, &loose(size));
     let side = Size::new(side_room(size.width, center.size().width), size.height);
     let left = children[0]
         .as_widget_mut()
         .layout(&mut trees[0], renderer, &loose(side));
-    let right = children[1]
+    let right = children[2]
         .as_widget_mut()
-        .layout(&mut trees[1], renderer, &loose(side));
+        .layout(&mut trees[2], renderer, &loose(side));
     let [l, c, r] = bar_layout(size, left.size(), center.size(), right.size());
     layout::Node::with_children(
         size,
-        vec![left.move_to(l), right.move_to(r), center.move_to(c)],
+        vec![left.move_to(l), center.move_to(c), right.move_to(r)],
     )
 }
 

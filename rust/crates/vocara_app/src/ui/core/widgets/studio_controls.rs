@@ -31,7 +31,7 @@ use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{renderer, Renderer as _, Widget};
 use iced::alignment::Horizontal;
 use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
-use iced::widget::{button, canvas as canvas_widget, column, container};
+use iced::widget::{canvas as canvas_widget, column, container};
 use iced::{
     mouse, Background, Border, Color, Element, Event, Font, Length, Point, Rectangle, Renderer,
     Shadow, Size, Theme, Transformation, Vector,
@@ -49,6 +49,7 @@ use super::typed_value::decibels;
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::util::to_string_as_fixed;
 
 // ------------------------------------------------------------------ pan knob
@@ -819,6 +820,7 @@ pub fn studio_toggle<'a, M: Clone + 'a>(
     button(track)
         .padding(0)
         .style(bare_button)
+        .ring_radius(10.0)
         .on_press(on_changed(!value))
         .into()
 }
@@ -895,6 +897,7 @@ impl<'a, M: Clone + 'a> From<StudioRoundButton<M>> for Element<'a, M> {
         button(face)
             .padding(0)
             .style(bare_button)
+            .ring_radius(size / 2.0)
             .on_press_maybe(b.on_tap)
             .into()
     }

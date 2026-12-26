@@ -128,8 +128,8 @@ pub fn focus_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a,
 
 /// `content`, a menu, as a focus scope: ↑ and ↓ move among its rows, and →
 /// and ← where some lie side by side (the colour swatches), Home and End to
-/// the first and the last. Come up from the keyboard, it has the ring on its
-/// first row at once.
+/// the first and the last. Come up from the keyboard, it has the ring at once,
+/// on its current row or its first.
 pub fn menu_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     scope(content, Kind::Menu)
 }
@@ -171,6 +171,10 @@ struct ScopeState {
 /// has not ended ends here.
 struct ScopeEnd;
 
+/// Marks the row of a menu that comes next as its current one: an operation
+/// scrolls it into view as the menu opens, and the ring comes up on it.
+pub struct CurrentRow;
+
 /// One of what is in a scope.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Item {
@@ -187,6 +191,8 @@ struct Item {
 #[derive(Default)]
 struct Survey {
     items: Vec<Item>,
+    /// Where a menu's current row is ([`CurrentRow`]).
+    current: Option<usize>,
 }
 
 impl Operation for Survey {
@@ -195,6 +201,10 @@ impl Operation for Survey {
     }
 
     fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if state.is::<CurrentRow>() {
+            self.current = Some(self.items.len());
+            return;
+        }
         let card = state
             .downcast_ref::<focus_ring::State>()
             .is_some_and(|stop| stop.place() == Place::Card);
@@ -608,6 +618,35 @@ pub fn holds_focus<M>(
         .any(|item| item.field && item.focused)
 }
 
+/// Where in `content` (laid out as `layout`) the ring is, if it is there: a
+/// menu that a key opens there hangs from it, as one that a click opens does
+/// from the pointer.
+pub fn ring_in<M>(
+    content: &mut Element<'_, M>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> Option<Rectangle> {
+    if !focus_ring::shows() {
+        return None;
+    }
+    let mut locate = Locate::new(Sought::Ring);
+    let widget = content.as_widget_mut();
+    widget.operate(tree, layout, renderer, &mut locate);
+    locate.found.map(|located| located.shown().around)
+}
+
+/// The menu in `tree` closes, but is kept to open again: nothing in it has the
+/// ring any more, and what had it before the menu has it again, as when a
+/// scope leaves the window.
+pub fn closed(tree: &mut Tree) {
+    if tree.tag == tree::Tag::of::<ScopeState>() {
+        *tree.state.downcast_mut::<ScopeState>() = ScopeState::default();
+    }
+    focus_ring::let_go_in(tree);
+    tree.children.iter_mut().for_each(closed);
+}
+
 /// Moves the focus to what is at `target` in `content`, and shows it.
 fn go<M>(
     content: &mut Element<'_, M>,
@@ -825,9 +864,11 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             });
             if came_from_keys && self.kind == Kind::Menu {
                 let survey = Survey::of(&mut self.content, content, layout, renderer);
-                if let Some(first) = survey.beside(Arrow::First, self.kind, None) {
+                let current = survey.current.filter(|&row| survey.items[row].open);
+                let first = || survey.beside(Arrow::First, self.kind, None);
+                if let Some(row) = current.or_else(first) {
                     let content = (&mut self.content, content);
-                    go(content.0, content.1, layout, renderer, &survey, first, true);
+                    go(content.0, content.1, layout, renderer, &survey, row, true);
                 }
             }
             if came_from_keys | focus_ring::give_back() {
@@ -999,22 +1040,27 @@ pub(crate) mod testing {
             self.all(&events)
         }
 
-        /// Tab, until what is drawn at `at` has the ring.
+        /// Tab, until what is drawn at `at` has the ring: the smallest
+        /// control there, not the row or the card round it.
         pub fn reach<'a, M: 'a>(&mut self, at: Point)
         where
             F: Fn() -> Element<'a, M>,
         {
-            let mut seen = Vec::new();
-            loop {
-                let ring = self.to(focus_ring::testing::key(Named::Tab));
-                let Some(ring) = ring.filter(|ring| !seen.contains(ring)) else {
-                    panic!("Tab goes round {seen:?}, and not to {at:?}");
-                };
-                if ring.contains(at) {
+            let target = stop_at(&self.stops(), at);
+            for _ in 0..200 {
+                self.does(focus_ring::testing::key(Named::Tab));
+                if self.stops()[target].focused {
                     return;
                 }
-                seen.push(ring);
             }
+            panic!("Tab does not come to {at:?}");
+        }
+
+        pub fn stops<'a, M: 'a>(&mut self) -> Vec<Stop>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            stops(|operation| self.frames.operate((self.view)(), operation))
         }
     }
 
@@ -1039,21 +1085,72 @@ pub(crate) mod testing {
     pub fn stops(mut operate: impl FnMut(&mut dyn Operation)) -> Vec<Stop> {
         let mut survey = Survey::default();
         operate(&mut survey);
-        let mut stops = Vec::new();
-        for (at, item) in survey.items.iter().enumerate() {
-            if item.open {
-                let mut locate = Locate::new(Sought::At(at));
-                operate(&mut locate);
+        let places = (0..survey.items.len()).map(|at| Locate::new(Sought::At(at)));
+        let mut each = Each(places.collect());
+        operate(&mut each);
+        let items = survey.items.iter().zip(each.0);
+        items
+            .filter(|(item, _)| item.open)
+            .map(|(item, locate)| {
                 let shown = locate.found.expect("it is there").shown();
-                stops.push(Stop {
+                Stop {
                     drawn: shown.around,
                     clip: shown.clip,
                     field: item.field,
                     focused: item.focused,
-                });
+                }
+            })
+            .collect()
+    }
+
+    /// Which of `stops` is at `at`: the smallest there.
+    pub fn stop_at(stops: &[Stop], at: Point) -> usize {
+        let area = |stop: &Stop| stop.drawn.width * stop.drawn.height;
+        let there = stops.iter().enumerate();
+        let there = there.filter(|(_, stop)| stop.drawn.contains(at));
+        there
+            .min_by(|(_, a), (_, b)| area(a).total_cmp(&area(b)))
+            .unwrap_or_else(|| panic!("no control at {at:?}"))
+            .0
+    }
+
+    /// Several looked for in one go.
+    struct Each(Vec<Locate>);
+
+    impl Operation for Each {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            let into = |locate: &mut Locate| {
+                let view = locate.entering.take();
+                locate.around.extend(view);
+                view.is_some()
+            };
+            let entered: Vec<bool> = self.0.iter_mut().map(into).collect();
+            operate(self);
+            for (locate, entered) in self.0.iter_mut().zip(entered) {
+                if entered {
+                    locate.around.pop();
+                }
             }
         }
-        stops
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content: Rectangle,
+            translation: Vector,
+            state: &mut dyn ScrollableState,
+        ) {
+            for locate in &mut self.0 {
+                locate.scrollable(id, bounds, content, translation, state);
+            }
+        }
+
+        fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+            for locate in &mut self.0 {
+                locate.custom(id, bounds, state);
+            }
+        }
     }
 }
 

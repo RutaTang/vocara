@@ -63,7 +63,7 @@ use iced::border::Radius;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
 use iced::widget::text::Alignment;
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, stack, Row, Space,
+    canvas as canvas_widget, center, column, container, responsive, row, stack, Row, Space,
 };
 use iced::{
     mouse, Background, Border, Color, Element, Length, Padding, Pixels, Point, Rectangle, Renderer,
@@ -86,6 +86,7 @@ use super::pitch_lane::{
 };
 use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};

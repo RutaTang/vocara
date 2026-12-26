@@ -60,7 +60,7 @@ use iced::alignment::Vertical;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, mouse_area, responsive, row, stack, Space,
+    canvas as canvas_widget, column, container, mouse_area, responsive, row, stack, Space,
 };
 use iced::{
     mouse, window, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer,
@@ -77,6 +77,7 @@ use super::track_row::TRACK_HEADER_W;
 use super::voiceprint_view::no_analysis_hint;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, faded, fill, font, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};

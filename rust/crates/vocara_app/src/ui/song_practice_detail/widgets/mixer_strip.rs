@@ -72,8 +72,7 @@ use iced::border::Radius;
 use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, stack, Column,
-    Space,
+    canvas as canvas_widget, center, column, container, responsive, row, stack, Column, Space,
 };
 use iced::{
     mouse, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size,
@@ -91,6 +90,7 @@ use super::track_context_menu::{
 use super::track_row::{bus_auto_color, bus_color, colour_menu, take_color};
 use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{
     draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, Released, FADER_CAP,
     FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
