@@ -289,9 +289,16 @@ pub fn nothing_sung_in(m: &Arc<VoiceMetrics>) -> &'static str {
     }
 }
 
+/// What every tab about the voice says of a take, whose analysis is `m`, that
+/// has none in it anywhere; `None` of one that has.
+pub fn no_voice_in(m: &Arc<VoiceMetrics>) -> Option<&'static str> {
+    let is_voiceless = m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr));
+    is_voiceless.then(|| nothing_sung_in(m))
+}
+
 /// What `said` says of a take ([`nothing_sung_in`]) on a tab that shows the
 /// mic too, and that it does.
-fn or_live(said: &str) -> String {
+pub fn or_live(said: &str) -> String {
     format!("{said}\n{LIVE_HINT}")
 }
 
@@ -562,10 +569,10 @@ fn with_metrics<'a>(
     }
     match src.selected_metrics() {
         // Every tab of a silent take was an empty plot and a row of dashes.
-        Some(m) if m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr)) => {
-            studio_hint(or_live(nothing_sung_in(&m))).into()
-        }
-        Some(m) if m.frames > 0 => build(m, track),
+        Some(m) if m.frames > 0 => match no_voice_in(&m) {
+            Some(said) => studio_hint(or_live(said)).into(),
+            None => build(m, track),
+        },
         _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
     }
 }

@@ -1307,6 +1307,7 @@ fn the_caveat_shows_whole_beside_the_vowel_map_whatever_the_status() {
         Status::NotSung { live: false },
         Status::Resting,
         Status::NoTake,
+        Status::NoVoice("No singing found in this recording."),
         Status::Preparing { live: true },
         Status::Preparing { live: false },
         Status::Unavailable(None),
