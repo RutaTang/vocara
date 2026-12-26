@@ -859,6 +859,8 @@ pub struct StudioMenuItem<M> {
     pub danger: bool,
     /// Renders a divider above this item.
     pub divider: bool,
+    /// The key that does the same without the menu, at the row's end.
+    pub key: Option<&'static str>,
 }
 
 impl<M> StudioMenuItem<M> {
@@ -871,7 +873,13 @@ impl<M> StudioMenuItem<M> {
             selected: false,
             danger: false,
             divider: false,
+            key: None,
         }
+    }
+
+    pub fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -950,7 +958,11 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
             } else {
                 0.0
             };
-            label.max(subtitle) + icon + check
+            let key = it.key.map_or(0.0, |key| {
+                let line = crate::ui::core::widgets::studio_text::line_width;
+                ICON_GAP + line(key, type_scale::LABEL, font::REGULAR)
+            });
+            label.max(subtitle) + icon + check + key
         })
         .fold(0.0f32, f32::max);
     let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
@@ -994,6 +1006,7 @@ fn studio_rows<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>) -> Column<'a, M
             .selected(it.selected);
         entry.icon = it.icon;
         entry.subtitle = it.subtitle;
+        entry.key = it.key;
         rows = rows.push(entry);
     }
     rows
@@ -1066,8 +1079,8 @@ fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, label: &str, on_tap: M) -> El
 /// `_MenuRow` (`DESIGN.md`, Menus): a 26 px row (`HOVER` under the pointer,
 /// radius 4), 8 px in: a 14 px `TEXT_SECONDARY` icon 8 px before the 12 px
 /// label (one line), an 11 px `TEXT_FAINT` subtitle under it (two lines at
-/// most), and an `ACCENT_BRIGHT` check at its end when selected. A danger
-/// row's label and icon are `RECORD_TEXT`; a row that is not enabled is
+/// most), and at its end the key that does the same (11 px `TEXT_FAINT`), if
+/// one does, and an `ACCENT_BRIGHT` check when selected. A danger row's label and icon are `RECORD_TEXT`; a row that is not enabled is
 /// `TEXT_DISABLED` and takes no press.
 pub struct MenuRow<M> {
     icon: Option<Icon>,
@@ -1077,6 +1090,7 @@ pub struct MenuRow<M> {
     danger: bool,
     selected: bool,
     subtitle: Option<String>,
+    key: Option<&'static str>,
 }
 
 impl<M> MenuRow<M> {
@@ -1089,6 +1103,7 @@ impl<M> MenuRow<M> {
             danger: false,
             selected: false,
             subtitle: None,
+            key: None,
         }
     }
 
@@ -1189,6 +1204,14 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             );
         }
         content = content.push(labels);
+        if let Some(key) = r.key {
+            content = content.push(
+                studio_text(key)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(type_scale::LINE))
+                    .color(Studio::TEXT_FAINT),
+            );
+        }
         if r.selected {
             content = content.push(icons::icon(Icon::Check, MENU_ICON, SELECTED_CHECK));
         }

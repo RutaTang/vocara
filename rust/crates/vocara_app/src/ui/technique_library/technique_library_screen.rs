@@ -91,7 +91,7 @@ use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{
-    card_id, card_look, with_card_menu, DELETE, DELETE_KEYS, FILL_HOVERED,
+    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, DELETE_KEYS, FILL_HOVERED, RENAME_KEY,
 };
 use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
@@ -1168,10 +1168,15 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     with_card_menu(
         hover(card, trash),
         vec![
-            StudioMenuItem::new(OPEN, Message::Open(t.id.clone())).icon(Icon::Waypoints),
-            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone())).icon(Icon::Pencil),
+            StudioMenuItem::new(OPEN, Message::Open(t.id.clone()))
+                .icon(Icon::Waypoints)
+                .key("\u{21A9}"),
+            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone()))
+                .icon(Icon::Pencil)
+                .key(RENAME_KEY),
             StudioMenuItem::new(DELETE, delete)
                 .icon(Icon::Trash2)
+                .key(DELETE_KEY)
                 .danger(true),
         ],
     )

@@ -1119,6 +1119,9 @@ fn a_right_click_on_a_card_opens_its_own_menu() {
         ui.point_at(at);
         let _ = ui.simulate(RIGHT_CLICK);
         assert!(ui.find(OPEN).is_ok(), "open at {at:?}");
+        for key in ["\u{21A9}", "F2", "\u{232B}"] {
+            assert!(ui.find(key).is_ok(), "a row names {key}");
+        }
         let row = ui.click(row).expect("the row").bounds().center();
         (ui.into_messages().collect::<Vec<_>>(), row)
     };

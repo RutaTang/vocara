@@ -46,7 +46,7 @@ use iced::{
 };
 
 use super::each::each;
-use super::focus_ring::{even, stop, Step, Steps};
+use super::focus_ring::{self, even, stop, Step, Steps};
 use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
@@ -1202,11 +1202,27 @@ pub struct ThinSlider<'a, M> {
 /// click reset the take offset, a fader or a pan knob, and nothing said so.
 pub const RESET_HINT: &str = "Double-click to reset";
 
+/// The line after that: the arrow keys are a slider's while it has the
+/// keyboard's ring, and not for the pointer being over it, so it says how it
+/// comes by them.
+pub const KEYS_HINT: &str = "Tab to it to use the arrow keys";
+
 /// The tooltip of a slider or knob a double click resets: `tip` (what it
-/// is, the tooltip's first line), then [`RESET_HINT`] on its own line. The
-/// one way every such control says it, a fader's, a knob's or a send's.
+/// is, the tooltip's first line), then [`RESET_HINT`] on its own line and
+/// [`KEYS_HINT`]. The one way every such control says it, a fader's, a knob's
+/// or a send's.
 pub fn with_reset_hint(tip: &str) -> String {
-    format!("{tip}\n{RESET_HINT}")
+    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), KEYS_HINT)
+}
+
+/// `tip`, then `keys` on its own line where Tab goes to controls: with the
+/// system's setting off it would say what is not so.
+pub fn with_keys_hint(tip: &str, keys: &str) -> String {
+    if focus_ring::navigates() {
+        format!("{tip}\n{keys}")
+    } else {
+        tip.to_string()
+    }
 }
 
 /// A thin slider at `value` (0 to 1).
@@ -1289,7 +1305,7 @@ impl<'a, M> ThinSlider<'a, M> {
     }
 
     /// A tooltip reading `tip` (what the slider is), then, when a double
-    /// click resets it, [`RESET_HINT`].
+    /// click resets it, [`RESET_HINT`], and [`KEYS_HINT`].
     pub fn tip(mut self, tip: impl Into<String>) -> Self {
         self.tip = Some(tip.into());
         self
@@ -1327,6 +1343,7 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             (None, Some(_)) => Some(hint.to_string()),
             (tip, None) => tip,
         };
+        let tip = tip.map(|tip| with_keys_hint(&tip, KEYS_HINT));
         let on_change = Rc::new(s.on_change);
         let by_key = on_change.clone();
         s.on_change = Box::new(move |value| on_change(value));
@@ -2636,11 +2653,14 @@ mod tests {
     }
 
     // A double click reset a slider, a fader or a knob, and nothing said
-    // so. Each says it on its tooltip's last line, the same way.
+    // so. Each says it in its tooltip, the same way, and then how the arrow
+    // keys move it, where Tab goes to it.
     #[test]
     fn a_resettable_thin_slider_says_a_double_click_resets_it() {
         use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
-        assert_eq!(with_reset_hint("Volume"), "Volume\nDouble-click to reset");
+        let keys = "\nTab to it to use the arrow keys";
+        let reset = "Volume\nDouble-click to reset";
+        assert_eq!(with_reset_hint("Volume"), format!("{reset}{keys}"));
         let size = Size::new(200.0, 120.0);
         let at = Point::new(100.0, 20.0);
         let view = |reset: bool, tip: bool| -> Element<'static, Msg> {
@@ -2657,13 +2677,24 @@ mod tests {
             size,
             at,
             view(true, true),
-            "Volume\nDouble-click to reset"
+            &format!("{reset}{keys}")
         ));
-        // Untold what it is, it says the reset alone.
-        assert!(tip_reads(size, at, view(true, false), RESET_HINT));
+        // Untold what it is, it says that alone.
+        let untold = format!("{RESET_HINT}{keys}");
+        assert!(tip_reads(size, at, view(true, false), &untold));
         // A slider a double click does not reset says nothing of it.
-        assert!(tip_reads(size, at, view(false, true), "Volume"));
-        assert!(!tip_reads(size, at, view(false, false), RESET_HINT));
+        assert!(tip_reads(
+            size,
+            at,
+            view(false, true),
+            &format!("Volume{keys}")
+        ));
+        assert!(!tip_reads(size, at, view(false, false), &untold));
+        // Where the system keeps Tab to text fields, it names no key.
+        focus_ring::set_navigates(false);
+        assert!(tip_reads(size, at, view(true, true), reset));
+        assert_eq!(with_reset_hint("Volume"), reset);
+        focus_ring::set_navigates(true);
     }
 
     // The inspector's volume: a press a little off the knob's centre jumped

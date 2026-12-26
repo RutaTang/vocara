@@ -1188,6 +1188,9 @@ fn a_studio_menu_grows_to_its_longest_row_up_to_a_cap() {
     ];
     let grown = studio_menu_width(&long, 180.0);
     assert!(grown > 180.0 && grown < STUDIO_MENU_MAX_WIDTH, "{grown}");
+    let keyed = long.map(|item| item.key("F2"));
+    let wider = studio_menu_width(&keyed, 180.0);
+    assert!(wider > grown + 10.0, "room for its key: {wider}");
     let longer = [StudioMenuItem::new("Long ".repeat(40), ())];
     assert_eq!(studio_menu_width(&longer, 180.0), STUDIO_MENU_MAX_WIDTH);
 }

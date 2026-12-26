@@ -171,6 +171,10 @@ pub fn waveform_color(preview: &PracticePreview, source: PreviewSource) -> Color
 pub const RENAME: &str = "Rename\u{2026}";
 pub const DELETE: &str = "Delete\u{2026}";
 
+/// The keys its menu names: they do the same on the card with the ring.
+pub const RENAME_KEY: &str = "F2";
+pub const DELETE_KEY: &str = "\u{232B}";
+
 /// The keys that delete the card with the ring: ⌫, and ⌦ on a keyboard that
 /// has it.
 pub const DELETE_KEYS: [Named; 2] = [Named::Backspace, Named::Delete];
@@ -270,9 +274,12 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
     with_card_menu(
         hover(card, trash),
         vec![
-            StudioMenuItem::new(RENAME, on_rename).icon(Icon::Pencil),
+            StudioMenuItem::new(RENAME, on_rename)
+                .icon(Icon::Pencil)
+                .key(RENAME_KEY),
             StudioMenuItem::new(DELETE, on_delete)
                 .icon(Icon::Trash2)
+                .key(DELETE_KEY)
                 .danger(true),
         ],
     )
@@ -722,7 +729,14 @@ mod tests {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
         ]);
-        assert!(ui.find(DELETE).is_ok(), "open at the click");
+        let delete = ui.find(DELETE).expect("open at the click").bounds();
+        // Each row names the key that does the same without the menu.
+        let rename = ui.find(RENAME).expect("Rename…").bounds();
+        for (row, key) in [(rename, "F2"), (delete, "\u{232B}")] {
+            let key = ui.find(key).expect("its key").bounds();
+            assert!(key.x >= row.x + row.width, "{key:?} after {row:?}");
+            assert!((key.center_y() - row.center_y()).abs() < 1.0);
+        }
         ui.click(RENAME).expect("Rename…");
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Rename]);
 

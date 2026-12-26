@@ -12,7 +12,8 @@
 //! - The ring goes at the next press of the pointer, wherever that comes
 //!   down, and a click gives none.
 //! - Space and Return press what has it; Escape takes it away, where no
-//!   dialog, menu or layer over the page is up, which that key closes.
+//!   dialog, menu or layer over the page is up, which that key closes. A
+//!   slider has nothing to press, so Space there is still the page's: Play.
 //! - Without it a control takes no key at all, so every shortcut of a page
 //!   (Space: Play) stays what it is until a ring shows, and the pointer over
 //!   a control never makes the arrow keys its own.

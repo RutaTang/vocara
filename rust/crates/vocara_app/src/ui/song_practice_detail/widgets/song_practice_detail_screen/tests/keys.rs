@@ -303,6 +303,26 @@ fn space_is_the_rings_while_one_shows_and_a_fields_while_a_value_is_typed() {
     assert!((volume - 0.5012).abs() < 1e-3, "{volume}");
 }
 
+/// A fader is moved with the arrow keys while the song plays, and Space, which
+/// has nothing to press on it, still plays and pauses.
+#[test]
+fn space_plays_while_a_fader_has_the_ring() {
+    let mut h = Harness::open(Setup::default());
+    let mut ui = LiveUi::new(h.size);
+    let mut volume = h.track("t1").volume;
+    for _ in 0..200 {
+        let _ = key(&mut h, &mut ui, keys::key(Named::Tab));
+        let _ = key(&mut h, &mut ui, keys::key(Named::ArrowLeft));
+        if h.track("t1").volume < volume {
+            volume = h.track("t1").volume;
+            break;
+        }
+    }
+    assert!(volume < 1.0, "the take's fader has the ring");
+    assert!(plays(&key(&mut h, &mut ui, keys::key(Named::Space))));
+    assert_eq!(h.track("t1").volume, volume);
+}
+
 /// Escape takes the ring away first; the page's is the next.
 #[test]
 fn escape_is_the_rings_before_it_is_the_clips() {

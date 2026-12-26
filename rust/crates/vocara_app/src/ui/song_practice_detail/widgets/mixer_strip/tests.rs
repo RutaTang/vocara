@@ -1950,7 +1950,7 @@ fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
 // locked one still says why it is locked, and nothing of a reset.
 #[test]
 fn the_monitor_knob_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let tracks = one_take();
     let strip = |allowed| MixerStrip {
@@ -1962,7 +1962,7 @@ fn the_monitor_knob_says_a_double_click_resets_it() {
         ..desk(&tracks, &[], true)
     };
     let at = monitor_knob(&mut simulator(STRIP, strip(true).view()), "50%");
-    let hinted = format!("{MONITOR_TIP}\n{RESET_HINT}");
+    let hinted = with_reset_hint(MONITOR_TIP);
     assert!(tip_reads(STRIP, at, strip(true).view(), &hinted));
     let at = monitor_knob(&mut simulator(STRIP, strip(false).view()), "spkr");
     let why = monitor_lock_message(&strip(false).mic).expect("locked");
@@ -2072,7 +2072,7 @@ fn a_route_reads_its_bus_name_or_the_master() {
 // A double click put a mixer fader back at 0 dB, and nothing said so.
 #[test]
 fn a_mixer_fader_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     use iced::widget::container;
     let fader = |tip: &'static str| -> Element<'static, Message> {
@@ -2096,7 +2096,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
     let at = Point::new(20.0 + FADER_WIDTH / 2.0, 100.0);
     for tip in [FADER_TIP, RECORD_GAIN_TIP] {
         assert!(
-            tip_reads(size, at, fader(tip), &format!("{tip}\n{RESET_HINT}")),
+            tip_reads(size, at, fader(tip), &with_reset_hint(tip)),
             "{tip}"
         );
     }
@@ -2105,12 +2105,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
         .padding(20)
         .height(200)
         .into();
-    assert!(!tip_reads(
-        size,
-        at,
-        meter,
-        &format!("{FADER_TIP}\n{RESET_HINT}")
-    ));
+    assert!(!tip_reads(size, at, meter, &with_reset_hint(FADER_TIP)));
 }
 
 // Such a name lay past its strip's right edge, on the next one's

@@ -1733,7 +1733,7 @@ mod tests {
     // 0 dB, and neither said so.
     #[test]
     fn the_pan_knob_and_the_fader_say_a_double_click_resets_them() {
-        use crate::ui::core::widgets::controls::RESET_HINT;
+        use crate::ui::core::widgets::controls::with_reset_hint;
         use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
         let size = Size::new(240.0, 120.0);
         let knob =
@@ -1742,7 +1742,7 @@ mod tests {
             size,
             Point::new(33.0, 33.0),
             knob,
-            &format!("{PAN_TIP}\n{RESET_HINT}")
+            &with_reset_hint(PAN_TIP)
         ));
         let fader = container(studio_fader(0.5, Msg::Level, Msg::End))
             .padding(20)
@@ -1751,7 +1751,7 @@ mod tests {
             size,
             Point::new(100.0, 20.0 + FADER_HEIGHT / 2.0),
             fader,
-            &format!("{FADER_TIP}\n{RESET_HINT}")
+            &with_reset_hint(FADER_TIP)
         ));
     }
 }

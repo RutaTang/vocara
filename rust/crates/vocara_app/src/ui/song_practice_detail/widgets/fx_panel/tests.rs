@@ -1251,7 +1251,8 @@ fn a_double_click_on_an_eq_band_puts_its_gain_back() {
     // Its tooltip says so, as every other's does.
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     assert!(EQ_TIP.ends_with("Double-click it to reset its gain"));
-    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), EQ_TIP));
+    let tip = format!("{EQ_TIP}\n{EQ_KEYS_HINT}");
+    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), &tip));
 }
 
 /// The EQ's well at `fx`, where band `i`'s dot is drawn, and the panel at
@@ -2010,7 +2011,7 @@ fn an_effects_power_button_takes_both_clicks_of_a_double_click() {
 // nothing said so.
 #[test]
 fn a_parameter_slider_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let row = |reset: bool| -> Element<'static, Message> {
         let slider = fx_slider("Threshold", -20.0, -60.0, 0.0, "dB", |_| Message::CommitFx);
@@ -2024,7 +2025,7 @@ fn a_parameter_slider_says_a_double_click_resets_it() {
     let size = Size::new(320.0, 120.0);
     // On the slider, right of the 62 px label.
     let at = Point::new(130.0, 10.0 + SLIDER_HEIGHT / 2.0);
-    let tip = format!("Threshold\n{RESET_HINT}");
+    let tip = with_reset_hint("Threshold");
     assert!(tip_reads(size, at, row(true), &tip));
     assert!(!tip_reads(size, at, row(false), &tip));
 }

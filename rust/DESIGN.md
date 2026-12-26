@@ -237,7 +237,8 @@ Line height 16 px for 11–12 px text unless noted.
   `BORDER_STRONG` outline, a soft shadow; titles 13 px semibold; field
   labels sentence case 11 px `TEXT_SECONDARY`; buttons right-aligned:
   secondary (transparent + outline), primary filled `ACCENT`. The barrier is
-  black at 50 %.
+  black at 50 %. A menu's row names the key that does the same without it, if
+  one does, at its end (11 px `TEXT_FAINT`).
 - **Update banner** (the library, under its toolbar): the full width,
   `ACCENT` at 8 % with a 1 px `BORDER` line under it, 8 / 32 px padding; a
   14 px icon, a 12 px medium `TEXT_PRIMARY` line (one line, ellipsized; two

@@ -693,7 +693,7 @@ fn a_double_click_puts_a_send_back_at_0_db() {
 // above it to say what it would reset, where the volume's names it.
 #[test]
 fn a_sends_level_tip_names_it_above_its_reset() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let vm = Vm::new()
         .track(with_sends(vocal("t1"), &["a"]))
@@ -705,7 +705,7 @@ fn a_sends_level_tip_names_it_above_its_reset() {
         WINDOW,
         at,
         vm.view(),
-        &format!("{SEND_LEVEL_TIP}\n{RESET_HINT}")
+        &with_reset_hint(SEND_LEVEL_TIP)
     ));
 }
 

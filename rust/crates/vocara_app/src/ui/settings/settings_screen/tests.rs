@@ -2319,7 +2319,7 @@ fn a_cards_rows_show_no_ink_but_take_taps_under_the_click_cursor() {
 // said so.
 #[test]
 fn the_take_offset_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let size = Size::new(640.0, 120.0);
     let bounds = Simulator::with_size(iced::Settings::default(), size, offset_row(12.0))
@@ -2330,7 +2330,7 @@ fn the_take_offset_says_a_double_click_resets_it() {
         size,
         bounds.center(),
         offset_row(12.0),
-        &format!("{OFFSET_TIP}\n{RESET_HINT}")
+        &with_reset_hint(OFFSET_TIP)
     ));
 }
 
@@ -2338,7 +2338,7 @@ fn the_take_offset_says_a_double_click_resets_it() {
 // nothing above it to say what it would reset.
 #[test]
 fn the_monitor_reverb_tip_names_it_above_its_reset() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let size = Size::new(640.0, 120.0);
     let bounds = Simulator::with_size(iced::Settings::default(), size, reverb_row(0.4))
@@ -2349,6 +2349,6 @@ fn the_monitor_reverb_tip_names_it_above_its_reset() {
         size,
         bounds.center(),
         reverb_row(0.4),
-        &format!("{REVERB_TIP}\n{RESET_HINT}")
+        &with_reset_hint(REVERB_TIP)
     ));
 }

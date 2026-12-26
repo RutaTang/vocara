@@ -105,8 +105,8 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::controls::{
     draw_thin_slider, parameter_row, parameter_row_of, parameter_value, power_colors,
-    thin_slider_knob_x, thin_slider_value, with_reset_hint, SliderGrip, KNOB, KNOB_GRAB_SLACK,
-    POWER_SIZE, SLIDER_FILL,
+    thin_slider_knob_x, thin_slider_value, with_keys_hint, with_reset_hint, SliderGrip, KNOB,
+    KNOB_GRAB_SLACK, POWER_SIZE, SLIDER_FILL,
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable, Fading};
@@ -1499,7 +1499,7 @@ fn eq_graph<'a>(
         stack(fx.eq.iter().enumerate().map(band)).into()
     });
     let graph = stack![each(graph), bands].height(EQ_HEIGHT);
-    material_tooltip(graph, EQ_TIP, 6.0).into()
+    material_tooltip(graph, with_keys_hint(EQ_TIP, EQ_KEYS_HINT), 6.0).into()
 }
 
 /// How far across the keyboard's ring goes round a band's dot.
@@ -1508,6 +1508,9 @@ const EQ_BAND_RING: f32 = 12.0;
 /// The EQ graph's tooltip: what a drag does there and, as on every control
 /// that has one, a double click.
 pub const EQ_TIP: &str = "Drag a band to move it\nDouble-click it to reset its gain";
+
+/// Its last line: the keys of a band that has the ring (`eq::band_steps`).
+pub const EQ_KEYS_HINT: &str = "Tab to a band to use the arrow keys, with \u{2325} for its width";
 
 /// The EQ graph over a chain the panel owns for this view.
 struct OwnedEq<'a> {

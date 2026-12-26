@@ -660,6 +660,7 @@ fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
 // shows the whole timeline (zoom 0), which its tooltip says.
 #[test]
 fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline() {
+    use crate::ui::core::widgets::controls::{with_keys_hint, KEYS_HINT};
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     let p = practice(&["t1"], "Hai Kuo");
@@ -673,7 +674,7 @@ fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline()
         WINDOW,
         knob,
         detail_transport_bar(bar(&p)),
-        "Zoom\nDouble-click to show the whole timeline"
+        &with_keys_hint("Zoom\nDouble-click to show the whole timeline", KEYS_HINT)
     ));
     let mut ui = pump(bar(&p));
     ui.point_at(knob);
