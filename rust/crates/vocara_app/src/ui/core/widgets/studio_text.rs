@@ -404,8 +404,10 @@ pub(crate) fn fitting_prefix(clusters: &[(usize, usize, f32)], room: f32) -> usi
 /// it there sets the way of its first number and its last comma, and one
 /// bracket of a pair the other's, so each word is told its own way, which
 /// `whole` has as levels (UAX #9: a number in a Hebrew word's line, 2, is
-/// in the Hebrew, 1, which is in the Latin, 0). The characters that tell it
-/// show nothing.
+/// in the Hebrew, 1, which is in the Latin, 0). So are the letters of the
+/// paragraph's own way: a dash between two numbers of a Hebrew line, untold,
+/// took the numbers' way, and "12 – 16" changed round. The characters that
+/// tell it show nothing.
 fn read_as_laid_out(whole: &Buffer, line: &Line, bytes: Range<usize>) -> String {
     /// What starts a word read from the left (U+202D, the left-to-right
     /// override) and one read from the right (U+202E), and ends it (U+202C).
@@ -429,7 +431,11 @@ fn read_as_laid_out(whole: &Buffer, line: &Line, bytes: Range<usize>) -> String 
     } else {
         (0, '\u{200E}')
     };
-    let mut told = String::from(mark);
+    let start = |level: u8| match level % 2 {
+        0 => FROM_THE_LEFT,
+        _ => FROM_THE_RIGHT,
+    };
+    let mut told = String::from_iter([mark, start(own)]);
     let mut level = own;
     let ends = levels.iter().skip(1).map(|(at, _)| *at).chain([bytes.end]);
     for (&(at, new), end) in levels.iter().zip(ends) {
@@ -440,11 +446,7 @@ fn read_as_laid_out(whole: &Buffer, line: &Line, bytes: Range<usize>) -> String 
         }
         while level < new {
             level += 1;
-            told.push(if level % 2 == 0 {
-                FROM_THE_LEFT
-            } else {
-                FROM_THE_RIGHT
-            });
+            told.push(start(level));
         }
         // Any that the text brings along are in the levels already.
         let tells = |c: char| {
@@ -455,7 +457,7 @@ fn read_as_laid_out(whole: &Buffer, line: &Line, bytes: Range<usize>) -> String 
         };
         told.extend(paragraph[at..end].chars().filter(|c| !tells(*c)));
     }
-    told.extend((own..level).map(|_| END));
+    told.extend((own..=level).map(|_| END));
     told
 }
 
