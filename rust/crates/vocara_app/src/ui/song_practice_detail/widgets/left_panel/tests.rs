@@ -1831,6 +1831,12 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
         take_subtitle(&take, Some("Tender")),
         "Tender · 0:05 · Jan 1"
     );
+    // An empty take read "0:00".
+    take.clips.clear();
+    assert_eq!(
+        take_subtitle(&take, Some("Tender")),
+        "Tender · No audio · Jan 1"
+    );
     assert_eq!(fmt_date(&DateTime::utc_ymd(2026, 11, 23)), "Nov 23");
 }
 

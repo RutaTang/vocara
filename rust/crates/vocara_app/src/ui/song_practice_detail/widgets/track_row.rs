@@ -104,6 +104,7 @@ use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::fx_bus::{FxBus, BUS_COLOR};
 use vocara_model::util::dart_num::round_to_i64;
 
+use super::analysis_lanes::{hint_playhead, NO_AUDIO_HINT};
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
@@ -1285,7 +1286,8 @@ impl LaneState {
 
 /// `_Body`: the timeline lane — the bar lines, each clip as a block, the
 /// forming take while recording, the note markers and the playhead — and
-/// its input (see the module docs).
+/// its input (see the module docs). That of an empty take says so, as its
+/// analysis lanes do: it was blank, as a lane whose take is out of view is.
 fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     let track = r.track;
     let label = r.label.clone();
@@ -1298,6 +1300,7 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     let selected_clip_id = r.selected_clip_id.clone();
     let missing_clips = r.missing_clips.clone();
     let recording = r.recording;
+    let empty = !track.has_clip() && !track.is_backing() && recording.is_none();
     let lanes = responsive(move |size| {
         let width = f64::from(size.width);
         let block_height = (size.height - 2.0 * CLIP_INSET).max(0.0);
@@ -1313,6 +1316,12 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             .height(Length::Fill)
             .into(),
         ];
+        if empty {
+            let says = text(NO_AUDIO_HINT)
+                .size(type_scale::LABEL)
+                .color(Studio::TEXT_FAINT);
+            layers.push(center(says).into());
+        }
         // Each clip — its own block, by id.
         for clip in &track.clips {
             let Some(v) = clip_box(clip, false, dur, view_start, width) else {
@@ -1373,7 +1382,9 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             let marker = stop(note_marker()).press(vec![Message::EditNote(note.id.clone())]);
             layers.push(pin(marker).x(at.x).y(at.y).into());
         }
-        layers.push(
+        layers.push(if empty {
+            hint_playhead(NO_AUDIO_HINT, position_ms, dur, view_start)
+        } else {
             canvas_widget(PlayheadPainter {
                 position_ms,
                 timeline_duration_ms: dur,
@@ -1383,8 +1394,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             })
             .width(Length::Fill)
             .height(Length::Fill)
-            .into(),
-        );
+            .into()
+        });
         stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)

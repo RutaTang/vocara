@@ -1169,15 +1169,26 @@ pub(crate) fn hint_with_playhead<'a, M: 'a>(
 ) -> Element<'a, M> {
     stack![
         well_hint(label),
-        canvas_widget(HintPlayhead {
-            label: label.to_string(),
-            position_ms,
-            dur,
-            start_ms,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill),
+        hint_playhead(label, position_ms, dur, start_ms),
     ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The playhead of [`hint_with_playhead`], over a lane's own `label`.
+pub(crate) fn hint_playhead<'a, M: 'a>(
+    label: &str,
+    position_ms: i64,
+    dur: i64,
+    start_ms: i64,
+) -> Element<'a, M> {
+    canvas_widget(HintPlayhead {
+        label: label.to_string(),
+        position_ms,
+        dur,
+        start_ms,
+    })
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
@@ -1302,8 +1313,8 @@ pub const SILENT_HINT: &str = "This recording is silent.";
 /// A lane's hint while its analysis computes.
 pub const ANALYZING_HINT: &str = "Analyzing…";
 
-/// An analysis lane's hint for a take with no audio (its only clip
-/// deleted, or an empty take): the "available for recorded WAV takes" hints
+/// The hint of a take with no audio (its only clip deleted, or an empty
+/// take) in its own lane, in its analysis lanes and in the dock: the "available for recorded WAV takes" hints
 /// read as a format problem.
 pub const NO_AUDIO_HINT: &str = "No audio in this take yet.";
 

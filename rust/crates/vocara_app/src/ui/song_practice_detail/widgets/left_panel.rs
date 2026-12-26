@@ -469,17 +469,19 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
 /// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
-/// its length and its date. Not a number: it read "Take N" by the take's
+/// its length and its date ("0:00" of an empty take read as a broken one:
+/// it says that it has no audio). Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
 pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
     let sub = lane_names::backing_label(track).or(interpretation);
     let sub = sub.unwrap_or_default();
-    let rest = format!(
-        "{} · {}",
-        format_length_ms(track.duration_ms()),
-        fmt_date(&track.created_at)
-    );
+    let length = if track.has_clip() {
+        format_length_ms(track.duration_ms())
+    } else {
+        "No audio".to_string()
+    };
+    let rest = format!("{length} · {}", fmt_date(&track.created_at));
     if sub.is_empty() {
         rest
     } else {
