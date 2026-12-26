@@ -1257,6 +1257,10 @@ struct Landing {
     message: Message,
 }
 
+/// How long work in flight has to land: only what never does takes this long,
+/// on a machine that runs the whole suite at once too.
+const LANDS_WITHIN: Duration = Duration::from_secs(60);
+
 /// The page, its fakes, and what it asked for.
 struct Harness {
     screen: SongPracticeDetailScreen,
@@ -1455,7 +1459,7 @@ impl Harness {
             while self.in_flight > 0 {
                 let landing = self
                     .rx
-                    .recv_timeout(Duration::from_secs(20))
+                    .recv_timeout(LANDS_WITHIN)
                     .expect("work in flight never landed (a gate left shut?)");
                 self.land(landing);
             }
@@ -1468,7 +1472,7 @@ impl Harness {
 
     /// Lands work until `cond` holds (work parked on a gate stays parked).
     fn pump_until(&mut self, cond: impl Fn(&Harness) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + LANDS_WITHIN;
         while !cond(self) {
             assert!(Instant::now() < deadline, "the condition never held");
             if let Ok(landing) = self.rx.recv_timeout(Duration::from_millis(2)) {
