@@ -298,6 +298,30 @@ pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> 
         .unwrap_or_else(|| name(first))
 }
 
+/// The name of the second half of the take named `source`, split:
+/// "`source` (2)", numbered past the names `taken` as a copy is
+/// ([`copy_name`]). Splitting a take twice made two of "Take 1 (2)". The half
+/// of a half is another of the same take: "Take 1 (3)" of "Take 1 (2)".
+pub fn second_half_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: HashSet<String> = taken.into_iter().map(name_key).collect();
+    let (source, halves) = half_of(source).unwrap_or((source, 1));
+    let name = |n: usize| format!("{source} ({n})");
+    let first = halves + 1;
+    (first..)
+        .map(name)
+        .find(|candidate| !taken.contains(&name_key(candidate)))
+        .unwrap_or_else(|| name(first))
+}
+
+/// What `name` is a split's half of by it ([`second_half_name`]), and the how
+/// manieth.
+fn half_of(name: &str) -> Option<(&str, usize)> {
+    let (source, number) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    let n = number.parse::<u32>().ok()?;
+    let ours = n > 1 && n.to_string() == number && !source.trim().is_empty();
+    ours.then_some((source, n as usize))
+}
+
 /// What `name` is a copy of by it, if by its name it is a copy's
 /// ([`copy_name`]), and the how manieth: 1 of "`source` copy", 2 of "`source`
 /// copy 2". Of a copy's copy as they were named before ("`source` copy 2
@@ -325,7 +349,7 @@ fn copied_from(name: &str) -> Option<(&str, usize)> {
 /// `source` ("`source` copy", "`source` copy 2"; "Take 1 copy 3" of "Take 1
 /// copy 2"), or one the app makes or made of such a copy: its copy
 /// ("`source` copy copy", "`source` copy 2 copy 3") or a split's second half
-/// ("`source` copy (2)"). A duplicated take's place is after its source's
+/// ("`source` copy (2)", [`second_half_name`]). A duplicated take's place is after its source's
 /// copies, so the copies read in the order they were made. Only these forms
 /// count: any "`source` copy …" did, and a take the user named "Take 1 copy
 /// of the chorus" was taken for a copy of Take 1, the next copy going under
@@ -357,8 +381,12 @@ pub fn is_copy_name(source: &str, name: &str) -> bool {
                 None => after,
             };
             copied = true;
-        } else if let Some(after) = rest.strip_prefix(" (2)").filter(|_| copied) {
+        } else if let Some((half, after)) = rest.split_once(')').filter(|_| copied) {
             // A split copy's second half.
+            let number = half.strip_prefix(" (").and_then(|n| n.parse::<u32>().ok());
+            if number.is_none_or(|n| n < 2 || format!(" ({n}") != half) {
+                return false;
+            }
             rest = after;
         } else {
             return false;
@@ -375,6 +403,25 @@ pub fn is_copy_name(source: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_splits_second_half_is_numbered_past_the_names_there() {
+        let half = |source: &str, taken: &[&str]| second_half_name(source, taken.iter().copied());
+        assert_eq!(half("Take 1", &["Take 1"]), "Take 1 (2)");
+        assert_eq!(half("Take 1", &["Take 1", "take 1 (2)"]), "Take 1 (3)");
+        assert_eq!(half("Take 1 (2)", &["Take 1", "Take 1 (2)"]), "Take 1 (3)");
+        assert_eq!(half("Take 1 copy", &[]), "Take 1 copy (2)");
+        for not_ours in [
+            "Verse (1)",
+            "Verse (02)",
+            "Verse (slow)",
+            "(2)",
+            " (2)",
+            "Verse(2)",
+        ] {
+            assert_eq!(half(not_ours, &[]), format!("{not_ours} (2)"));
+        }
+    }
 
     #[test]
     fn a_names_breaks_are_spaces_and_its_ends_trimmed() {
@@ -648,6 +695,7 @@ mod tests {
             "Take 1 copy copy",
             "Take 1 copy 2 copy 3",
             "Take 1 copy (2)",
+            "Take 1 copy (3)",
             "Take 1 copy (2) copy",
         ] {
             assert!(is_copy_name("Take 1", copy), "{copy}");

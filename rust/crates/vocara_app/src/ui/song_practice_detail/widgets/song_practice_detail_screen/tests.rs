@@ -2867,7 +2867,7 @@ fn a_drop_on_a_set_backing_says_it_became_takes_once_they_have_landed() {
     let lane = lane_at(&h, "Backing");
     h.drop_at(lane, &["/src/a.wav", "/src/b.wav"]);
     h.pump_until(|_| analyze.parked() == 1);
-    let notice = backing_set_toast(slot_noun(false));
+    let notice = backing_set_toast(slot_noun(false), 2);
     assert_ne!(h.screen.snack(), Some(notice.as_str()));
     analyze.release_last();
     h.pump_until(|_| analyze.parked() == 2);
@@ -2918,7 +2918,7 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     assert!(h.shows(&filled.display_name) && !h.shows("The song"));
     assert_ne!(
         h.screen.snack(),
-        Some(backing_set_toast("original").as_str())
+        Some(backing_set_toast("original", 2).as_str())
     );
 
     // Not imported, the lane stays on the Original.
@@ -2936,7 +2936,7 @@ fn a_drop_beside_the_original_alone_becomes_the_accompaniment() {
     assert!(h.vm().mixer().play_reference());
     assert_eq!(
         h.screen.snack(),
-        Some(backing_set_toast("original").as_str())
+        Some(backing_set_toast("original", 1).as_str())
     );
 }
 

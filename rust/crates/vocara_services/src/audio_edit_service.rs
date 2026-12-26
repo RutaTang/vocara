@@ -312,15 +312,26 @@ fn parse_wav_from_file(file: &mut File) -> io::Result<Option<WavLayout>> {
 }
 
 /// Why [path] can't be edited when it doesn't parse as a WAV: [not_wav], or,
-/// when there is no file at all, that — not a format it doesn't have.
+/// when there is no file at all, one that can't be read, or one named a WAV
+/// that isn't, that — not a format it doesn't have.
 fn cannot_edit(path: &str, not_wav: &str) -> AudioEditError {
-    if Path::new(path).is_file() {
-        AudioEditError::Format(not_wav.to_string())
+    let why = if !Path::new(path).is_file() {
+        "is missing"
     } else {
-        AudioEditError::Format(
-            "This take\u{2019}s audio file is missing, so it can\u{2019}t be edited.".to_string(),
-        )
-    }
+        let mut head = Vec::new();
+        let read = open_for_read(path).and_then(|f| f.take(12).read_to_end(&mut head));
+        let riff = head.starts_with(b"RIFF") && head.ends_with(b"WAVE");
+        match read {
+            Err(_) => "can\u{2019}t be read",
+            Ok(_) if riff || !path.to_lowercase().ends_with(".wav") => {
+                return AudioEditError::Format(not_wav.to_string());
+            }
+            Ok(_) => "is damaged, or not really a WAV file",
+        }
+    };
+    AudioEditError::Format(format!(
+        "This take\u{2019}s audio file {why}, so it can\u{2019}t be edited."
+    ))
 }
 
 /// [`parse_wav_from_file`] on a path: opens, parses the header, closes.

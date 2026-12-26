@@ -1533,7 +1533,7 @@ impl SongPracticeDetailScreen {
                 // The lane lit up as the target, and the files then landed as
                 // takes with nothing said. Said once they have all landed:
                 // said first, an import's own toast replaced it.
-                self.toast(backing_set_toast(slot));
+                self.toast(backing_set_toast(slot, run.files));
             } else if run.beside_shown {
                 self.toast(beside_original_toast(run.files).to_string());
             }

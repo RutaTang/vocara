@@ -231,9 +231,14 @@ pub fn beside_original_toast(files: usize) -> &'static str {
     }
 }
 
-/// The toast after a drop on a set backing slot became vocal takes.
-pub fn backing_set_toast(slot: &str) -> String {
-    format!("The {slot} is already set, so the drop was added as vocal takes.")
+/// The toast after a drop of `files` on a set backing slot became vocal takes.
+pub fn backing_set_toast(slot: &str, files: usize) -> String {
+    let takes = if files > 1 {
+        "vocal takes"
+    } else {
+        "a vocal take"
+    };
+    format!("The {slot} is already set, so the drop was added as {takes}.")
 }
 
 // ------------------------------------------------------------------ messages

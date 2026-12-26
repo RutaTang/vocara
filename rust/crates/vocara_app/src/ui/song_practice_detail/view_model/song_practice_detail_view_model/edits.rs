@@ -2583,12 +2583,16 @@ impl SongPracticeDetailViewModel {
             let id = move_to(self, &m.id);
             second_markers.push(TechniqueMarker { id, ..m.clone() });
         }
+        let beside = listed_beside(&cur, &live);
+        let taken = list.iter().filter(|t| beside(t));
+        let second_name =
+            name::second_half_name(&live.display_name, taken.map(|t| t.display_name.as_str()));
         let second = AudioTrack {
             id: second_id.clone(),
             clips: second_clips,
             notes: second_notes,
             technique_markers: second_markers,
-            display_name: format!("{} (2)", live.display_name),
+            display_name: second_name,
             created_at: DateTime::now(),
             // A new take: the next colour, as every new take gets, never
             // the first half's (its source's) under which it lands, nor

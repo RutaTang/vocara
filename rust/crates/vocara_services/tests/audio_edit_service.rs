@@ -735,6 +735,27 @@ fn split_and_concat_reject_a_compressed_adpcm_wav_instead_of_byte_splicing_it() 
 }
 
 #[test]
+fn a_damaged_wav_is_not_said_to_be_compressed_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let edit = service(dir.path());
+    let refused = |name: &str, bytes: &[u8]| {
+        let path = path_of(dir.path(), name);
+        fs::write(&path, bytes).unwrap();
+        let split = edit.split_wav(PRACTICE, &path, 100).expect_err(name);
+        let joined = edit.concat_wav(PRACTICE, &path, &path).expect_err(name);
+        (split.to_string(), joined.to_string())
+    };
+    for bytes in [&[0x5a; 4096][..], b"RIFF", b""] {
+        let (split, joined) = refused("damaged.WAV", bytes);
+        assert!(split.contains("is damaged"), "{split}");
+        assert_eq!(split, joined);
+    }
+    let (split, joined) = refused("song.m4a", &[0x5a; 4096]);
+    assert!(split.contains("compressed audio"), "{split}");
+    assert!(joined.contains("compressed audio"), "{joined}");
+}
+
+#[test]
 fn split_wav_rejects_an_extensible_wav_whose_sub_format_is_not_pcm_or_float() {
     // WAVE_FORMAT_EXTENSIBLE wrapping a compressed SubFormat (ADPCM = 2) must
     // be rejected just like a plainly-tagged compressed WAV.
