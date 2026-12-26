@@ -2525,7 +2525,7 @@ fn marker_lane<'a>(
             let style = styled(it);
             let (label, tip) = tipped(it, range_label(style, &it.label, it.reports()));
             let name = lane.chip(&it.id);
-            let bar = control(range_bar(style, it.reports())).named(format!("{name}'s bar"));
+            let bar = control(range_bar(style, it.reports())).named(format!("bar of {name}"));
             chips.push(Chip {
                 left,
                 whole: false,
