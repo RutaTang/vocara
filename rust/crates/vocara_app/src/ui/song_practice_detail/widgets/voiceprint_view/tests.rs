@@ -1049,7 +1049,7 @@ fn the_timbre_bar_and_the_vowel_chart_read_the_same_frame() {
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(timbre, &src, &state, DOCK));
     assert!(shown.iter().any(|t| t == "220 Hz"), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "A3 +0¢"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "A3 0¢"), "{shown:?}");
     assert_eq!(vowel_formants(at_last_a3, 500, 0, &step), (300.0, 2300.0));
     simulator(vowel, &src, &state, DOCK)
         .snapshot(&app_theme())

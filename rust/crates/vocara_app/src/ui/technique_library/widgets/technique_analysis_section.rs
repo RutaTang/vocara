@@ -687,7 +687,7 @@ impl GapRow {
     }
 
     /// The signed gap (you − reference) with its unit, or `—`. A gap that
-    /// reads as zero is "+0.0", as an exact one is: just under, it read
+    /// reads as zero is "0.0", as an exact one is: just under, it read
     /// "−0.0 dB".
     pub fn delta_text(&self) -> String {
         if !self.has() {

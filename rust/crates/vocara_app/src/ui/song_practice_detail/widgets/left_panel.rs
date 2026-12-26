@@ -969,9 +969,13 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
     .into()
 }
 
+/// What the inspector says of a track that takes no effects (a backing). It
+/// read "This track plays dry, with no effects.", in a mixer's words.
+pub const NO_EFFECTS: &str = "This track plays without effects.";
+
 /// The body for a selected take: its identity block, then (for a vocal
 /// take, when the engine supports effects) the FX panel and the routing
-/// (sends and output), else a note that the backing plays dry; the channel
+/// (sends and output), else [`NO_EFFECTS`]; the channel
 /// footer pinned below.
 fn take_body<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
@@ -1007,9 +1011,7 @@ fn take_body<'a, M: Clone + 'a>(
         } else {
             Middle::Dry(empty(
                 // The accompaniment or the Original.
-                "This track plays dry, with no effects.",
-                true,
-                false,
+                NO_EFFECTS, true, false,
             ))
         };
         let routing = is_vocal.then(|| routing_rows(insp, &strip, &told_apart, on));

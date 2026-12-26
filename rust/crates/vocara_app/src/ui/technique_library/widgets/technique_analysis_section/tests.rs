@@ -336,7 +336,7 @@ fn the_gap_table_compares_the_metrics_both_takes_have() {
     assert_eq!((range.unit, range.reference), ("st", 24.0));
     // Whole notes, as the Range tab reads them: a "24.0 st" has no tenths.
     assert_eq!(range.value_text(range.reference), "24 st");
-    assert_eq!(range.delta_text(), "+0 st");
+    assert_eq!(range.delta_text(), "0 st");
     assert_eq!(rows[3].tolerance, 3.0);
     assert_eq!(rows[5].tolerance, 4.0);
 
@@ -389,7 +389,7 @@ fn a_clipped_or_noisy_take_is_flagged() {
 #[test]
 fn a_gap_just_under_zero_reads_zero() {
     let tilt = GapRow::new("Tilt", -12.0, -12.04);
-    assert_eq!(tilt.delta_text(), "+0.0 dB");
+    assert_eq!(tilt.delta_text(), "0.0 dB");
     assert_eq!(tilt.value_text(-0.04), "0.0 dB");
     assert_eq!(tilt.value_text(-12.04), "\u{2212}12.0 dB");
     let under = GapRow::new("Tilt", -12.0, -12.06);

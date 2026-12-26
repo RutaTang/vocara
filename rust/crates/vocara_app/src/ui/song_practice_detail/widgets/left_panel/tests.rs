@@ -410,7 +410,7 @@ fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
     let mut vm = Vm::new().track(backing);
     let mut note = |height: f32| {
         vm.height = Some(HEADER_HEIGHT + height);
-        bounds(&mut ui(), &vm, "This track plays dry, with no effects.").y
+        bounds(&mut ui(), &vm, NO_EFFECTS).y
     };
     let fits = IDENTITY_HEIGHT + IDENTITY_END + FOOTER_HEIGHT + MIN_FX_HEIGHT;
     let tall = note(fits);
@@ -619,10 +619,7 @@ fn a_backing_strip_plays_dry_and_routes_nowhere() {
         backing.kind = kind;
         let vm = Vm::new().track(backing).buses(vec![bus("a", "Reverb")]);
         let mut ui = ui();
-        assert_eq!(
-            count(&mut ui, &vm, "This track plays dry, with no effects."),
-            1
-        );
+        assert_eq!(count(&mut ui, &vm, NO_EFFECTS), 1);
         assert_eq!(count(&mut ui, &vm, "Output"), 0);
         assert_eq!(count(&mut ui, &vm, "M"), 1);
     }

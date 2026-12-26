@@ -72,8 +72,8 @@ use iced::{
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram, LONGEST_ANALYZED};
 use vocara_model::models::voice_metrics::{
-    analyze_vibrato_live, note_label, note_of, register_score, Ltas, Register, RegisterMap,
-    RegisterOptions, Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
+    analyze_vibrato_live, note_of, register_score, Ltas, Register, RegisterMap, RegisterOptions,
+    Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
 };
 use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
@@ -1585,7 +1585,7 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
                     .height(Length::Fill),
                 container(
                     // As the pitch lane reads a note: signed by the whole
-                    // cents shown, so just flat of a note reads "+0¢", not
+                    // cents shown, so just flat of a note reads "0¢", not
                     // "−0¢".
                     studio_text(cents_str(cents))
                         .size(type_scale::READOUT)
@@ -1762,7 +1762,9 @@ fn f0_chip<'a>(hz: f64) -> Element<'a, Message> {
     )
     .swatch(Swatch::Dot(F0_COLOR));
     if has {
-        r = r.sub(note_label(hz));
+        // Its cents as the pitch lane reads a note's.
+        let note = note_of(hz).map(|n| format!("{} {}", n.name, cents_str(n.cents)));
+        r = r.sub(note.unwrap_or_else(|| "—".to_string()));
     }
     with_tip(readout(r), F0_TIP)
 }
