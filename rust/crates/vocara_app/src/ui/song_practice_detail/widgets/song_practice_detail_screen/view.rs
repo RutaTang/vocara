@@ -3300,9 +3300,14 @@ mod animations {
             matches!(sent.as_slice(), [Message::ZoomView { factor, .. }] if *factor > 1.0),
             "a line down zooms out: {sent:?}"
         );
-        // Shift+wheel: the pan, as before.
+        // Shift+wheel: the pan, as before. macOS hands it over turned across.
         window.frame_sent(view(), &[(modifiers(Modifiers::SHIFT), None)], t0 + 3 * MS);
-        let (_, sent) = window.frame_sent(view(), &[pad.lines(0.0, 1.0, t0)], t0 + 4 * MS);
+        let (x, y) = if cfg!(target_os = "macos") {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        let (_, sent) = window.frame_sent(view(), &[pad.lines(x, y, t0)], t0 + 4 * MS);
         assert!(matches!(sent.as_slice(), [Message::PanView(_)]), "{sent:?}");
     }
 
