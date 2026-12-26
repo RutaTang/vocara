@@ -823,6 +823,51 @@ fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
     }
 }
 
+/// A trill's harmonics leap over the mains' lines between its two notes, and a
+/// wide vibrato's sweep over them. They were taken for the mains, and the clean
+/// take read "Low SNR". A loud hum is one all the same, if the trill leaves
+/// enough of its lines alone.
+#[test]
+fn a_trill_or_a_wide_vibrato_is_no_hum() {
+    let hz_of = |midi: f64| 440.0 * pow2((midi - 69.0) / 12.0);
+    for (middle, clear) in [(56.0, true), (58.0, false), (61.0, false), (62.0, true)] {
+        // Loudest around 700 Hz, as an open vowel is.
+        let vowel = |k: i32| {
+            let off = (f64::from(k) * hz_of(middle) - 700.0) / 200.0;
+            1.0 / (1.0 + off * off) + 0.03
+        };
+        let vowel: Vec<f64> = (1..=16).map(vowel).collect();
+        // Eight notes a second, a whole tone apart.
+        let trill = |t: f64| hz_of(middle + (4.0 * (2.0 * PI * 4.0 * t).sin()).tanh());
+        let trill = even_voice(4.0, &vowel, trill);
+        let m = in_noise(&trill, |_| 1e-3);
+        assert!(!m.is_low_snr(), "a trill on {middle}: {} dB", m.snr_db);
+        for mains in [50.0, 60.0].into_iter().filter(|_| clear) {
+            let hum = even_voice(4.0, &[0.3, 1.0, 0.2, 0.5, 0.1, 0.3, 0.1, 0.2], |_| mains);
+            let humming: Vec<f64> = trill.iter().zip(&hum).map(|(v, h)| v + 0.5 * h).collect();
+            let m = in_noise(&humming, |_| 1e-3);
+            assert!(m.is_low_snr(), "{mains} Hz, {middle}: {} dB", m.snr_db);
+        }
+    }
+    for (middle, rate, wide, by) in [
+        (60.4, 3.6, 0.8, 1.0),
+        (60.4, 3.6, 0.8, 1.5),
+        (55.4, 5.0, 1.5, 1.5),
+    ] {
+        let vibrato = |t: f64| hz_of(middle + wide * (2.0 * PI * rate * t).sin());
+        let m = in_noise(&even_voice(3.0, &harmonics(16, by), vibrato), |_| 1e-4);
+        assert!(
+            !m.is_low_snr(),
+            "a vibrato of {rate} Hz, {wide}: {} dB",
+            m.snr_db
+        );
+    }
+    // Too low to have a pitch that is looked for, and gliding.
+    let low = |t: f64| 58.0 * pow2((PI * t).sin() / 12.0);
+    let m = in_noise(&even_voice(3.0, &harmonics(16, 1.0), low), |_| 1e-4);
+    assert!(!m.is_low_snr(), "a very low voice: {} dB", m.snr_db);
+}
+
 /// A note can end in a creak: pulses too slow and too uneven to have a pitch.
 /// It passed for a pause in a loud room, though the moment before the note was
 /// far quieter. Where a room is as loud as that, it is so at every moment.
@@ -889,6 +934,86 @@ fn a_rooms_rumble_is_told_with_pauses_and_without() {
             let m = with(&singing, 1e-4, |t| low_tones(&hz, 0.008, t));
             assert!(!m.is_low_snr(), "a soft {hz:?}: {} dB", m.snr_db);
         }
+    }
+}
+
+/// A faint hum of one or two lines, or a rumble, has a pitch: in a take that is
+/// mostly rests it passed for the singing, and the take read "Low SNR (0 dB)". A
+/// loud one is told, and by how loud the rests are that it fills.
+#[test]
+fn a_faint_hum_in_the_rests_is_no_singing() {
+    let hums = [
+        &[60.0][..],
+        &[60.0, 120.0],
+        &[60.0, 72.0, 85.0],
+        &[62.0, 71.0, 89.0],
+    ];
+    let hum = |hz: &[f64], pause: f64, level: f64| {
+        let level = level / (hz.len() as f64).sqrt();
+        let singing = swelling(4.0, pause).0;
+        with(&singing, 1e-4, |t| low_tones(hz, level, t))
+    };
+    for hz in hums {
+        let m = hum(hz, 0.6, 0.014);
+        assert!(!m.is_low_snr(), "a faint {hz:?}: {} dB", m.snr_db);
+    }
+    for (hz, pause) in [
+        (hums[0], 0.6),
+        (hums[1], 0.6),
+        (hums[1], 0.25),
+        (hums[3], 0.25),
+    ] {
+        let m = hum(hz, pause, 0.035);
+        assert!(m.is_low_snr(), "a loud {hz:?}, {pause}: {} dB", m.snr_db);
+        assert!(m.snr_db > 3.0, "a loud {hz:?}, {pause}: {} dB", m.snr_db);
+    }
+    // A bass whose voice flips up now and then, for so short a time that the low
+    // note is still heard, under the high one: he sings softly, and it's no hum
+    // in a take whose pause is far quieter.
+    let sr = SR as f64;
+    let bass = |t: f64| if t % 0.5 < 0.03 { 280.0 } else { 70.0 };
+    let bass: Vec<f64> = even_voice(6.0, &harmonics(20, 0.7), bass)
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let t = i as f64 / sr;
+            let sung = (100.0 * (4.0 - t)).clamp(0.0, 1.0);
+            v * sung * pow2(-2.0 * (PI * t).cos())
+        })
+        .collect();
+    let m = in_noise(&bass, |_| 1e-4);
+    assert!(m.snr_db > 40.0, "a bass whose voice flips: {} dB", m.snr_db);
+}
+
+/// Under a low voice there is no room to look for a rumble. One or two frames
+/// whose pitch was misread an octave or two up said that all of the voice was
+/// below it, and a clean phrase in one breath read "Low SNR". Under a loud hum
+/// too only a few frames have a pitch with room below, and what they say holds.
+#[test]
+fn a_few_misread_frames_are_not_a_low_voices_noise() {
+    let sr = SR as f64;
+    for (hz, up) in [(70.0, 3.0), (70.0, 4.0), (76.0, 4.0)] {
+        let misread = |t: f64| (1.0..1.04).contains(&t);
+        let wavers = |t: f64| pow2(0.3 * (2.0 * PI * 5.0 * t).sin() / 12.0);
+        let low = |t: f64| hz * if misread(t) { up } else { wavers(t) };
+        // The voice swells, and its breath with it.
+        let level = |i: usize| pow2(-(PI * i as f64 / sr).cos());
+        let sung: Vec<f64> = even_voice(4.0, &harmonics(20, 0.7), low)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * level(i))
+            .collect();
+        let m = in_noise(&sung, |i| 0.003 * level(i));
+        assert!(!m.is_low_snr(), "{hz} Hz, {up}: {} dB", m.snr_db);
+    }
+    for (secs, pause) in [(4.0, 0.5), (4.0, 0.6), (2.0, 0.5)] {
+        let singing = swelling(secs, pause).0;
+        let m = with(&singing, 1e-4, |t| low_tones(&[60.0], 0.05, t));
+        assert!(
+            m.is_low_snr(),
+            "a loud hum, {secs} s, {pause}: {} dB",
+            m.snr_db
+        );
     }
 }
 
