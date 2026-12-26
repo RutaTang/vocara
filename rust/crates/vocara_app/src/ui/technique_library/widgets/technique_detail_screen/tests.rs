@@ -1463,6 +1463,26 @@ fn keep_editing_in_a_form_drawn_anew_goes_on_in_the_field_last_typed_in() {
     assert_eq!(keep(&mut h), Some(NAME_FIELD));
 }
 
+// It said that it removes "its example clips" of a technique with none.
+#[test]
+fn delete_names_the_example_clips_there_are() {
+    let clip = |id: &str| example(id, &format!("/pool/{id}.wav"));
+    for (media, clips) in [
+        (vec![clip("M1")], "clip"),
+        (vec![clip("M1"), clip("M2")], "clips"),
+    ] {
+        let mut h = Harness::loaded(Setup::new(twang(ID, media)));
+        h.click(DELETE_TIP);
+        h.settle();
+        let Dialog::Confirm(d) = h.dialog() else {
+            panic!("a confirm dialog")
+        };
+        let body =
+            format!("This removes the technique and its example {clips}. This cannot be undone.");
+        assert_eq!(d.body, Some(body));
+    }
+}
+
 // The read view's Delete: confirmed, it deletes and goes back to the
 // library (deep_link_back_test's detail part: a deep-linked page falls back
 // to the library); a failed one says so and stays.
@@ -1478,7 +1498,7 @@ fn delete_confirms_then_goes_back_to_the_library() {
     assert_eq!(d.title, "Delete \u{201c}Twang\u{201d}?");
     assert_eq!(
         d.body.as_deref(),
-        Some("This removes the technique and its example clips. This cannot be undone.")
+        Some("This removes the technique. This cannot be undone.")
     );
     h.answer(DialogResult::Confirmed(false));
     assert_eq!(h.setup.repo.st().deletes, 0);

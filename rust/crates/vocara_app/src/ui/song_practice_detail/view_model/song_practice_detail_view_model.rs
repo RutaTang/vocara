@@ -89,8 +89,8 @@
 //! `merge_question` had to ask), `reanalyze_track`,
 //! `delete_note`, `add_technique`, `delete_technique_marker`, `stop_recording`,
 //! `stop_before_leaving`, `commit_fx`, `on_remote_applied`,
-//! `refuse_structural_edit` (`(refused, effects)`), and the controller
-//! actions `playback_do`, `mixer_do`, `analysis_do`, `recording_do`,
+//! `refuse_structural_edit` (`(refused, effects)`), `toggle_play`, and the
+//! controller actions `playback_do`, `mixer_do`, `analysis_do`, `recording_do`,
 //! `versions_do`. Returning a [`Started`]: `add_accompaniment`,
 //! `add_reference`, `add_vocal_take`, `add_clip_to_take`,
 //! `read_lyrics_file`, `import_lyric_lines` (Dart's
@@ -208,6 +208,7 @@ use super::recording_controller::{
     RecordingJob, RecordingOp, RecordingSettings, StartDone, StartJob, TakeAnalyzer,
     TakeSetupRequest,
 };
+use crate::ui::settings::repair_words::{files_named, first_few};
 use crate::util::busy_gate::{BusyGate, BusyOutcome, BusyRun};
 use crate::util::ActionError;
 
@@ -1717,6 +1718,9 @@ pub struct SongPracticeDetailViewModel {
     /// the opening restored it (kept before, the defaults would have
     /// replaced what was kept).
     view_kept: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The lanes whose audio file was said to be missing
+    /// ([`SongPracticeDetailViewModel::toggle_play`]).
+    missing_told: HashSet<String>,
 }
 
 impl fmt::Debug for SongPracticeDetailViewModel {
@@ -1891,6 +1895,7 @@ impl SongPracticeDetailViewModel {
             recording,
             versions,
             view_kept: None,
+            missing_told: HashSet::new(),
         };
         vm.start_load();
         // Probe the separation engine once so the UI can hide "Separate"
@@ -2275,6 +2280,42 @@ impl SongPracticeDetailViewModel {
             original: self.mixer.play_reference(),
         };
         f(&self.playback, &host)
+    }
+
+    /// The Play button and Space ([`PlaybackController::toggle_play`]). When
+    /// it starts playback, it says which lanes are silent as their audio file
+    /// is missing, each once: the playhead ran along their waveforms, and
+    /// nothing told why there was no sound.
+    #[must_use]
+    pub fn toggle_play(&mut self) -> Vec<Effect> {
+        let played = self.c.engine.transport().is_playing();
+        let mut host = PlaybackView {
+            c: &mut self.c,
+            recording: &self.recording,
+            original: self.mixer.play_reference(),
+        };
+        self.playback.toggle_play(&mut host);
+        if !played && self.c.engine.transport().is_playing() {
+            self.tell_missing_audio();
+        }
+        self.finish()
+    }
+
+    fn tell_missing_audio(&mut self) {
+        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h));
+        lanes.retain(|(t, _)| self.missing_told.insert(t.id.clone()));
+        if lanes.is_empty() {
+            return;
+        }
+        let said = lanes.iter().map(|(t, _)| match t.kind {
+            AudioTrackKind::Accompaniment => "the backing track".to_string(),
+            AudioTrackKind::Reference => "the original".to_string(),
+            AudioTrackKind::Vocal => format!("the take \u{201c}{}\u{201d}", t.display_name),
+        });
+        let said = first_few(&said.collect::<Vec<_>>(), lanes.len());
+        let (files, one) = files_named(&said, lanes.iter().map(|(_, n)| n).sum(), false);
+        let are = if one { "is" } else { "are" };
+        self.c.toast(&format!("{files} {are} missing."));
     }
 
     /// Reads the mixer through its host.

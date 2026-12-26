@@ -15,6 +15,7 @@ mod interpretations;
 mod lyrics;
 mod lyrics_cursor;
 mod placement;
+mod playback;
 mod pure;
 mod reopen;
 mod save_base;

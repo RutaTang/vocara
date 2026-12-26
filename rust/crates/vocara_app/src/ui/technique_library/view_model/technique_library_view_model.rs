@@ -61,17 +61,23 @@ pub fn name_taken_message(name: &str) -> String {
     )
 }
 
-/// What a technique's delete asks first, when `markers` markers on takes
-/// use it: they stay, by its name, shown as deleted
+/// What a technique's delete asks first, when it has `examples` example
+/// clips, which go with it (it named them of a technique with none), and
+/// `markers` markers on takes use it: they stay, by its name, shown as deleted
 /// (`TechniqueNames::of`), which the question says. Before, it said nothing
 /// of them, and they kept a name the library no longer had.
-pub fn delete_body(markers: usize) -> String {
+pub fn delete_body(examples: usize, markers: usize) -> String {
+    let examples = match examples {
+        0 => "",
+        1 => " and its example clip",
+        _ => " and its example clips",
+    };
     let markers = match markers {
         0 => String::new(),
         1 => "1 marker on your takes uses it; it keeps its name, shown as deleted. ".to_string(),
         n => format!("{n} markers on your takes use it; they keep its name, shown as deleted. "),
     };
-    format!("This removes the technique and its example clips. {markers}This cannot be undone.")
+    format!("This removes the technique{examples}. {markers}This cannot be undone.")
 }
 
 /// Why a new technique was not saved.

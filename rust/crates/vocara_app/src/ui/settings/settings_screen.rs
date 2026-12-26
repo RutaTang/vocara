@@ -441,7 +441,7 @@ pub enum Message {
     /// The repair confirmation closed: whether it was confirmed.
     RepairAnswered(bool),
     /// The repair finished: what it did or asks, or why it failed.
-    Repaired(Result<RepairOutcome, RepairFailure>),
+    Repaired(Result<Box<RepairOutcome>, RepairFailure>),
     /// The question before a repair removes something closed: what may be, if
     /// it was confirmed, or else what to say.
     RemovalAnswered(Result<Repairs, String>),
@@ -800,9 +800,9 @@ impl SettingsScreen {
             ConfirmDialog::new("Repair library?")
                 .body(
                     "Vocara checks the library for inconsistencies, fixes what it finds, and \
-                     reclaims unused space. Anything whose practice, take or audio is gone is \
-                     removed. You are asked first if that is more than a few items, or if there \
-                     is audio you may still want. This can take a moment.",
+                     reclaims unused space. Anything whose practice or take is gone is removed. \
+                     You are asked first if that is more than a few items, or if there is audio \
+                     you may still want. This can take a moment.",
                 )
                 .confirm_label("Repair")
                 .harmless()
@@ -821,16 +821,16 @@ impl SettingsScreen {
         Task::perform(
             crate::util::blocking(move || {
                 let repaired = library.persistence().repair_library(agreed.as_ref());
-                repaired.map_err(RepairFailure::from)
+                repaired.map(Box::new).map_err(RepairFailure::from)
             }),
             |joined| Message::Repaired(joined.unwrap_or(Err(RepairFailure::Other))),
         )
         .into()
     }
 
-    fn repaired(&mut self, outcome: Result<RepairOutcome, RepairFailure>) -> Update<Message> {
+    fn repaired(&mut self, outcome: Result<Box<RepairOutcome>, RepairFailure>) -> Update<Message> {
         self.repairing = false;
-        let (title, body) = match outcome {
+        let (title, body) = match outcome.map(|outcome| *outcome) {
             Ok(RepairOutcome::Asks { repairs, mended }) => {
                 self.asking_repair = true;
                 let (title, agree) = repair_words::removal_title(&repairs);
@@ -849,7 +849,10 @@ impl SettingsScreen {
             }
             Ok(RepairOutcome::Finished(report)) => {
                 let summary = repair_summary(&report);
-                if report.backup.is_none() {
+                // The names of takes are more than a toast's time to read,
+                // and the folder is where their files are missing.
+                let names = !(report.missing.named.is_empty() && report.corrupt.named.is_empty());
+                if report.backup.is_none() && !names {
                     self.show_toast(format!("Repair finished. {summary}"));
                     return Update::none();
                 }

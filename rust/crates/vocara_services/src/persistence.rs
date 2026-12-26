@@ -97,7 +97,7 @@ use crate::local_storage_service::application_support_dir;
 use crate::set_aside::{self, Recorded, SetAside};
 use crate::waveform_service::{self, WaveformError, WaveformResult, DEFAULT_TARGET_BUCKETS};
 
-pub use repair::{Removed, RepairOutcome, RepairReport, Repairs};
+pub use repair::{FilesOf, Removed, RepairOutcome, RepairReport, Repairs};
 
 /// The audio analyzer used to rebuild a recovered take's waveform peaks and
 /// duration — [`waveform_service::analyze`] in production, injectable so

@@ -2222,6 +2222,26 @@ fn the_vocal_tract_header_names_the_selected_backing() {
     assert_eq!(with_the_tab, h.count("Band mix") + 1, "the header's");
 }
 
+/// The backing kept its waveform, and Play ran along it without a sound or a
+/// word.
+#[test]
+fn play_says_that_the_backings_audio_file_is_missing() {
+    let mut p = practice(vec![take("t1", "Take 1")]);
+    let mut acc = backing();
+    acc.clips[0].audio_file_path = "asset://a".into();
+    p.accompaniment = Some(Arc::new(acc));
+    let mut h = Harness::open(Setup {
+        practice: p,
+        ..Setup::default()
+    });
+    assert_eq!(h.screen.snack(), None);
+    h.click("Play");
+    h.settle();
+    assert!(h.vm().playback().is_playing(), "the take is heard");
+    let said = "The audio file of the backing track is missing.";
+    assert_eq!(h.screen.snack(), Some(said));
+}
+
 /// A take whose audio file is gone, or one too long to analyze, read
 /// "Analysis is available for recorded takes (WAV)." in every tab and "Pitch
 /// is available for recorded WAV takes." in its lane, though it is a recorded

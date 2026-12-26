@@ -1,7 +1,7 @@
 //! What "Repair library" asks, and what it did, in the words of what is on
 //! the pages.
 
-use vocara_services::persistence::{Removed, RepairReport, Repairs};
+use vocara_services::persistence::{FilesOf, Removed, RepairReport, Repairs};
 use vocara_store::db::disagreement::Changed;
 use vocara_store::db::hold::Mended;
 use vocara_store::error::Unwritable;
@@ -427,7 +427,9 @@ pub fn repair_summary(report: &RepairReport) -> String {
             "The lyrics of {songs} can\u{2019}t be read. Paste them again to replace them."
         ));
     }
-    if said.is_empty() {
+    // What isn't there is no all-clear, and nothing was fixed about it: it is
+    // told alone.
+    if said.is_empty() && report.missing.files == 0 {
         // Nothing to fix and a damaged file are both true at once, and the
         // all-clear then contradicts the very next sentence. Say what the
         // repair DID instead of vouching for a library it just reported
@@ -438,14 +440,28 @@ pub fn repair_summary(report: &RepairReport) -> String {
             false => "Nothing needed fixing.".to_string(),
         });
     }
+    if let Some((files, one)) = files_of(&report.missing, 0) {
+        let (is, them) = if one { ("is", "it") } else { ("are", "them") };
+        said.push(format!(
+            "{files} {is} missing from the library folder. Put {them} back, for example from a \
+             backup, or add {them} again."
+        ));
+    }
     // Damaged audio is named on its own, never folded into a count of things
     // that were fixed: nothing was done about those files, and the sentence
     // has to say so.
     if report.corrupt_pool_files > 0 {
-        let files = count(report.corrupt_pool_files, "audio file", "audio files");
-        let (look, they) = match report.corrupt_pool_files {
-            1 => ("looks", "It was"),
-            _ => ("look", "They were"),
+        // Some can be of nothing in use.
+        let others = report
+            .corrupt_pool_files
+            .saturating_sub(report.corrupt.files);
+        let (files, one) = files_of(&report.corrupt, others).unwrap_or_else(|| {
+            let n = report.corrupt_pool_files;
+            (count(n, "audio file", "audio files"), n == 1)
+        });
+        let (look, they) = match one {
+            true => ("looks", "It was"),
+            false => ("look", "They were"),
         };
         said.push(format!(
             "{files} {look} damaged and may not play correctly. {they} left as before."
@@ -453,7 +469,7 @@ pub fn repair_summary(report: &RepairReport) -> String {
     }
     if report.unverified {
         said.push(
-            "Not every audio file could be read, so they weren\u{2019}t checked for damage."
+            "Not every audio file could be read, so not all of them were checked for damage."
                 .to_string(),
         );
     }
@@ -465,6 +481,31 @@ pub fn repair_summary(report: &RepairReport) -> String {
         ));
     }
     said.join(" ")
+}
+
+/// The files that [of] is about, by what they are of, with so many [others]
+/// beside them that are of nothing in use, and whether that is one file. None
+/// if there are none to name.
+fn files_of(of: &FilesOf, others: usize) -> Option<(String, bool)> {
+    if of.named.is_empty() {
+        return None;
+    }
+    let named = first_few(&of.named, of.named.len() + of.more + others);
+    Some(files_named(&named, of.files + others, of.video))
+}
+
+/// "The audio file of the take \u{201c}Take 1\u{201d}", with so many [files] of what is
+/// [named], a [video] among them or not, and whether that is one file.
+pub fn files_named(named: &str, files: usize, video: bool) -> (String, bool) {
+    let one = files == 1;
+    let what = match (video, one) {
+        (true, true) => "video file",
+        // Some of them can be audio.
+        (true, false) => "files",
+        (false, true) => "audio file",
+        (false, false) => "audio files",
+    };
+    (format!("The {what} of {named}"), one)
 }
 
 /// What [repairs] removes, each with how many: "31 clips, 4 notes and 6
@@ -820,6 +861,76 @@ mod tests {
         );
     }
 
+    fn files_of_each(files: usize, named: &[&str], more: usize) -> FilesOf {
+        FilesOf {
+            files,
+            named: names(named),
+            more,
+            video: false,
+        }
+    }
+
+    // It said "Everything looks consistent." of a take whose file was gone.
+    #[test]
+    fn a_missing_audio_file_is_named_and_is_no_all_clear() {
+        let said = |missing| {
+            repair_summary(&RepairReport {
+                missing,
+                ..RepairReport::default()
+            })
+        };
+        let take = "the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}";
+        let backing = "the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}";
+        assert_eq!(
+            said(files_of_each(1, &[take], 0)),
+            "The audio file of the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d} is missing \
+             from the library folder. Put it back, for example from a backup, or add it again."
+        );
+        let many = files_of_each(
+            7,
+            &[backing, take, "2 examples of \u{201c}Twang\u{201d}"],
+            3,
+        );
+        assert_eq!(
+            said(many.clone()),
+            "The audio files of the backing track \u{201c}Piano\u{201d} of \u{201c}Song\u{201d}, \
+             the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}, 2 examples of \
+             \u{201c}Twang\u{201d} and 3 more are missing from the library folder. Put them back, \
+             for example from a backup, or add them again."
+        );
+        // With a video among them.
+        let video = |of| FilesOf { video: true, ..of };
+        assert!(said(video(many)).starts_with("The files of the backing track"));
+        let one = files_of_each(1, &["an example of \u{201c}Twang\u{201d}"], 0);
+        let one = said(video(one));
+        assert!(one.starts_with("The video file of an example of \u{201c}Twang\u{201d} is missing"));
+    }
+
+    // It counted them, and left the user to look for them.
+    #[test]
+    fn a_damaged_audio_file_is_named() {
+        let said = |corrupt_pool_files, corrupt| {
+            repair_summary(&RepairReport {
+                corrupt_pool_files,
+                corrupt,
+                ..RepairReport::default()
+            })
+        };
+        let of = ["the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}"];
+        assert_eq!(
+            said(1, files_of_each(1, &of, 0)),
+            "Nothing needed fixing. The audio file of the take \u{201c}A\u{201d} of \
+             \u{201c}Song\u{201d} looks damaged and may not play correctly. It was left as before."
+        );
+        // Another is of nothing in use.
+        assert_eq!(
+            said(2, files_of_each(1, &of, 0)),
+            "Nothing needed fixing. The audio files of the take \u{201c}A\u{201d} of \
+             \u{201c}Song\u{201d} and 1 more look damaged and may not play correctly. They were \
+             left as before."
+        );
+    }
+
     #[test]
     fn a_repair_that_did_something_counts_it() {
         let report = RepairReport {
@@ -857,7 +968,8 @@ mod tests {
             "Removed 2 notes that belonged to something that was deleted. Some unused audio files \
              couldn\u{2019}t be moved to the trash, and are still in the library folder. Not every \
              step could be done, so Vocara deletes none of the library\u{2019}s audio files until \
-             you have run Repair library again. Not every audio file could be read, so they weren\u{2019}t checked for damage. A copy of the \
+             you have run Repair library again. Not every audio file could be read, so not all of them \
+             were checked for damage. A copy of the \
              library from before the repair is in the folder \u{201c}backups\u{201d} in the library \
              folder: vocara-1.db. To go back to it, quit Vocara, take vocara.db out of the library \
              folder, with vocara.db-wal and vocara.db-shm if they are there, and put the copy in \
