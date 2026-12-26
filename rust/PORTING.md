@@ -537,12 +537,12 @@ small and written down in the module that has it:
 
 - Touch-only gestures (pointer cancel, a second finger) do not exist on
   iced's desktop pointer.
-- Tab stops on text fields alone (`focus_traversal`). Flutter's also
-  stopped on Material's focusable widgets, all on screens without a text
-  field (the settings rows, slider and switch, the license page's back
-  button and list tiles, the tag and track menus' items), drawing a focus
-  highlight that Space or Enter activated; iced's buttons, sliders and
-  switches take no keyboard focus, so Tab does nothing there.
+- Tab stops on every control a click presses, in the order it is read, and
+  Space or Return presses it (`focus_ring`, `focus_traversal`), where
+  Flutter's stopped on Material's focusable widgets. On macOS that follows
+  the system's "Keyboard navigation" setting; without it Tab goes between
+  text fields. The arrow keys move among a library's cards and set the value
+  of the slider, fader or knob that has the ring, none of which Flutter had.
 - A press on a shown scrollbar's track pages at once, where Flutter's tap
   waited out the gesture arena (to the release, or 100 ms) when a
   recognizer above the view wanted the press too: iced has no arena

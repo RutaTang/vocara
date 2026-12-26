@@ -68,8 +68,7 @@ use std::time::Duration;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, keyed_column, mouse_area, row, Column,
-    Space,
+    canvas as canvas_widget, column, container, keyed_column, mouse_area, row, Column, Space,
 };
 use iced::{
     mouse, widget, Color, Element, Length, Padding, Pixels, Point, Rectangle, Renderer, Size,
@@ -88,12 +87,14 @@ use crate::ui::core::theme::{
     self, alpha, bare_button, boxed, font, height, radius, type_scale, Studio,
 };
 use crate::ui::core::widgets::animated::{animated, animated_container, Decoration};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::confirm_dialog::{
     self, buttons, card as dialog_card, field_label, modal, title, DialogResult, Fade,
 };
 use crate::ui::core::widgets::controls::{
-    dialog_button_colors, icon_button, labelled, view_toggle, DialogButton,
+    dialog_button_colors, icon_button, view_toggle, DialogButton,
 };
+use crate::ui::core::widgets::focus_ring::stop;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::painter::{color_key, KeyedCache};
@@ -259,6 +260,9 @@ pub type AnalysisBuilder<'a, M> = Box<dyn FnOnce() -> Element<'a, M> + 'a>;
 pub enum Message {
     /// The pointer entered (`true`) or left the card of this example.
     Hover(String, bool),
+    /// The keyboard's ring came to a control of an example's card, or left
+    /// them: its icons show as they do under the pointer.
+    Ringed(String, bool),
     /// A drag the zone would take entered (`true`) or left it.
     DragHover(bool),
     /// A card's player.
@@ -322,6 +326,7 @@ pub enum Event {
 pub struct MediaSectionState {
     /// The card under the pointer.
     hovered: Option<String>,
+    ringed: Option<String>,
     /// A drag the zone would take is over it.
     dragging: bool,
 }
@@ -360,6 +365,16 @@ impl MediaSectionState {
             Message::Hover(id, false) => {
                 if self.hovered.as_deref() == Some(id.as_str()) {
                     self.hovered = None;
+                }
+                None
+            }
+            Message::Ringed(id, true) => {
+                self.ringed = Some(id);
+                None
+            }
+            Message::Ringed(id, false) => {
+                if self.ringed.as_deref() == Some(id.as_str()) {
+                    self.ringed = None;
                 }
                 None
             }
@@ -600,7 +615,8 @@ impl<'a> TechniqueMediaSection<'a> {
         M: Clone + 'a,
         F: Fn(Message) -> M + Clone + 'a,
     {
-        let hovered = state.hovered() == Some(m.id.as_str());
+        let id = Some(m.id.as_str());
+        let hovered = state.hovered() == id || state.ringed.as_deref() == id;
         let editable = self.mutable();
         let can_expand = self.can_expand(m, has_analysis);
         let expanded = self.expanded_id == Some(m.id.as_str());
@@ -690,9 +706,13 @@ impl<'a> TechniqueMediaSection<'a> {
                 left: 12.0,
             })
             .style(move |_| boxed(Some(Studio::SURFACE), radius::CARD, Some(border)));
-        mouse_area(card)
+        let card = mouse_area(card)
             .on_enter(on_message(Message::Hover(m.id.clone(), true)))
-            .on_exit(on_message(Message::Hover(m.id.clone(), false)))
+            .on_exit(on_message(Message::Hover(m.id.clone(), false)));
+        let ringed = on_message.clone();
+        let id = m.id.clone();
+        stop(card)
+            .on_ring_within(move |has| ringed(Message::Ringed(id.clone(), has)))
             .into()
     }
 
@@ -736,6 +756,7 @@ impl<'a> TechniqueMediaSection<'a> {
             .width(Length::Fill)
             .padding(0)
             .style(bare_button)
+            .ring_radius(radius::CARD)
             .on_press_maybe(enabled.then_some(Message::Browse));
         // Only where the zone can be seen (see VisibleDropTarget): a drop
         // over a dialog above it added the clip to this technique.
@@ -872,30 +893,20 @@ fn expand_chevron<'a>(expanded: bool, on_tap: Message) -> Element<'a, Message> {
         "Show the analysis"
     };
     let face = move |turns: f32| -> Element<'a, Message> {
+        let glyph = if turns < 0.5 {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronUp
+        };
+        let chevron = icon_button(glyph, on_tap.clone()).panel().tooltip(tip);
         if turns == 0.0 || turns == 0.5 {
-            let glyph = if turns == 0.0 {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronUp
-            };
-            return icon_button(glyph, on_tap.clone())
-                .panel()
-                .tooltip(tip)
-                .into();
+            return chevron.into();
         }
         let turning = canvas_widget(TurnedChevron {
             turns,
             color: Studio::TEXT_SECONDARY,
-        })
-        .width(14)
-        .height(14);
-        labelled(
-            button(container(turning).center(height::PANEL_BUTTON))
-                .padding(0)
-                .style(bare_button)
-                .on_press(on_tap.clone()),
-            tip,
-        )
+        });
+        chevron.drawn(turning.width(14).height(14)).into()
     };
     let turns = if expanded { 0.5 } else { 0.0 };
     animated(turns, CHEVRON_ANIMATION, Curve::Linear, face).into()
@@ -994,7 +1005,7 @@ pub fn rec_button<'a, M: Clone + 'a>(
         .on_press_maybe(on_tap)
         .style(|_, status| {
             let (fill, text, outline) = dialog_button_colors(DialogButton::Secondary, status);
-            iced::widget::button::Style {
+            button::Style {
                 background: fill.map(iced::Background::Color),
                 text_color: text,
                 border: iced::Border {

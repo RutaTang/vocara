@@ -1,0 +1,713 @@
+//! The app used from the keyboard: which control has the ring
+//! (`focus_ring`), where the arrow keys and Tab take it, and what its keys do.
+
+use iced::keyboard::key::Named;
+use iced::{Point, Rectangle};
+use vocara_model::models::audio_fx::TrackFx;
+use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
+use vocara_model::models::fx_bus::FxBus;
+use vocara_model::models::lyric_line::LyricLine;
+use vocara_model::models::practice_note::PracticeNote;
+use vocara_model::models::song_practice::SongPractice;
+use vocara_model::models::technique::Technique;
+use vocara_model::models::technique_marker::TechniqueMarker;
+use vocara_model::models::technique_media::{TechniqueMedia, TechniqueMediaKind};
+use vocara_services::audio_dsp::write_wav_mono;
+
+use super::click_runs::{day, home, id, opened, techniques, Opened, Screen, WIDTH};
+use super::keyboard_back::User;
+use super::*;
+use crate::ui::core::widgets::animated::testing::MS;
+use crate::ui::core::widgets::focus_ring::{self, testing as keys};
+use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, Stop};
+use crate::ui::core::widgets::slide;
+use crate::ui::home::home_screen;
+use crate::ui::song_practice_detail;
+
+impl User {
+    /// What the ring goes round.
+    fn ring(&mut self) -> Option<Rectangle> {
+        let at = self.later();
+        self.screen.drawn(at);
+        ring(|operation| self.screen.operate(operation))
+    }
+
+    /// Whether the ring goes round the first `label`.
+    fn is_on(&mut self, label: &str) -> bool {
+        let ring = self.ring();
+        let shown = self.screen.all(label);
+        ring.zip(shown.first().copied())
+            .is_some_and(|(ring, label)| ring.contains(label.center()))
+    }
+
+    fn holds(&mut self, key: Named) {
+        self.tap(key);
+        let at = self.later();
+        self.screen.feed_in(&[keys::repeat(key)], at);
+    }
+
+    fn dialogs(&self) -> usize {
+        self.screen.app.dialogs()
+    }
+
+    fn routes(&self) -> usize {
+        self.screen.app.routes().len()
+    }
+}
+
+// ------------------------------------------------- Home and the techniques
+
+/// The page of cards `open` opens, its cards `names` in order.
+struct Cards {
+    open: fn() -> Opened,
+    /// The text on the card `n` places after the first.
+    name: fn(usize) -> String,
+    /// What a key asks as it asks to rename it: in a dialog, or on a page.
+    renames_in_a_dialog: bool,
+}
+
+const PAGES: [Cards; 2] = [
+    Cards {
+        open: home,
+        name: |n| format!("Practice {}", 16 - n),
+        renames_in_a_dialog: true,
+    },
+    Cards {
+        open: || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string()),
+        name: |n| format!("Technique {}", 69 - n),
+        renames_in_a_dialog: false,
+    },
+];
+
+/// Neither could be used from the keyboard at all: no key chose a card, let
+/// alone opened, renamed or deleted one.
+#[test]
+fn the_arrow_keys_choose_a_card_and_its_keys_do_what_its_menu_does() {
+    use Named::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Backspace, Enter, Escape, F2};
+    for Cards {
+        open,
+        name,
+        renames_in_a_dialog,
+    } in PAGES
+    {
+        let Opened { app, left } = open();
+        let mut user = User::of(app);
+        // Whatever the system says of Tab.
+        focus_ring::set_navigates(false);
+        let all = left();
+        assert_eq!(user.ring(), None, "none is chosen");
+        for key in [Enter, Backspace, F2] {
+            user.tap(key);
+            assert_eq!((user.dialogs(), user.routes()), (0, 1), "{key:?}");
+        }
+        // Four across.
+        for (key, n) in [
+            (ArrowRight, 0),
+            (ArrowRight, 1),
+            (ArrowDown, 5),
+            (ArrowLeft, 4),
+            (ArrowLeft, 3),
+            (ArrowUp, 3),
+            (ArrowDown, 7),
+        ] {
+            user.tap(key);
+            assert!(user.is_on(&name(n)), "{key:?}: {} has it", name(n));
+        }
+
+        // Asked to delete it, as its trash does; held down or pressed twice,
+        // the key answers nothing.
+        user.holds(Backspace);
+        assert_eq!(user.dialogs(), 1);
+        user.tap(Backspace);
+        user.tap(Named::Space);
+        assert_eq!((user.dialogs(), left()), (1, all));
+        user.tap(Escape);
+        assert_eq!(user.dialogs(), 0);
+        assert!(user.is_on(&name(7)), "asked, and kept");
+
+        // Renamed.
+        user.tap(F2);
+        if renames_in_a_dialog {
+            assert_eq!(user.dialogs(), 1);
+            user.tap(Escape);
+        } else {
+            // Out of the form, then of the page.
+            assert_eq!(user.routes(), 2);
+            user.tap(Escape);
+            user.tap(Escape);
+        }
+        assert_eq!((user.dialogs(), user.routes()), (0, 1));
+        assert!(user.is_on(&name(7)), "after its rename");
+
+        // Deleted, and only by the question's own button.
+        user.tap(Backspace);
+        user.tap(Enter);
+        assert_eq!((user.dialogs(), left()), (1, all));
+        user.clicks("Delete");
+        assert_eq!((user.dialogs(), left()), (0, all - 1));
+        assert_eq!(user.ring(), None, "the pointer was pressed");
+        user.tap(ArrowRight);
+        assert!(user.is_on(&name(0)));
+
+        // Escape lets it go, and is the page's own only then.
+        user.tap(Escape);
+        assert_eq!((user.ring(), user.routes()), (None, 1));
+    }
+}
+
+/// Opened with Return, a card has the ring again as its page is left with a
+/// key: the next goes on from there. Left with a click, none has.
+#[test]
+fn a_card_opened_with_return_has_the_ring_again_on_the_way_back() {
+    for Cards { open, name, .. } in PAGES {
+        for click in [false, true] {
+            let mut user = User::of(open().app);
+            for _ in 0..3 {
+                user.tap(Named::ArrowDown);
+            }
+            assert!(user.is_on(&name(8)));
+            user.tap(Named::Enter);
+            // Home's "Loading practice" holds the keyboard for its beat.
+            let opening = match user.top() {
+                Page::Home(home) => home
+                    .timers()
+                    .into_iter()
+                    .find(|timer| matches!(timer, home_screen::Timer::Opening(_))),
+                _ => None,
+            };
+            if let Some(opening) = opening {
+                user.tap(Named::ArrowDown);
+                assert_eq!(user.ring(), None);
+                let id = user.screen.app.top().expect("Home").0;
+                user.screen
+                    .take_in(vec![Message::Home(id, opening.message())]);
+            }
+            assert_eq!(user.routes(), 2);
+            assert_eq!(user.ring(), None, "nothing on the page it opened");
+            // It has slid in: the cards' widgets are gone.
+            let slid = std::time::Instant::now() + slide::PAGE_TRANSITION;
+            user.screen.take_in(vec![Message::Frame(slid)]);
+            if click {
+                user.clicks_at(Point::new(600.0, 890.0));
+            }
+            // A practice's page has no key for its Back.
+            if let Some((id, Page::Song(_))) = user.screen.app.top() {
+                user.screen
+                    .take_in(vec![Message::Song(id, song_practice_detail::Message::Back)]);
+            } else {
+                user.tap(Named::Escape);
+            }
+            assert_eq!(user.routes(), 1);
+            assert_eq!(user.ring().is_some(), !click);
+            if !click {
+                assert!(user.is_on(&name(8)));
+            }
+        }
+    }
+}
+
+/// A card out of view is scrolled into it, its ring too.
+#[test]
+fn the_card_the_arrow_keys_reach_is_scrolled_into_view() {
+    for Cards { open, .. } in PAGES {
+        let size = Size::new(WIDTH, 640.0);
+        let mut screen = Screen::new(open().app, size, true);
+        for key in [Named::ArrowDown, Named::ArrowUp] {
+            for _ in 0..15 {
+                let at = screen.now + 100 * MS;
+                screen.drawn(at);
+                screen.feed_in(&[keys::key(key)], at);
+                screen.drawn(at + 50 * MS);
+                let ring = ring(|operation| screen.operate(operation)).expect("a ring");
+                assert!(
+                    ring.y >= 52.0 + 3.0 && ring.y + ring.height <= size.height - 3.0,
+                    "{key:?}: {ring:?}"
+                );
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- every page
+
+/// A practice with something of everything on its page: takes long enough to
+/// analyze, with notes, techniques and effects, a backing track, a bus, and
+/// lyrics, some of them timed.
+fn full_song() -> Opened {
+    let library = Arc::new(Library::in_memory());
+    let created = library.song_repo.create_practice("Song").expect("created");
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let hum: Vec<f32> = (0..16_000)
+        .map(|n| 0.3 * (n as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin())
+        .collect();
+    let track = |n: i64| {
+        let file = dir.path().join(format!("take{n}.wav"));
+        std::fs::write(&file, write_wav_mono(&hum, 8000)).expect("a wav");
+        AudioTrack {
+            version_id: created.active_version_id.clone(),
+            ..AudioTrack::new(
+                id("take", n),
+                AudioTrackKind::Vocal,
+                format!("Take {n}"),
+                day(),
+            )
+            .with_audio(file.to_string_lossy(), 0, 2000, Vec::new())
+        }
+    };
+    let mut take = track(1);
+    take.fx = Some(TrackFx {
+        eq_on: true,
+        comp_on: true,
+        de_esser_on: true,
+        gate_on: true,
+        delay_on: true,
+        saturation_on: true,
+        doubler_on: true,
+        limiter_on: true,
+        reverb_on: true,
+        ..TrackFx::flat()
+    });
+    take.notes = vec![PracticeNote {
+        id: id("note", 1),
+        position_ms: 500,
+        end_ms: None,
+        content: "Breath".into(),
+        created_at: day(),
+        updated_at: day(),
+    }];
+    take.technique_markers = vec![TechniqueMarker {
+        id: id("marker", 1),
+        position_ms: 900,
+        end_ms: Some(1400),
+        technique_id: id("technique", 1),
+        technique_name: "Twang".into(),
+        created_at: day(),
+        updated_at: day(),
+    }];
+    let practice = SongPractice {
+        vocal_tracks: vec![Arc::new(take), Arc::new(track(2))],
+        lyrics: vec![
+            LyricLine::new("First line", Some(100)),
+            LyricLine::new("Second line", Some(900)),
+            LyricLine::new("Third line", None),
+        ],
+        fx_buses: vec![Arc::new(FxBus::new(id("bus", 1), "Bus 1", TrackFx::flat()))],
+        ..created.clone()
+    };
+    library.song_repo.save_practice(&practice).expect("saved");
+    let technique = Technique::new(id("technique", 1), "Twang", day(), day());
+    library
+        .technique_repo
+        .save_technique(&technique)
+        .expect("saved");
+    let app = opened(library, &crate::router::song_practice(&created.id));
+    Opened {
+        app,
+        left: Box::new(move || dir.path().exists() as usize),
+    }
+}
+
+/// A technique with everything filled in, and an example of each kind.
+fn full_technique(edit: bool) -> Opened {
+    let library = Arc::new(Library::in_memory());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let example = |n: i64, file: &str, kind: TechniqueMediaKind| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, write_wav_mono(&vec![0.1; 16_000], 8000)).expect("a file");
+        TechniqueMedia {
+            id: id("example", n),
+            path: path.to_string_lossy().into_owned(),
+            kind,
+            label: String::new(),
+            added_at: day(),
+        }
+    };
+    let technique = Technique {
+        aliases: vec!["Edge".into()],
+        tags: vec!["Quality".into()],
+        summary: "Bright".into(),
+        media: vec![
+            example(1, "twang.wav", TechniqueMediaKind::Audio),
+            example(2, "twang.mp4", TechniqueMediaKind::Video),
+        ],
+        ..Technique::new(id("technique", 1), "Twang", day(), day())
+    };
+    library
+        .technique_repo
+        .save_technique(&technique)
+        .expect("saved");
+    let page = crate::router::technique_detail(&id("technique", 1));
+    let app = opened(library, &if edit { format!("{page}/edit") } else { page });
+    Opened {
+        app,
+        left: Box::new(move || dir.path().exists() as usize),
+    }
+}
+
+/// The page `open` opens, and what is clicked on it, one after another.
+struct State {
+    open: fn() -> Opened,
+    clicks: &'static [&'static str],
+}
+
+const fn state(open: fn() -> Opened, clicks: &'static [&'static str]) -> State {
+    State { open, clicks }
+}
+
+const fn on_a_song(clicks: &'static [&'static str]) -> State {
+    state(full_song, clicks)
+}
+
+fn settings() -> Opened {
+    techniques(|_| crate::router::SETTINGS.to_string())
+}
+
+/// Each page, with what can be on it.
+const OPEN_PAGES: [State; 10] = [
+    state(home, &[]),
+    state(settings, &[]),
+    state(|| full_technique(false), &[]),
+    state(|| full_technique(true), &[]),
+    on_a_song(&["Notes"]),
+    on_a_song(&["Edit lyrics"]),
+    on_a_song(&["Sync lyrics to the song"]),
+    on_a_song(&["Enter focus view"]),
+    on_a_song(&["Show analysis panel", "Mixer", "Loop"]),
+    on_a_song(&["Show analysis lanes", "Notes", "Techniques"]),
+];
+
+/// The menus and the dialogs that come up over them.
+const OPEN_OVER: [State; 10] = [
+    state(home, &["New practice"]),
+    state(|| full_technique(true), &["Remove"]),
+    state(|| full_technique(true), &["Rename"]),
+    on_a_song(&["Take 2", "Flat"]),
+    on_a_song(&["Interpretation 1"]),
+    on_a_song(&["Interpretation 1", "New interpretation\u{2026}"]),
+    on_a_song(&["Track menu"]),
+    on_a_song(&["Track menu", "Delete bus\u{2026}"]),
+    on_a_song(&["Add note at playhead"]),
+    on_a_song(&["Add technique at playhead"]),
+];
+
+impl State {
+    fn user(&self) -> User {
+        let mut user = User::of((self.open)().app);
+        focus_ring::set_navigates(true);
+        for label in self.clicks {
+            user.clicks_the_last(label);
+        }
+        user.settles();
+        user
+    }
+}
+
+impl User {
+    /// All that comes of the last thing done has: the page is in.
+    fn settles(&mut self) {
+        let slid = std::time::Instant::now() + slide::PAGE_TRANSITION;
+        self.screen.take_in(vec![Message::Frame(slid)]);
+        for _ in 0..2 {
+            let at = self.later();
+            self.screen.drawn(at);
+        }
+    }
+
+    /// Clicks the last `label`: what is over the page comes after it.
+    fn clicks_the_last(&mut self, label: &str) {
+        self.settles();
+        let shown = self.screen.all(label);
+        let on = shown.last().unwrap_or_else(|| panic!("no {label}"));
+        self.clicks_at(on.center());
+    }
+
+    fn stops(&mut self) -> Vec<Stop> {
+        stops(|operation| self.screen.operate(operation))
+    }
+
+    /// Which of all the stops Tab goes to, from the first it lands on round
+    /// to it again.
+    fn walk(&mut self) -> Vec<usize> {
+        let mut walked = Vec::new();
+        loop {
+            let at = self.screen.now + 16 * MS;
+            self.screen.feed_in(&[keys::key(Named::Tab)], at);
+            let has_it = self.stops().iter().position(|stop| stop.focused);
+            let has_it = has_it.expect("Tab lands on something");
+            if walked.first() == Some(&has_it) {
+                return walked;
+            }
+            assert!(!walked.contains(&has_it), "round to the first");
+            walked.push(has_it);
+        }
+    }
+}
+
+/// Whether `b`, read after `a`, comes before it on the page: to its left in
+/// its row, or over it. (Over it and further right is the next column.)
+fn reads_backwards(a: &Stop, b: &Stop) -> bool {
+    let (a, b) = (a.drawn, b.drawn);
+    let row = (a.center_y() - b.center_y()).abs() < a.height.min(b.height) / 2.0;
+    let over = b.y + b.height <= a.y + 1.0;
+    (row && b.x < a.x) || (over && b.x < a.center_x())
+}
+
+/// Tab goes to all that a click presses (where the pointer is a hand) in each
+/// of `states`, and in the order it is read.
+fn tab_reaches_all(states: &[State]) {
+    for state in states {
+        let mut user = state.user();
+        let clicks = state.clicks;
+        let before = user.stops();
+        let mut walked = user.walk();
+        // It began where the dialog put the focus.
+        walked.sort_unstable();
+        let inside = |stop: &Stop| {
+            stop.drawn.intersection(&stop.clip).is_some_and(|shown| {
+                shown.width >= stop.drawn.width - 1.0 && shown.height >= stop.drawn.height - 1.0
+            })
+        };
+        let read: Vec<&Stop> = walked.iter().map(|&at| &before[at]).collect();
+        let read: Vec<&Stop> = read.into_iter().filter(|stop| inside(stop)).collect();
+        for pair in read.windows(2) {
+            assert!(
+                !reads_backwards(pair[0], pair[1]),
+                "{clicks:?}: after {:?} comes {:?}",
+                pair[0].drawn,
+                pair[1].drawn
+            );
+        }
+
+        let stops = user.stops();
+        let hands = user.screen.hands(8);
+        assert!(hands.len() > 20, "{clicks:?}: the pointer finds buttons");
+        let out: Vec<Point> = hands
+            .into_iter()
+            .filter(|at| {
+                !walked
+                    .iter()
+                    .any(|&stop| stops[stop].drawn.contains(*at) && stops[stop].clip.contains(*at))
+            })
+            .collect();
+        assert!(
+            out.is_empty(),
+            "{clicks:?}: Tab does not reach what is at {out:?}"
+        );
+    }
+}
+
+#[test]
+fn tab_reaches_all_that_a_click_presses_on_every_page() {
+    tab_reaches_all(&OPEN_PAGES);
+}
+
+#[test]
+fn tab_reaches_all_that_a_click_presses_in_menus_and_dialogs_and_nothing_under_them() {
+    tab_reaches_all(&OPEN_OVER);
+    for state in OPEN_OVER {
+        let mut user = state.user();
+        assert!(user.walk().len() < 20, "{:?}: its own", state.clicks);
+    }
+}
+
+// ------------------------------------------------------ menus and dialogs
+
+impl User {
+    /// Tab, until the ring is round `label`, the last that shows: the
+    /// smallest control it lies on, not the card or the row round that.
+    fn tabs_to(&mut self, label: &str) {
+        let on = *self.screen.all(label).last().expect(label);
+        self.tabs_into(on);
+    }
+
+    fn tabs_into(&mut self, on: Rectangle) {
+        let target = stop_at(&self.stops(), on.center());
+        while !self.stops()[target].focused {
+            let at = self.screen.now + 16 * MS;
+            self.screen.feed_in(&[keys::key(Named::Tab)], at);
+        }
+        self.at = self.at.max(self.screen.now);
+    }
+}
+
+/// A menu that Space opens has the ring on the row that is its current one,
+/// or its first; the arrow keys go on from there, Escape closes it and gives
+/// the ring back, and what a row does, its key does.
+#[test]
+fn a_menu_opened_with_a_key_is_used_with_the_keys_and_gives_the_ring_back() {
+    for (opener, first, second) in [
+        ("Flat", "Flat", "Warm Lead"),
+        (
+            "Interpretation 1",
+            "Interpretation 1",
+            "New interpretation\u{2026}",
+        ),
+        ("Track menu", "Auto", ""),
+    ] {
+        let mut user = on_a_song(&["Take 2"]).user();
+        user.tabs_to(opener);
+        let trigger = user.ring().expect("on it");
+        user.holds(Named::Space);
+        assert!(user.is_on_the_last(first), "{opener}: on {first}");
+        let row = user.ring().expect("in the menu");
+        // It hangs from what opened it, not from where the pointer was.
+        let below = row.position() - (trigger.position() + iced::Vector::new(0.0, trigger.height));
+        assert!(
+            below.x.abs() < 40.0 && (0.0..60.0).contains(&below.y),
+            "{opener}: {row:?} by {trigger:?}"
+        );
+        if !second.is_empty() {
+            user.tap(Named::ArrowDown);
+            assert!(user.is_on_the_last(second), "{opener}: on {second}");
+        }
+        user.tap(Named::Escape);
+        assert_eq!(user.ring(), Some(trigger), "{opener}: closed");
+    }
+
+    // A preset picked: the menu goes, and its button has the ring.
+    let mut user = on_a_song(&["Take 2"]).user();
+    user.tabs_to("Flat");
+    let trigger = user.ring();
+    for key in [Named::Space, Named::ArrowDown, Named::Enter] {
+        user.tap(key);
+    }
+    user.settles();
+    assert_eq!(user.screen.all("Warm Lead").len(), 1, "picked");
+    assert_eq!(user.ring(), trigger);
+    // And a click takes it away for good.
+    user.tap(Named::Space);
+    user.clicks_the_last("Bright Lead");
+    assert_eq!(user.ring(), None);
+}
+
+impl User {
+    fn is_on_the_last(&mut self, label: &str) -> bool {
+        let ring = self.ring();
+        let shown = self.screen.all(label).last().copied();
+        ring.zip(shown)
+            .is_some_and(|(ring, label)| ring.contains(label.center()))
+    }
+}
+
+/// Return is a dialog's default button's, unless another has the ring; Tab
+/// keeps to the dialog's own, and Escape closes it at once.
+#[test]
+fn a_dialog_is_answered_with_the_keys() {
+    let ask = || {
+        let Opened { app, left } = home();
+        let mut user = User::of(app);
+        focus_ring::set_navigates(true);
+        user.tabs_to("New practice");
+        user.tap(Named::Enter);
+        user.settles();
+        assert_eq!((user.dialogs(), user.ring()), (1, None), "its field");
+        user.types("Song");
+        (user, left)
+    };
+    // Return in the field creates it.
+    let (mut user, left) = ask();
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!((user.dialogs(), left()), (0, 17));
+    // On Cancel it is Cancel's, and the ring is back on what asked.
+    let (mut user, left) = ask();
+    user.tabs_to("Cancel");
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!((user.dialogs(), left()), (0, 16));
+    assert!(user.is_on("New practice"));
+    // Escape is the dialog's while it is up, with the ring in it too.
+    let (mut user, left) = ask();
+    user.tabs_to("Cancel");
+    user.tap(Named::Escape);
+    user.settles();
+    assert_eq!((user.dialogs(), left()), (0, 16));
+    assert!(user.is_on("New practice"));
+}
+
+/// The guards against a run of clicks hold no key back: a key held down, or
+/// pressed again on what it brought up, answers no question.
+#[test]
+fn a_key_held_or_pressed_again_confirms_no_delete() {
+    // A card's trash, then the technique's own.
+    for (open, trash) in [
+        (home as fn() -> Opened, "Delete practice"),
+        (|| full_technique(false), "Delete technique"),
+    ] {
+        for key in [Named::Space, Named::Enter] {
+            let mut user = state(open, &[]).user();
+            let first = user.screen.all(trash)[0];
+            user.tabs_into(first);
+            user.holds(key);
+            user.holds(key);
+            user.tap(key);
+            assert_eq!((user.dialogs(), user.routes()), (1, 1), "{trash}: {key:?}");
+        }
+    }
+
+    // Saved, the technique has its trash where Save was: the ring is not on
+    // it.
+    let mut user = state(|| full_technique(true), &[]).user();
+    user.tabs_to("Save");
+    user.holds(Named::Space);
+    user.settles();
+    assert!(!user.screen.all("Delete technique").is_empty(), "saved");
+    user.holds(Named::Space);
+    user.tap(Named::Enter);
+    assert_eq!(user.dialogs(), 0);
+}
+
+/// What a key pressed has the ring still, whatever its press changed about it
+/// (an effect's header drawn in a layer while it is off, a chevron turning, the
+/// red dot that comes before a take's \u{22ef}): the next Space is its own, and
+/// does not start playback.
+#[test]
+fn what_a_key_presses_has_the_ring_still() {
+    let presses = |state: &State, on: Rectangle| {
+        let mut user = state.user();
+        let page = user.screen.app.top().map(|(id, _)| id);
+        user.tabs_into(on);
+        user.tap(Named::Space);
+        user.settles();
+        // Closes the menu it opened, which gives the ring back.
+        if !user.screen.all("Rename\u{2026}").is_empty() {
+            user.tap(Named::Escape);
+            user.settles();
+        }
+        let there = user.stops().into_iter().find(|stop| stop.drawn == on);
+        let stays = user.dialogs() == 0 && user.screen.app.top().map(|(id, _)| id) == page;
+        if let Some(stop) = there.filter(|_| stays) {
+            assert!(stop.focused, "{:?}: {on:?}", state.clicks);
+            return true;
+        }
+        false
+    };
+    for edit in [false, true] {
+        let page: fn() -> Opened = if edit {
+            || full_technique(true)
+        } else {
+            || full_technique(false)
+        };
+        let page = state(page, &[]);
+        let stops = page.user().stops();
+        let controls = stops.iter().filter(|stop| !stop.field);
+        let kept = controls.filter(|stop| presses(&page, stop.drawn)).count();
+        assert!(kept > 5, "editing {edit}: {kept}");
+    }
+    // Take 1 is not the one selected.
+    let song = on_a_song(&["Take 2"]);
+    let mut user = song.user();
+    let power = user
+        .stops()
+        .into_iter()
+        .find(|stop| stop.drawn.width == 18.0);
+    let mut on = vec![power.expect("an effect's power button").drawn];
+    for label in ["Track menu", "Show analysis lanes", "M", "Loop"] {
+        let label = user.screen.all(label)[0];
+        let stops = user.stops();
+        on.push(stops[stop_at(&stops, label.center())].drawn);
+    }
+    for on in on {
+        assert!(presses(&song, on), "{on:?} is where it was");
+    }
+}

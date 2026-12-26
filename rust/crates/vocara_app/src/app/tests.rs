@@ -13,6 +13,7 @@ use crate::app::library::Library;
 use crate::ui::core::motion::Curve;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, DialogState};
 
+mod by_keyboard;
 mod click_runs;
 mod keyboard_back;
 

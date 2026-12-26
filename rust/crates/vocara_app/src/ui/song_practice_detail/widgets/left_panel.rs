@@ -57,7 +57,7 @@ use iced::border::Radius;
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::widget::text::{Alignment, Wrapping};
 use iced::widget::{
-    button, canvas as canvas_widget, center, column, container, responsive, row, Column, Space,
+    canvas as canvas_widget, center, column, container, responsive, row, Column, Space,
 };
 use iced::{
     mouse, Background, Color, Element, Event, Length, Padding, Pixels, Point, Rectangle, Renderer,
@@ -83,6 +83,7 @@ use super::voice_profile_view::RANGE_SHARE;
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::controls::{
     icon_button, labelled, msr_button, popup_button, thin_slider, MsrKind, PARAMETER_LABEL_WIDTH,
@@ -92,9 +93,12 @@ use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::line_icon::{self, glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
 use crate::ui::core::widgets::painter::KeyedCache;
-use crate::ui::core::widgets::studio_controls::{fader_db, minus_sign, studio_pan_knob, FADER_TIP};
+use crate::ui::core::widgets::studio_controls::{
+    fader_db, level_step, minus_sign, studio_pan_knob, typed_level, FADER_TIP,
+};
 use crate::ui::core::widgets::studio_hint::{spinner, studio_hint};
 use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::typed_value::{decibels, typed_value, Ask};
 use crate::ui::song_practice_detail::lane_names;
 use crate::ui::song_practice_detail::view_model::analysis_cache::DockTab;
 use crate::ui::song_practice_detail::view_model::mixer_controller::bus_route_would_cycle;
@@ -512,6 +516,13 @@ pub fn fmt_send_db(db: f64) -> String {
     }
 }
 
+/// The bottom of a send's fader, where it is off.
+const SEND_LEAST_DB: f64 = -48.0;
+
+/// How far a key moves a send's fader, in dB, fine and coarse: it reads whole
+/// ones.
+const SEND_STEPS: (f64, f64) = (1.0, 6.0);
+
 /// The send level at fader position `v`: -48 dB to 0 dB, and the bottom
 /// off. The bottom sent at -48 dB under a "-∞" label, so a send pulled all
 /// the way down still fed the bus — audible through its compression or
@@ -520,13 +531,13 @@ pub fn send_level_at(v: f64) -> f64 {
     if v <= 0.0 {
         SEND_OFF_DB
     } else {
-        v * 48.0 - 48.0
+        SEND_LEAST_DB - v * SEND_LEAST_DB
     }
 }
 
 /// Where a send's fader sits for its level.
 pub fn send_fader_value(level_db: f64) -> f64 {
-    ((level_db + 48.0) / 48.0).clamp(0.0, 1.0)
+    ((level_db - SEND_LEAST_DB) / -SEND_LEAST_DB).clamp(0.0, 1.0)
 }
 
 /// Whether a send into `bus` would feed it a second time: a slot already
@@ -1273,6 +1284,8 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
     let channel = strip.channel.clone();
     let pan_channel = channel.clone();
     let volume_channel = channel.clone();
+    let typed_channel = channel.clone();
+    let typed = Ask::default();
     let footer = row![
         msr_button(MsrKind::Mute, strip.muted, Some(on(channel.toggle_mute()))).size(22.0, 20.0),
         msr_button(MsrKind::Solo, strip.soloed, Some(on(channel.toggle_solo()))).size(22.0, 20.0),
@@ -1291,10 +1304,12 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 on(channel.mix_commit()),
             )
             .reset_to(1.0)
+            .by_key(level_step)
+            .types(typed.clone())
             .tip(FADER_TIP),
         )
         .width(Length::Fill),
-        container(
+        container(typed_value(
             studio_text(footer_db(strip.volume))
                 .size(type_scale::LABEL)
                 .line_height(Pixels(type_scale::LINE))
@@ -1303,7 +1318,14 @@ fn channel_footer<'a, M: Clone + 'a>(strip: &Strip<'a>, on: fn(Message) -> M) ->
                 .width(Length::Fill)
                 .align_x(Horizontal::Right)
                 .wrapping(Wrapping::None),
-        )
+            footer_db(strip.volume),
+            typed_level,
+            move |level| {
+                let set = typed_channel.volume_live(level);
+                vec![on(set), on(typed_channel.mix_commit())]
+            },
+            typed,
+        ))
         .width(FOOTER_DB_WIDTH),
     ]
     .spacing(10)
@@ -1471,13 +1493,23 @@ fn routing_rows<'a, M: Clone + 'a>(
             opened,
             on,
         );
-        let level: Element<'a, M> = studio_text(send_db_label(send.level_db))
-            .size(type_scale::LABEL)
-            .line_height(Pixels(type_scale::LINE))
-            .tabular()
-            .color(Studio::TEXT_PRIMARY)
-            .wrapping(Wrapping::None)
-            .into();
+        let typed_channel = channel.clone();
+        let typed = Ask::default();
+        let level = typed_value(
+            studio_text(send_db_label(send.level_db))
+                .size(type_scale::LABEL)
+                .line_height(Pixels(type_scale::LINE))
+                .tabular()
+                .color(Studio::TEXT_PRIMARY)
+                .wrapping(Wrapping::None),
+            send_db_label(send.level_db),
+            |text| decibels(text).map(|db| send_level_at(send_fader_value(db))),
+            move |db| {
+                let set = typed_channel.send_level(i, db);
+                vec![on(set), on(Message::CommitFx)]
+            },
+            typed.clone(),
+        );
         // A double click puts it back at 0 dB, where a new send starts, as
         // the volume beside it and the faders go back to theirs. Its
         // tooltip names it, as the volume's does: the reset hint alone
@@ -1488,6 +1520,8 @@ fn routing_rows<'a, M: Clone + 'a>(
             on(Message::CommitFx),
         )
         .reset_to(send_fader_value(0.0) as f32)
+        .stepping((SEND_LEAST_DB, 0.0), SEND_STEPS)
+        .types(typed)
         .tip(SEND_LEVEL_TIP)
         .into();
         let remove: Element<'a, M> = icon_button(Icon::X, on(channel.remove_send(i)))

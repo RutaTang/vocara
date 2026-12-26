@@ -125,41 +125,43 @@ fn small_rates_and_times_keep_a_decimal_in_their_readout() {
     assert_eq!(fx_value_label(0.255, ""), "26%");
 }
 
+/// Each slider's label, value, unit and ends, as the panel gives them, from
+/// the top of the panel down but for the EQ's bands.
+fn sliders(fx: &TrackFx) -> [(&'static str, f64, &'static str, f64, f64); 24] {
+    let (c, d, g) = (fx.comp, fx.de_esser, fx.gate);
+    let (e, s, o, l, r) = (fx.delay, fx.saturation, fx.doubler, fx.limiter, fx.reverb);
+    [
+        ("Threshold", c.threshold_db, "dB", -48.0, 0.0),
+        ("Ratio", c.ratio, ":1", 1.0, 12.0),
+        ("Makeup", c.makeup_db, "dB", 0.0, 18.0),
+        ("Frequency", d.freq, "Hz", 2000.0, 16000.0),
+        ("Threshold", d.threshold_db, "dB", -60.0, 0.0),
+        ("Range", d.range_db, "dB", 0.0, 24.0),
+        ("Threshold", g.threshold_db, "dB", -80.0, 0.0),
+        ("Range", g.range_db, "dB", 0.0, 80.0),
+        ("Attack", g.attack_ms, "ms", 0.1, 50.0),
+        ("Release", g.release_ms, "ms", 10.0, 500.0),
+        ("Time", e.time_ms, "ms", 1.0, 1500.0),
+        ("Feedback", e.feedback, "", 0.0, 0.95),
+        ("Mix", e.mix, "", 0.0, 1.0),
+        ("Drive", s.drive_db, "dB", 0.0, 36.0),
+        ("Mix", s.mix, "", 0.0, 1.0),
+        ("Delay", o.delay_ms, "ms", 1.0, 50.0),
+        ("Depth", o.depth_ms, "ms", 0.0, 20.0),
+        ("Rate", o.rate_hz, "Hz", 0.05, 8.0),
+        ("Mix", o.mix, "", 0.0, 1.0),
+        ("Ceiling", l.ceiling_db, "dB", -12.0, 0.0),
+        ("Release", l.release_ms, "ms", 1.0, 500.0),
+        ("Size", r.room_size, "", 0.0, 1.0),
+        ("Damping", r.damping, "", 0.0, 1.0),
+        ("Mix", r.wet, "", 0.0, 1.0),
+    ]
+}
+
 // The limiter's ceiling read "0 dB" at its default of -0.3 dB, and the
 // doubler's slowest rate, 0.05 Hz, "0.1 Hz".
 #[test]
 fn every_effect_reads_its_defaults_its_presets_and_its_sliders_ends_as_they_are() {
-    // Each slider's label, value, unit and ends, as the panel gives them.
-    let sliders = |fx: &TrackFx| {
-        let (c, d, g) = (fx.comp, fx.de_esser, fx.gate);
-        let (e, s, o, l, r) = (fx.delay, fx.saturation, fx.doubler, fx.limiter, fx.reverb);
-        [
-            ("Threshold", c.threshold_db, "dB", -48.0, 0.0),
-            ("Ratio", c.ratio, ":1", 1.0, 12.0),
-            ("Makeup", c.makeup_db, "dB", 0.0, 18.0),
-            ("Frequency", d.freq, "Hz", 2000.0, 16000.0),
-            ("Threshold", d.threshold_db, "dB", -60.0, 0.0),
-            ("Range", d.range_db, "dB", 0.0, 24.0),
-            ("Threshold", g.threshold_db, "dB", -80.0, 0.0),
-            ("Range", g.range_db, "dB", 0.0, 80.0),
-            ("Attack", g.attack_ms, "ms", 0.1, 50.0),
-            ("Release", g.release_ms, "ms", 10.0, 500.0),
-            ("Time", e.time_ms, "ms", 1.0, 1500.0),
-            ("Feedback", e.feedback, "", 0.0, 0.95),
-            ("Mix", e.mix, "", 0.0, 1.0),
-            ("Drive", s.drive_db, "dB", 0.0, 36.0),
-            ("Mix", s.mix, "", 0.0, 1.0),
-            ("Delay", o.delay_ms, "ms", 1.0, 50.0),
-            ("Depth", o.depth_ms, "ms", 0.0, 20.0),
-            ("Rate", o.rate_hz, "Hz", 0.05, 8.0),
-            ("Mix", o.mix, "", 0.0, 1.0),
-            ("Ceiling", l.ceiling_db, "dB", -12.0, 0.0),
-            ("Release", l.release_ms, "ms", 1.0, 500.0),
-            ("Size", r.room_size, "", 0.0, 1.0),
-            ("Damping", r.damping, "", 0.0, 1.0),
-            ("Mix", r.wet, "", 0.0, 1.0),
-        ]
-    };
     // The number a readout says.
     let said = |readout: &str| -> f64 {
         let number: String = readout
@@ -1249,7 +1251,8 @@ fn a_double_click_on_an_eq_band_puts_its_gain_back() {
     // Its tooltip says so, as every other's does.
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     assert!(EQ_TIP.ends_with("Double-click it to reset its gain"));
-    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), EQ_TIP));
+    let tip = format!("{EQ_TIP}\n{EQ_KEYS_HINT}");
+    assert!(tip_reads(SIZE, at, view(track(Some(&fx))), &tip));
 }
 
 /// The EQ's well at `fx`, where band `i`'s dot is drawn, and the panel at
@@ -2008,7 +2011,7 @@ fn an_effects_power_button_takes_both_clicks_of_a_double_click() {
 // nothing said so.
 #[test]
 fn a_parameter_slider_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let row = |reset: bool| -> Element<'static, Message> {
         let slider = fx_slider("Threshold", -20.0, -60.0, 0.0, "dB", |_| Message::CommitFx);
@@ -2022,7 +2025,224 @@ fn a_parameter_slider_says_a_double_click_resets_it() {
     let size = Size::new(320.0, 120.0);
     // On the slider, right of the 62 px label.
     let at = Point::new(130.0, 10.0 + SLIDER_HEIGHT / 2.0);
-    let tip = format!("Threshold\n{RESET_HINT}");
+    let tip = with_reset_hint("Threshold");
     assert!(tip_reads(size, at, row(true), &tip));
     assert!(!tip_reads(size, at, row(false), &tip));
+}
+
+// ------------------------------------------------------- from the keyboard
+
+// No key moved an effect's value.
+#[test]
+fn a_key_moves_each_slider_by_what_its_readout_shows_and_a_run_is_saved_once() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::focus_ring::testing::{key, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let fx = with(|fx| {
+        (fx.comp_on, fx.de_esser_on, fx.gate_on) = (true, true, true);
+        (fx.delay_on, fx.saturation_on, fx.doubler_on) = (true, true, true);
+        (fx.limiter_on, fx.reverb_on) = (true, true);
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let mut window = Window::new(SIZE, || page_scope(view(track(Some(&fx)))));
+    // (The first "Delay" is the module's name.)
+    let mut nth = std::collections::HashMap::from([("Delay", 1)]);
+    for (i, (label, value, unit, min, max)) in sliders(&fx).into_iter().enumerate() {
+        let n = nth.entry(label).or_default();
+        let row = text_at(&mut ui, label, *n).unwrap_or_else(|| panic!("{label} {n}"));
+        *n += 1;
+        window.reach(Point::new(W / 2.0, row.center_y()));
+        let mut moved = |event| {
+            let sent = window.does(event);
+            assert_eq!(sent.len(), track_edits(&sent).len(), "{label}: {sent:?}");
+            let to = track_edits(&sent).last().map(|fx| sliders(fx)[i].1);
+            // Its own value, and no other.
+            let expected = to.map(|to| {
+                let mut all = sliders(&fx);
+                all[i].1 = to;
+                all
+            });
+            assert_eq!(track_edits(&sent).last().map(sliders), expected);
+            to
+        };
+        for (event, toward) in [(Named::ArrowRight, 1.0), (Named::ArrowDown, -1.0)] {
+            let end = if toward > 0.0 { max } else { min };
+            let to = moved(key(event));
+            if value == end {
+                assert_eq!(to, None, "{label}, at its end");
+                continue;
+            }
+            let to = to.unwrap_or_else(|| panic!("{label} does not move"));
+            assert!((to - value) * toward > 0.0, "{label}: {value} to {to}");
+            assert_ne!(fx_value_label(to, unit), fx_value_label(value, unit));
+        }
+        assert_eq!(moved(key(Named::Home)), (value != min).then_some(min));
+        assert_eq!(moved(key(Named::End)), (value != max).then_some(max));
+        window.does(up(Named::End));
+        assert_eq!(window.wait(RUN_END - MS), []);
+        assert_eq!(window.wait(MS), [Message::CommitFx], "{label}");
+    }
+}
+
+// From one end to the other, each key changes what is read.
+#[test]
+fn no_key_that_moves_a_value_leaves_its_readout_as_it_was() {
+    use crate::ui::core::widgets::focus_ring::{by_range, Step};
+    for (label, _, unit, min, max) in sliders(&TrackFx::flat()) {
+        let next = by_range(min, max, |v| fx_shown(v, unit));
+        for (step, from, end) in [
+            (Step::Up, min, max),
+            (Step::Down, max, min),
+            (Step::FarUp, min, max),
+            (Step::FarDown, max, min),
+        ] {
+            let mut at = from;
+            let mut keys = 0;
+            while at != end {
+                let to = next(at, step);
+                let read = |v| fx_value_label(v, unit);
+                assert_ne!(read(to), read(at), "{label}: {at} to {to}, {step:?}");
+                at = to;
+                keys += 1;
+                assert!(keys <= 300, "{label} is too long to go through, {step:?}");
+            }
+        }
+    }
+}
+
+// An EQ band answered the pointer alone.
+#[test]
+fn the_keys_move_an_eq_band_by_frequency_gain_and_width_and_show_what_it_is_at() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift, up, with as keyed};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::{key::Named, Modifiers};
+
+    let fx = with(|fx| {
+        fx.eq_on = true;
+        fx.eq[2] = EqBand {
+            freq: 1000.0,
+            gain_db: -4.2,
+            q: 2.0,
+            enabled: false,
+            ..fx.eq[2]
+        };
+    });
+    let well = eq_box(&mut simulator(SIZE, view(track(Some(&fx)))));
+    let h = plot_height(f64::from(EQ_HEIGHT));
+    let dot = band_dot(&fx.eq[2], f64::from(well.width), h);
+    let mut window = Window::new(SIZE, || page_scope(view(track(Some(&fx)))));
+    // Where a drag shows the band's readout: the well's far top corner, the
+    // left one from a band right of its middle.
+    let pill = |window: &mut Window<_>| {
+        let corner = Point::new(well.x + 11.0, well.y + 12.0);
+        window.frames.pixel(corner)
+    };
+    let without = pill(&mut window);
+    window.reach(Point::new(well.x + dot.x as f32, well.y + dot.y as f32));
+    window.wait(MS);
+    assert_ne!(pill(&mut window), without, "it reads what it is at");
+
+    let (option, wide) = (Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT);
+    let third = |octaves: f64| 1000.0 * octaves.exp2();
+    for (event, (freq, gain_db, q)) in [
+        (key(Named::ArrowRight), (third(1.0 / 6.0), -4.2, 2.0)),
+        (key(Named::ArrowLeft), (third(-1.0 / 6.0), -4.2, 2.0)),
+        (shift(Named::ArrowLeft), (500.0, -4.2, 2.0)),
+        (key(Named::ArrowUp), (1000.0, -4.0, 2.0)),
+        (key(Named::ArrowDown), (1000.0, -4.5, 2.0)),
+        (key(Named::PageUp), (1000.0, -3.0, 2.0)),
+        (key(Named::End), (1000.0, EQ_MAX_DB, 2.0)),
+        (
+            keyed(Named::ArrowUp, option, false),
+            (1000.0, -4.2, 1.25f64.exp2()),
+        ),
+        (keyed(Named::ArrowDown, wide, false), (1000.0, -4.2, 1.0)),
+    ] {
+        let sent = window.does(event.clone());
+        let [edit] = &track_edits(&sent)[..] else {
+            panic!("{event:?}: {sent:?}");
+        };
+        let band = edit.eq[2];
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(
+            near(band.freq, freq) && near(band.gain_db, gain_db) && near(band.q, q),
+            "{event:?}: {band:?}"
+        );
+        assert!(band.enabled, "as a drag switches it on");
+        assert_eq!(edit.eq[1], fx.eq[1]);
+    }
+    window.does(up(Named::ArrowDown));
+    assert_eq!(window.wait(RUN_END), [Message::CommitFx]);
+}
+
+// An effect's value could be set by eye only.
+#[test]
+fn each_effects_value_takes_what_is_typed_over_it_inside_its_ends() {
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+
+    let fx = with(|fx| {
+        (fx.comp_on, fx.de_esser_on, fx.gate_on) = (true, true, true);
+        (fx.delay_on, fx.saturation_on, fx.doubler_on) = (true, true, true);
+        (fx.limiter_on, fx.reverb_on) = (true, true);
+    });
+    let mut ui = simulator(SIZE, view(track(Some(&fx))));
+    let mut window = Window::new(SIZE, || page_scope(view(track(Some(&fx)))));
+    // (The first "Delay" is the module's name.)
+    let mut nth = std::collections::HashMap::from([("Delay", 1)]);
+    for (i, (label, value, unit, min, max)) in sliders(&fx).into_iter().enumerate() {
+        let n = nth.entry(label).or_default();
+        let row = text_at(&mut ui, label, *n).unwrap_or_else(|| panic!("{label} {n}"));
+        *n += 1;
+        let at = Point::new(W - 14.0 - 20.0, row.center_y());
+        let mut typed = |text: &str| {
+            let sent = window.type_over(at, text);
+            if sent.is_empty() {
+                return None;
+            }
+            assert_eq!(sent.last(), Some(&Message::CommitFx), "{label}");
+            let edits = track_edits(&sent);
+            assert_eq!((edits.len(), sent.len()), (1, 2), "{label}: {sent:?}");
+            Some(sliders(&edits[0])[i].1)
+        };
+        // What it reads at another value is that value, as near as it reads.
+        let other = [min, max].into_iter().find(|end| *end != value).unwrap();
+        let near = value + (other - value) / 3.0;
+        let shown = fx_value_label(near, unit);
+        let set = typed(&shown).unwrap_or_else(|| panic!("{label}: {shown}"));
+        assert_eq!(fx_value_label(set, unit), shown, "{label}");
+        assert_eq!(typed("99999"), Some(max), "{label}");
+        let under = if min < 0.0 { "-999" } else { "-1" };
+        assert_eq!(typed(under), Some(min), "{label}");
+        assert_eq!(typed("a lot"), None, "{label}");
+    }
+}
+
+#[test]
+fn a_typed_value_is_read_in_its_unit() {
+    for (text, unit, value) in [
+        ("800", "Hz", 800.0),
+        ("1.2 kHz", "Hz", 1200.0),
+        ("1.2k", "Hz", 1200.0),
+        ("0,5", "ms", 0.5),
+        ("1.5 s", "ms", 1500.0),
+        ("4", ":1", 4.0),
+        ("4.0 : 1", ":1", 4.0),
+        ("35", "%", 0.35),
+        ("35 %", "%", 0.35),
+        ("\u{2212}0.3 dB", "dB", -0.3),
+    ] {
+        let read = typed_fx(text, unit).unwrap_or_else(|| panic!("{text}"));
+        assert!((read - value).abs() < 1e-9, "{text}: {read}");
+    }
+    for (text, unit) in [("-\u{221E}", "dB"), ("3 ms", "Hz"), ("1:2", ":1")] {
+        assert_eq!(typed_fx(text, unit), None, "{text}");
+    }
 }

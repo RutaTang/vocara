@@ -1,24 +1,27 @@
-//! The keyboard's focus traversal: Tab and Shift+Tab move the focus to the
-//! next and the previous text field, as Flutter's default shortcuts did
-//! (`WidgetsApp.defaultShortcuts`' `NextFocusIntent` and
-//! `PreviousFocusIntent`, which a focused field on macOS got back from the
-//! platform as `insertTab:` and `insertBacktab:`), through the
-//! `ReadingOrderTraversalPolicy` of the app's `FocusTraversalGroup`.
+//! The keyboard's way through a window: Tab and Shift+Tab move its focus to
+//! the next and the previous control, the arrow keys to the card or the
+//! menu's row beside the one that has it.
 //!
-//! [`focus_scope`] is a route's `FocusScope`: the top page, each dialog,
-//! and an overlay that holds the keyboard ([`holds_keyboard`]) each wrap
-//! their content in one. Tab moves among the fields inside it alone and
-//! goes round at its ends: a dialog's scope looped
+//! [`page_scope`] and [`focus_scope`] are a route's `FocusScope`: the top
+//! page, each dialog, and an overlay that holds the keyboard
+//! ([`holds_keyboard`]) each wrap their content in one. Tab moves among what
+//! is inside it alone and goes round at its ends: a dialog's scope looped
 //! (`TraversalEdgeBehavior.closedLoop`, `showDialog`'s), a page's handed
 //! the focus to the navigator's scope (`parentScope`), whose only
 //! traversable route was the page again, and `HoldsKeyboard`'s scope
-//! looped. With nothing focused, Tab takes the first field and Shift+Tab
-//! the last (`findFirstFocus`, `findLastFocus`). The key is the scope's
-//! (the action consumed it) whether or not a field took the focus.
+//! looped. With nothing focused, Tab takes the first and Shift+Tab the last
+//! (`findFirstFocus`, `findLastFocus`); where what had the focus is gone (a
+//! deleted card), the one after or before its place. The key is the scope's
+//! (the action consumed it) whether or not anything took the focus.
 //!
-//! The order is the fields' order in the widget tree, which on every
-//! screen with more than one field (the technique editor's form) is their
-//! reading order: one column, top to bottom.
+//! Tab stops on text fields and on whatever is a stop of the keyboard's
+//! (`focus_ring`: buttons, menus, sliders, cards), unless the system's
+//! setting keeps it to text fields ([`focus_ring::navigates`]).
+//!
+//! The order is the order in the widget tree, which on every screen is the
+//! reading order: a row's from left to right, a column's top to bottom. (One
+//! laid out otherwise is a bug of its view, which a test of the pages looks
+//! for: `app::tests::by_keyboard`.)
 //!
 //! A field the traversal focuses is focused "from outside": a single-line
 //! one selects all its text (`EditableText.selectAllOnFocus`, true on
@@ -30,25 +33,13 @@
 //! moving forward, its bottom at the view's bottom if it was below it
 //! (`keepVisibleAtEnd`); back, its top at the view's top if it was above
 //! (`keepVisibleAtStart`); after which the field reveals its caret as its
-//! focus coming does ([`text_field::input::scroll`]). (A view inside
-//! another is taken as laid out, its own scroll left out of where the
-//! field is: no screen has a field in nested scroll views.)
+//! focus coming does ([`text_field::input::scroll`]). A control is shown by
+//! the least scroll that has it in view, its ring with it.
 //!
 //! A multi-line field focused by Tab keeps its caret where its `Content`
 //! has it, the start of one it was never put elsewhere in, where Flutter
 //! put a field that had had no selection yet at its end (the app's own
 //! focus requests do the same).
-//!
-//! What else Tab stopped on in Flutter, which the port leaves out: the
-//! app's own buttons (`StudioButton`, the icon buttons, the cards) were
-//! `GestureDetector`s and took no focus, so a scope's only stops were its
-//! text fields, but for Material's own focusable widgets, all on screens
-//! with no text field: the settings page's `InkWell` rows, its `Slider`
-//! and `Switch`, the license page's `BackButton` and `ListTile`s, and the
-//! `InkWell` items of the tag and track menus. There Tab moved a focus
-//! highlight from one to the next and Space or Enter activated it; iced's
-//! buttons, sliders and switches take no keyboard focus and draw none, so
-//! Tab does nothing on those screens.
 //!
 //! [`holds_keyboard`]: super::holds_keyboard
 //! [`text_field::input::scroll`]: super::text_field::input::scroll
@@ -61,15 +52,21 @@ use iced::advanced::widget::operation::Scrollable as ScrollableState;
 use iced::advanced::widget::{tree, Id, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::keyboard::{self, key::Named};
-use iced::{mouse, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
+use super::focus_ring::{self, Place, Scope, Shown, RING_GAP, RING_WIDTH};
 use super::keyboard_back::LetGo;
 use super::text_field::{editor, input};
 
-/// A field the traversal can move the focus to: the state of one of the
-/// app's text fields, as its `operate` hands it over (`Operation::custom`,
-/// with the field's text box as its bounds).
+/// What the traversal can move the focus to: the state of one of the app's
+/// text fields or of a stop (`focus_ring`), as its `operate` hands it over
+/// (`Operation::custom`, with the field's text box or the control as its
+/// bounds).
 pub trait Traversable {
+    /// It is a text field, which every key goes to while it has the focus.
+    fn is_field(&self) -> bool {
+        true
+    }
     /// It can take the focus (`canRequestFocus`: not disabled).
     fn can_focus(&self) -> bool;
     /// It has the focus.
@@ -87,11 +84,16 @@ pub trait Traversable {
 }
 
 /// The traversable state behind an operation's `custom` call, if it is a
-/// text field's.
+/// text field's or a stop's.
 pub(super) fn traversable(state: &mut dyn Any) -> Option<&mut dyn Traversable> {
     if state.is::<input::State>() {
         return state
             .downcast_mut::<input::State>()
+            .map(|s| s as &mut dyn Traversable);
+    }
+    if state.is::<focus_ring::State>() {
+        return state
+            .downcast_mut::<focus_ring::State>()
             .map(|s| s as &mut dyn Traversable);
     }
     state
@@ -99,22 +101,98 @@ pub(super) fn traversable(state: &mut dyn Any) -> Option<&mut dyn Traversable> {
         .map(|s| s as &mut dyn Traversable)
 }
 
-/// `content` as a focus scope (see the module docs).
+/// What a scope is, which says what keys it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A page: Tab.
+    Page,
+    /// What comes up over one and holds the keyboard, and Escape closes.
+    Cover,
+    /// A menu: the arrow keys move among its rows too.
+    Menu,
+    /// Cards on a page, which the arrow keys move between.
+    Cards,
+}
+
+/// `content`, a page, as a focus scope (see the module docs).
+pub fn page_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(content, Kind::Page)
+}
+
+/// `content`, which Escape closes (a dialog, a layer over a page), as a focus
+/// scope (see the module docs). While it is up what had the ring under it
+/// has none, and has it again once it is gone (`focus_ring::Scope`).
 pub fn focus_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(content, Kind::Cover)
+}
+
+/// `content`, a menu, as a focus scope: ↑ and ↓ move among its rows, and →
+/// and ← where some lie side by side (the colour swatches), Home and End to
+/// the first and the last. Come up from the keyboard, it has the ring at once,
+/// on its current row or its first.
+pub fn menu_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(content, Kind::Menu)
+}
+
+/// `content`, in which lies a grid or a list of cards (`focus_ring`'s
+/// [`card`](focus_ring::Stop::card)): the arrow keys move from one to the
+/// one beside it, as they are laid out, and scroll it into view. None has
+/// the ring until the first of those keys, which gives it to the first card
+/// (→ and ↓) or the last (← and ↑). The keys are a text field's while it is
+/// typed in, and any control's that takes them (a slider).
+pub fn card_grid<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(content, Kind::Cards)
+}
+
+fn scope<'a, M: 'a>(content: impl Into<Element<'a, M>>, kind: Kind) -> Element<'a, M> {
     Element::new(FocusScope {
         content: content.into(),
+        kind,
     })
 }
 
 struct FocusScope<'a, M> {
     content: Element<'a, M>,
+    kind: Kind,
 }
 
-/// The fields in a scope, in order: whether each can take the focus, has
-/// it, and its text box.
+/// A scope's state in the widget tree.
+#[derive(Debug, Default)]
+struct ScopeState {
+    scope: Scope,
+    /// Where the ring was at the last frame it was in this scope and not in
+    /// one within it: which of all that can be focused.
+    at: Option<usize>,
+    /// Where it is drawn, if it shows here.
+    shown: Option<Shown>,
+}
+
+/// Tells an operation that the scope it met last ([`ScopeState`]) and that
+/// has not ended ends here.
+struct ScopeEnd;
+
+/// Marks the row of a menu that comes next as its current one: an operation
+/// scrolls it into view as the menu opens, and the ring comes up on it.
+pub struct CurrentRow;
+
+/// One of what is in a scope.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Item {
+    field: bool,
+    /// It can take the focus.
+    open: bool,
+    focused: bool,
+    card: bool,
+    /// A field's text box, or the whole of a control.
+    bounds: Rectangle,
+}
+
+/// What can be focused in a scope, in order.
 #[derive(Default)]
 struct Survey {
-    fields: Vec<(bool, bool, Rectangle)>,
+    items: Vec<Item>,
+    /// Where a menu's current row is ([`CurrentRow`]).
+    current: Option<usize>,
 }
 
 impl Operation for Survey {
@@ -123,37 +201,148 @@ impl Operation for Survey {
     }
 
     fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
-        if let Some(field) = traversable(state) {
-            self.fields
-                .push((field.can_focus(), field.is_focused(), bounds));
+        if state.is::<CurrentRow>() {
+            self.current = Some(self.items.len());
+            return;
+        }
+        let card = state
+            .downcast_ref::<focus_ring::State>()
+            .is_some_and(|stop| stop.place() == Place::Card);
+        if let Some(item) = traversable(state) {
+            self.items.push(Item {
+                field: item.is_field(),
+                open: item.can_focus(),
+                focused: item.is_focused(),
+                card,
+                bounds,
+            });
         }
     }
 }
 
 impl Survey {
-    /// The field Tab (`forward`) or Shift+Tab lands on, among those that
-    /// can take the focus, and the one that has it.
-    fn target(&self, forward: bool) -> Option<(usize, Option<usize>)> {
-        let open: Vec<usize> = (0..self.fields.len())
-            .filter(|&i| self.fields[i].0)
-            .collect();
-        let count = open.len();
-        if count == 0 {
-            return None;
-        }
-        let focused = open.iter().position(|&i| self.fields[i].1);
-        let next = match focused {
-            None if forward => 0,
-            None => count - 1,
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
+    fn of<M>(
+        content: &mut Element<'_, M>,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) -> Self {
+        let mut survey = Self::default();
+        content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, &mut survey);
+        survey
+    }
+
+    fn focused(&self) -> Option<usize> {
+        self.items.iter().position(|item| item.focused)
+    }
+
+    /// What Tab (`forward`) or Shift+Tab lands on, among those that
+    /// can take the focus; `was`, where what had it and is gone was.
+    fn target(&self, forward: bool, was: Option<usize>) -> Option<usize> {
+        let navigates = focus_ring::navigates();
+        let open = |i: &usize| self.items[*i].open && (self.items[*i].field || navigates);
+        let count = self.items.len();
+        // Those after it and those before it: what had the focus is neither,
+        // and what came into the place of one gone is after it.
+        let (after, before) = match (self.focused(), was) {
+            (Some(at), _) => (at + 1, at),
+            (None, Some(at)) => (at.min(count), at.min(count)),
+            (None, None) => (0, count),
         };
-        Some((open[next], focused.map(|at| open[at])))
+        if forward {
+            (after..count).find(open).or_else(|| (0..count).find(open))
+        } else {
+            (0..before).rfind(open).or_else(|| (0..count).rfind(open))
+        }
+    }
+
+    /// What an arrow key `to` lands on, among `kind`'s: the cards, or a
+    /// menu's rows. None at the ends.
+    fn beside(&self, to: Arrow, kind: Kind, was: Option<usize>) -> Option<usize> {
+        let cards = kind == Kind::Cards;
+        let all: Vec<usize> = (0..self.items.len())
+            .filter(|&i| {
+                let item = &self.items[i];
+                item.open && !item.field && item.card == cards
+            })
+            .collect();
+        let onward = matches!(to, Arrow::Right | Arrow::Down | Arrow::First);
+        let at = self.focused().and_then(|focused| {
+            // What lies on a card (its trash) is at the card.
+            all.iter().rposition(|&i| i <= focused).filter(|&at| {
+                all[at] == focused
+                    || self.items[all[at]]
+                        .bounds
+                        .contains(self.items[focused].bounds.center())
+            })
+        });
+        let Some(at) = at else {
+            // What is gone was before the one in its place.
+            let near = was.and_then(|was| {
+                if onward {
+                    all.iter().find(|&&i| i >= was)
+                } else {
+                    all.iter().rfind(|&&i| i < was)
+                }
+            });
+            let end = if onward { all.first() } else { all.last() };
+            return near.or(end).copied();
+        };
+        let bounds = |k: usize| self.items[all[k]].bounds;
+        let here = bounds(at);
+        let row = |a: Rectangle, b: Rectangle| {
+            (a.center_y() - b.center_y()).abs() < a.height.min(b.height) / 2.0
+        };
+        let next = match to {
+            Arrow::First => Some(0),
+            Arrow::Last => Some(all.len() - 1),
+            // Cards read on from one row to the next; a menu's rows are not
+            // beside one another.
+            Arrow::Right => {
+                (at + 1 < all.len() && (cards || row(here, bounds(at + 1)))).then_some(at + 1)
+            }
+            Arrow::Left => at.checked_sub(1).filter(|&k| cards || row(here, bounds(k))),
+            Arrow::Down | Arrow::Up => {
+                let down = to == Arrow::Down;
+                let beyond = |k: &usize| {
+                    let there = bounds(*k);
+                    !row(here, there) && (there.center_y() > here.center_y()) == down
+                };
+                // The nearest row that way, and in it the one most nearly
+                // under or over this one.
+                let distance = |k: usize| (bounds(k).center_y() - here.center_y()).abs();
+                let aside = |k: usize| (bounds(k).center_x() - here.center_x()).abs();
+                (0..all.len())
+                    .filter(beyond)
+                    .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+                    .and_then(|nearest| {
+                        (0..all.len())
+                            .filter(beyond)
+                            .filter(|&k| row(bounds(nearest), bounds(k)))
+                            .min_by(|&a, &b| aside(a).total_cmp(&aside(b)))
+                    })
+            }
+        };
+        next.map(|k| all[k])
     }
 }
 
-/// Moves the focus to the field at `target` (counting every field), away
-/// from any other.
+/// Where an arrow key goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Home and End, in a menu.
+    First,
+    Last,
+}
+
+/// Moves the focus to what is at `target` (counting all that can have it),
+/// away from any other.
 struct Move {
     target: usize,
     index: usize,
@@ -165,45 +354,85 @@ impl Operation for Move {
     }
 
     fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
-        if let Some(field) = traversable(state) {
+        if let Some(item) = traversable(state) {
             if self.index == self.target {
-                field.focus_by_traversal();
-            } else if field.is_focused() {
-                field.unfocus_by_traversal();
+                item.focus_by_traversal();
+            } else if item.is_focused() {
+                item.unfocus_by_traversal();
             }
             self.index += 1;
         }
     }
 }
 
-/// `Scrollable.ensureVisible` of a field's text box `rect`, at once: every
-/// vertical scroll view whose content holds it scrolls, forward, until its
-/// bottom is in view (`keepVisibleAtEnd`), back, until its top is
-/// (`keepVisibleAtStart`).
-struct EnsureVisible {
-    rect: Rectangle,
-    forward: bool,
+/// A scroll view around something, as laid out.
+#[derive(Debug, Clone, Copy)]
+struct View {
+    /// Which of all the views the operation meets it is.
+    index: usize,
+    bounds: Rectangle,
+    content: Rectangle,
+    translation: Vector,
 }
 
-impl EnsureVisible {
-    /// The offset down a view of `viewport` height over `content` scrolled
-    /// `pixels` down takes to show the field.
-    fn target(&self, viewport: f32, content: Rectangle, pixels: f32) -> f32 {
-        let range = (content.height - viewport).max(0.0);
-        let top = self.rect.y - content.y;
-        if self.forward {
-            (top + self.rect.height - viewport)
-                .clamp(0.0, range)
-                .max(pixels)
-        } else {
-            top.clamp(0.0, range).min(pixels)
+/// What [`Locate`] looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sought {
+    /// What is at this place, counting all that can be focused.
+    At(usize),
+    /// What has the ring.
+    Ring,
+}
+
+/// Finds something in a scope, and the scroll views it lies in.
+struct Locate {
+    sought: Sought,
+    /// How many of all that can be focused, and of the scroll views, it has
+    /// met.
+    items: usize,
+    views: usize,
+    /// The views around where it is, the outermost first, and one it is
+    /// about to go into.
+    around: Vec<View>,
+    entering: Option<View>,
+    /// How many scopes within this one it is in.
+    scopes: usize,
+    found: Option<Located>,
+}
+
+struct Located {
+    index: usize,
+    bounds: Rectangle,
+    radius: f32,
+    /// It does something now: a disabled control shows no ring.
+    open: bool,
+    /// It lies in a scope within this one, which draws its ring.
+    nested: bool,
+    views: Vec<View>,
+}
+
+impl Locate {
+    fn new(sought: Sought) -> Self {
+        Self {
+            sought,
+            items: 0,
+            views: 0,
+            around: Vec::new(),
+            entering: None,
+            scopes: 0,
+            found: None,
         }
     }
 }
 
-impl Operation for EnsureVisible {
+impl Operation for Locate {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let view = self.entering.take();
+        self.around.extend(view);
         operate(self);
+        if view.is_some() {
+            self.around.pop();
+        }
     }
 
     fn scrollable(
@@ -212,59 +441,324 @@ impl Operation for EnsureVisible {
         bounds: Rectangle,
         content: Rectangle,
         translation: Vector,
-        state: &mut dyn ScrollableState,
+        _state: &mut dyn ScrollableState,
     ) {
-        let inside = self.rect.y >= content.y
-            && self.rect.y + self.rect.height <= content.y + content.height;
-        if !inside || content.height <= bounds.height {
+        self.entering = Some(View {
+            index: self.views,
+            bounds,
+            content,
+            translation,
+        });
+        self.views += 1;
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if state.is::<ScopeState>() {
+            self.scopes += 1;
             return;
         }
-        let to = self.target(bounds.height, content, translation.y);
-        if to != translation.y {
-            state.scroll_to(AbsoluteOffset {
-                x: None,
-                y: Some(to),
+        if state.is::<ScopeEnd>() {
+            self.scopes -= 1;
+            return;
+        }
+        let radius = state
+            .downcast_ref::<focus_ring::State>()
+            .map(focus_ring::State::radius);
+        let Some(item) = traversable(state) else {
+            return;
+        };
+        let it = match self.sought {
+            Sought::At(at) => at == self.items,
+            Sought::Ring => item.is_focused() && !item.is_field(),
+        };
+        if it && self.found.is_none() {
+            self.found = Some(Located {
+                index: self.items,
+                bounds,
+                radius: radius.unwrap_or_default(),
+                open: item.can_focus(),
+                nested: self.scopes > 0,
+                views: self.around.clone(),
             });
         }
+        self.items += 1;
+    }
+}
+
+impl Located {
+    /// Where its ring is drawn.
+    fn shown(&self) -> Shown {
+        let mut clip = Rectangle::with_size(Size::INFINITE);
+        let mut moved = Vector::ZERO;
+        for view in &self.views {
+            let bounds = view.bounds - moved;
+            clip = clip.intersection(&bounds).unwrap_or(Rectangle {
+                width: 0.0,
+                height: 0.0,
+                ..bounds
+            });
+            moved += view.translation;
+        }
+        Shown {
+            around: self.bounds - moved,
+            clip,
+            radius: self.radius,
+        }
+    }
+
+    /// How far each view around it is to scroll to show it.
+    fn reveal(&self, how: Reveal) -> Vec<(usize, Vector)> {
+        let mut rect = match how {
+            Reveal::Field { .. } => self.bounds,
+            Reveal::Control => self.bounds.expand(REVEAL_MARGIN),
+        };
+        let mut to = Vec::new();
+        // The innermost first: how far that one scrolls says where in the
+        // next it lies.
+        for view in self.views.iter().rev() {
+            let across = |at: f32, long: f32, view: f32, content: f32, pixels: f32| {
+                let range = (content - view).max(0.0);
+                if range == 0.0 {
+                    return pixels;
+                }
+                let end = (at + long - view).clamp(0.0, range);
+                let start = at.clamp(0.0, range);
+                match how {
+                    Reveal::Field { forward: true } => end.max(pixels),
+                    Reveal::Field { forward: false } => start.min(pixels),
+                    // Its start, if it is longer than the view.
+                    Reveal::Control => pixels.max(end).min(start),
+                }
+            };
+            let (size, content) = (view.bounds.size(), view.content);
+            let offset = Vector::new(
+                if matches!(how, Reveal::Field { .. }) {
+                    view.translation.x
+                } else {
+                    across(
+                        rect.x - content.x,
+                        rect.width,
+                        size.width,
+                        content.width,
+                        view.translation.x,
+                    )
+                },
+                across(
+                    rect.y - content.y,
+                    rect.height,
+                    size.height,
+                    content.height,
+                    view.translation.y,
+                ),
+            );
+            if offset != view.translation {
+                to.push((view.index, offset));
+            }
+            rect = rect - offset;
+        }
+        to
+    }
+}
+
+/// How what the focus moved to is brought into view (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    Field { forward: bool },
+    Control,
+}
+
+/// What is kept in view round a control: its ring, and a little more, so
+/// that it is seen to end there.
+const REVEAL_MARGIN: f32 = RING_GAP + RING_WIDTH + 5.0;
+
+/// Scrolls the views at the places given.
+struct ScrollTo {
+    to: Vec<(usize, Vector)>,
+    views: usize,
+}
+
+impl Operation for ScrollTo {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        _bounds: Rectangle,
+        _content: Rectangle,
+        translation: Vector,
+        state: &mut dyn ScrollableState,
+    ) {
+        if let Some((_, to)) = self.to.iter().find(|(view, _)| *view == self.views) {
+            let changed = |to: f32, from: f32| (to != from).then_some(to);
+            state.scroll_to(AbsoluteOffset {
+                x: changed(to.x, translation.x),
+                y: changed(to.y, translation.y),
+            });
+        }
+        self.views += 1;
     }
 }
 
 /// Whether a text field in `content` (laid out as `layout`) has the focus:
 /// it holds the keyboard, and a screen's shortcuts leave every key to it.
 /// Asked before the field has the key: a multi-line field lets Escape go
-/// by uncaptured as it gives up the focus.
+/// by uncaptured as it gives up the focus. (A control with the ring takes
+/// the keys it has itself, and leaves the rest to the screen.)
 pub fn holds_focus<M>(
     content: &mut Element<'_, M>,
     tree: &mut Tree,
     layout: Layout<'_>,
     renderer: &Renderer,
 ) -> bool {
-    let mut survey = Survey::default();
-    content
-        .as_widget_mut()
-        .operate(tree, layout, renderer, &mut survey);
-    survey.fields.iter().any(|&(_, focused, _)| focused)
+    Survey::of(content, tree, layout, renderer)
+        .items
+        .iter()
+        .any(|item| item.field && item.focused)
 }
 
-/// Tab (`forward`) or Shift+Tab in the scope over `content`.
-fn traverse<M>(
+/// Where in `content` (laid out as `layout`) the ring is, if it is there: a
+/// menu that a key opens there hangs from it, as one that a click opens does
+/// from the pointer.
+pub fn ring_in<M>(
     content: &mut Element<'_, M>,
     tree: &mut Tree,
     layout: Layout<'_>,
     renderer: &Renderer,
+) -> Option<Rectangle> {
+    if !focus_ring::shows() {
+        return None;
+    }
+    let mut locate = Locate::new(Sought::Ring);
+    let widget = content.as_widget_mut();
+    widget.operate(tree, layout, renderer, &mut locate);
+    locate.found.map(|located| located.shown().around)
+}
+
+/// The menu in `tree` closes, but is kept to open again: nothing in it has the
+/// ring any more, and what had it before the menu has it again, as when a
+/// scope leaves the window.
+pub fn closed(tree: &mut Tree) {
+    if tree.tag == tree::Tag::of::<ScopeState>() {
+        *tree.state.downcast_mut::<ScopeState>() = ScopeState::default();
+    }
+    focus_ring::let_go_in(tree);
+    tree.children.iter_mut().for_each(closed);
+}
+
+/// Moves the focus to what is at `target` in `content`, and shows it.
+fn go<M>(
+    content: &mut Element<'_, M>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    survey: &Survey,
+    target: usize,
     forward: bool,
 ) {
     let widget = content.as_widget_mut();
-    let mut survey = Survey::default();
-    widget.operate(tree, layout, renderer, &mut survey);
-    let Some((target, focused)) = survey.target(forward) else {
-        return;
-    };
-    if focused != Some(target) {
+    if survey.focused() != Some(target) {
         widget.operate(tree, layout, renderer, &mut Move { target, index: 0 });
     }
-    let rect = survey.fields[target].2;
-    widget.operate(tree, layout, renderer, &mut EnsureVisible { rect, forward });
+    let mut locate = Locate::new(Sought::At(target));
+    widget.operate(tree, layout, renderer, &mut locate);
+    let Some(located) = locate.found else {
+        return;
+    };
+    let to = located.reveal(if survey.items[target].field {
+        Reveal::Field { forward }
+    } else {
+        Reveal::Control
+    });
+    if !to.is_empty() {
+        widget.operate(tree, layout, renderer, &mut ScrollTo { to, views: 0 });
+    }
+}
+
+impl<M> FocusScope<'_, M> {
+    /// Does what `key`, which nothing in the scope took, asks for. Whether
+    /// it is the scope's key.
+    fn key(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        key: Named,
+        modifiers: keyboard::Modifiers,
+    ) -> bool {
+        // Plain Tab and Shift+Tab only (`SingleActivator`s), and the arrow
+        // keys alone.
+        if modifiers.control() || modifiers.alt() || modifiers.logo() {
+            return false;
+        }
+        let arrow = match key {
+            Named::ArrowLeft => Some(Arrow::Left),
+            Named::ArrowRight => Some(Arrow::Right),
+            Named::ArrowUp => Some(Arrow::Up),
+            Named::ArrowDown => Some(Arrow::Down),
+            Named::Home if self.kind == Kind::Menu => Some(Arrow::First),
+            Named::End if self.kind == Kind::Menu => Some(Arrow::Last),
+            _ => None,
+        }
+        .filter(|_| matches!(self.kind, Kind::Menu | Kind::Cards) && !modifiers.shift());
+        if arrow.is_none() && (key != Named::Tab || self.kind == Kind::Cards) {
+            return false;
+        }
+        let state = tree.state.downcast_mut::<ScopeState>();
+        let content = &mut tree.children[0];
+        let survey = Survey::of(&mut self.content, content, layout, renderer);
+        let was = state.at.filter(|_| focus_ring::vanished());
+        let (target, forward) = match arrow {
+            Some(arrow) => {
+                // The arrow keys are a text field's, those too that it has no
+                // use for.
+                if survey.items.iter().any(|item| item.field && item.focused) {
+                    return false;
+                }
+                // Those of a page with no card on it are nobody's.
+                if self.kind == Kind::Cards && !survey.items.iter().any(|item| item.card) {
+                    return false;
+                }
+                (survey.beside(arrow, self.kind, was), true)
+            }
+            None => {
+                let forward = !modifiers.shift();
+                (survey.target(forward, was), forward)
+            }
+        };
+        if let Some(target) = target {
+            go(
+                &mut self.content,
+                content,
+                layout,
+                renderer,
+                &survey,
+                target,
+                forward,
+            );
+        }
+        true
+    }
+
+    /// Finds the ring, for the frame about to be drawn.
+    fn find_ring(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) {
+        let state = tree.state.downcast_mut::<ScopeState>();
+        state.shown = None;
+        if !focus_ring::shows() {
+            return;
+        }
+        let mut locate = Locate::new(Sought::Ring);
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut locate);
+        if let Some(located) = locate.found {
+            state.at = Some(located.index);
+            if located.open && !located.nested && self.kind != Kind::Cards {
+                state.shown = Some(located.shown());
+            }
+        }
+    }
 }
 
 impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
@@ -277,7 +771,11 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
     }
 
     fn tag(&self) -> tree::Tag {
-        tree::Tag::stateless()
+        tree::Tag::of::<ScopeState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(ScopeState::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -318,6 +816,13 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             cursor,
             viewport,
         );
+        let shown = tree.state.downcast_ref::<ScopeState>().shown;
+        if let Some(shown) = shown.filter(|_| focus_ring::shows()) {
+            // A menu's row fills it from side to side; a swatch among them
+            // has the room round it, and could not show a ring in itself.
+            let across = shown.around.width > layout.bounds().width / 2.0;
+            shown.draw(renderer, viewport, self.kind == Kind::Menu && across);
+        }
     }
 
     fn operate(
@@ -327,9 +832,17 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let scope = self.kind != Kind::Cards;
+        if scope {
+            let state = tree.state.downcast_mut::<ScopeState>();
+            operation.custom(None, layout.bounds(), state);
+        }
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
+        if scope {
+            operation.custom(None, layout.bounds(), &mut ScopeEnd);
+        }
     }
 
     fn update(
@@ -343,38 +856,57 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
+        if self.kind != Kind::Cards {
+            let state = tree.state.downcast_mut::<ScopeState>();
+            let content = &mut tree.children[0];
+            let came_from_keys = state.scope.enter(|| {
+                Survey::of(&mut self.content, content, layout, renderer)
+                    .items
+                    .iter()
+                    .any(|item| item.focused && !item.field)
+            });
+            if came_from_keys && self.kind == Kind::Menu {
+                let survey = Survey::of(&mut self.content, content, layout, renderer);
+                let current = survey.current.filter(|&row| survey.items[row].open);
+                let first = || survey.beside(Arrow::First, self.kind, None);
+                if let Some(row) = current.or_else(first) {
+                    let content = (&mut self.content, content);
+                    go(content.0, content.1, layout, renderer, &survey, row, true);
+                }
+            }
+            if came_from_keys | focus_ring::give_back() {
+                shell.request_redraw();
+            }
+        }
+        let closes = matches!(self.kind, Kind::Cover | Kind::Menu);
+        Scope::hand_down(closes, || {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        });
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            self.find_ring(tree, layout, renderer);
+        }
         if shell.is_event_captured() {
             return;
         }
         if let Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(Named::Tab),
+            key: keyboard::Key::Named(key),
             modifiers,
             ..
         }) = event
         {
-            // Plain Tab and Shift+Tab only (`SingleActivator`s).
-            if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                return;
+            if self.key(tree, layout, renderer, *key, *modifiers) {
+                shell.capture_event();
+                shell.request_redraw();
             }
-            traverse(
-                &mut self.content,
-                &mut tree.children[0],
-                layout,
-                renderer,
-                !modifiers.shift(),
-            );
-            shell.capture_event();
-            shell.request_redraw();
         }
     }
 
@@ -410,6 +942,218 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             viewport,
             translation,
         )
+    }
+}
+
+/// Where the ring is and what it can go to, for tests of what lies in a
+/// scope: each takes what runs an operation over the window's widgets.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::time::{Duration, Instant};
+
+    use iced::Point;
+
+    use super::*;
+    use crate::ui::core::widgets::animated::testing::Frames;
+    use crate::ui::core::widgets::pan_zoom::testing::set_event_time;
+
+    /// A window whose view is built anew for each event, as the app's is, and
+    /// which is used from the keyboard.
+    pub struct Window<F> {
+        pub frames: Frames,
+        view: F,
+        at: Instant,
+    }
+
+    impl<F> Window<F> {
+        pub fn new<'a, M: 'a>(size: Size, view: F) -> Self
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            let mut window = Self {
+                frames: Frames::new(size),
+                view,
+                at: Instant::now(),
+            };
+            window.wait(Duration::ZERO);
+            window
+        }
+
+        /// What `event` makes it publish.
+        pub fn does<'a, M: 'a>(&mut self, event: Event) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.all(&[event])
+        }
+
+        /// What `events`, all come before the view is built anew, make it
+        /// publish.
+        pub fn all<'a, M: 'a>(&mut self, events: &[Event]) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            set_event_time(Some(self.at));
+            self.frames.frame_messages((self.view)(), events, self.at).1
+        }
+
+        /// What it publishes by itself, `time` later.
+        pub fn wait<'a, M: 'a>(&mut self, time: Duration) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.at += time;
+            self.all(&[])
+        }
+
+        /// What the ring goes round.
+        pub fn ring<'a, M: 'a>(&mut self) -> Option<Rectangle>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            ring(|operation| self.frames.operate((self.view)(), operation))
+        }
+
+        /// The key pressed, and where the ring is after it.
+        pub fn to<'a, M: 'a>(&mut self, event: Event) -> Option<Rectangle>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.does(event);
+            self.ring()
+        }
+
+        /// Double-clicks at `at`, types `text` there and presses Return: what
+        /// that publishes, but the first click.
+        pub fn type_over<'a, M: 'a>(&mut self, at: Point, text: &str) -> Vec<M>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            use focus_ring::testing::{key, typed};
+            use iced::mouse::{Button, Event as Pointer};
+            // (Another double click than one before it.)
+            self.at += Duration::from_secs(5);
+            self.frames.point_at(at);
+            let press = Event::Mouse(Pointer::ButtonPressed(Button::Left));
+            let release = Event::Mouse(Pointer::ButtonReleased(Button::Left));
+            self.all(&[press.clone(), release.clone()]);
+            let mut events = vec![press, release];
+            events.extend(typed(text));
+            events.push(key(Named::Enter));
+            self.all(&events)
+        }
+
+        /// Tab, until what is drawn at `at` has the ring: the smallest
+        /// control there, not the row or the card round it.
+        pub fn reach<'a, M: 'a>(&mut self, at: Point)
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            let target = stop_at(&self.stops(), at);
+            for _ in 0..200 {
+                self.does(focus_ring::testing::key(Named::Tab));
+                if self.stops()[target].focused {
+                    return;
+                }
+            }
+            panic!("Tab does not come to {at:?}");
+        }
+
+        pub fn stops<'a, M: 'a>(&mut self) -> Vec<Stop>
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            stops(|operation| self.frames.operate((self.view)(), operation))
+        }
+    }
+
+    /// What the ring goes round, where it is drawn.
+    pub fn ring(mut operate: impl FnMut(&mut dyn Operation)) -> Option<Rectangle> {
+        let mut locate = Locate::new(Sought::Ring);
+        operate(&mut locate);
+        locate.found.map(|located| located.shown().around)
+    }
+
+    /// One of all that Tab stops on.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Stop {
+        /// Where it is drawn, and what the scroll views round it show.
+        pub drawn: Rectangle,
+        pub clip: Rectangle,
+        pub field: bool,
+        pub focused: bool,
+    }
+
+    /// All that can be focused, in order.
+    pub fn stops(mut operate: impl FnMut(&mut dyn Operation)) -> Vec<Stop> {
+        let mut survey = Survey::default();
+        operate(&mut survey);
+        let places = (0..survey.items.len()).map(|at| Locate::new(Sought::At(at)));
+        let mut each = Each(places.collect());
+        operate(&mut each);
+        let items = survey.items.iter().zip(each.0);
+        items
+            .filter(|(item, _)| item.open)
+            .map(|(item, locate)| {
+                let shown = locate.found.expect("it is there").shown();
+                Stop {
+                    drawn: shown.around,
+                    clip: shown.clip,
+                    field: item.field,
+                    focused: item.focused,
+                }
+            })
+            .collect()
+    }
+
+    /// Which of `stops` is at `at`: the smallest there.
+    pub fn stop_at(stops: &[Stop], at: Point) -> usize {
+        let area = |stop: &Stop| stop.drawn.width * stop.drawn.height;
+        let there = stops.iter().enumerate();
+        let there = there.filter(|(_, stop)| stop.drawn.contains(at));
+        there
+            .min_by(|(_, a), (_, b)| area(a).total_cmp(&area(b)))
+            .unwrap_or_else(|| panic!("no control at {at:?}"))
+            .0
+    }
+
+    /// Several looked for in one go.
+    struct Each(Vec<Locate>);
+
+    impl Operation for Each {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            let into = |locate: &mut Locate| {
+                let view = locate.entering.take();
+                locate.around.extend(view);
+                view.is_some()
+            };
+            let entered: Vec<bool> = self.0.iter_mut().map(into).collect();
+            operate(self);
+            for (locate, entered) in self.0.iter_mut().zip(entered) {
+                if entered {
+                    locate.around.pop();
+                }
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content: Rectangle,
+            translation: Vector,
+            state: &mut dyn ScrollableState,
+        ) {
+            for locate in &mut self.0 {
+                locate.scrollable(id, bounds, content, translation, state);
+            }
+        }
+
+        fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+            for locate in &mut self.0 {
+                locate.custom(id, bounds, state);
+            }
+        }
     }
 }
 

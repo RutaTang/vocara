@@ -54,9 +54,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{
-    button, center, column, container, hover, responsive, row, stack, Column, Row, Space,
-};
+use iced::keyboard::key::Named;
+use iced::widget::{center, column, container, hover, responsive, row, stack, Column, Row, Space};
 use iced::{Element, Length, Padding, Task};
 use vocara_model::models::technique::Technique;
 use vocara_model::util::dart_string;
@@ -74,10 +73,13 @@ use crate::services::Services;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, bare_button, boxed, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::animated_container;
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
+use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener};
+use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
@@ -89,7 +91,7 @@ use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{
-    card_look, with_card_menu, DELETE, FILL_HOVERED,
+    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, DELETE_KEYS, FILL_HOVERED, RENAME_KEY,
 };
 use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
@@ -187,6 +189,9 @@ pub struct TechniqueLibraryScreen {
     /// (the pages beneath are not drawn), so its pop puts the offset back.
     grid_id: iced::widget::Id,
     grid_scroll: f32,
+    /// The card a key opened last, which has the ring again once its page is
+    /// left.
+    opener: Option<Opener>,
     /// What the sync engine announces after applying remote rows (the
     /// library's broadcast): a freshness reload.
     remote_applied: Arc<RemoteAppliedBroadcast>,
@@ -346,6 +351,7 @@ impl TechniqueLibraryScreen {
         let screen = Self {
             vm: Box::new(vm),
             opening: false,
+            opener: None,
             grid_id: iced::widget::Id::unique(),
             grid_scroll: 0.0,
             remote_applied: services.library.remote_applied.clone(),
@@ -534,6 +540,10 @@ impl TechniqueLibraryScreen {
             return None;
         }
         self.opening = true;
+        self.opener = match &route {
+            Route::Technique { id } | Route::TechniqueEdit { id } => opened_by_key(card_id(id)),
+            _ => None,
+        };
         Some(Navigation::Push(route))
     }
 
@@ -826,6 +836,8 @@ impl Screen for TechniqueLibraryScreen {
                 .width(Length::Fill)
                 .height(Length::Fill)
         ];
+        // The arrow keys go from card to card.
+        let page = card_grid(page);
         // Escape is the back button's, once the search field and the tag
         // menu have had theirs: it did nothing.
         let page = on_escape_back(page, Message::Back);
@@ -844,7 +856,9 @@ impl Screen for TechniqueLibraryScreen {
     fn returned(&mut self, _services: &Services) -> Update<Message> {
         let reload = self.vm.refresh();
         self.opening = false;
-        // Back where it was: the technique page took the grid's widgets.
+        // Back where it was, and the card a key opened with the ring: the
+        // technique page took the grid's widgets.
+        let ring = self.opener.take().map_or_else(Task::none, Opener::back);
         let restore = iced::widget::operation::scroll_to(
             self.grid_id.clone(),
             iced::widget::scrollable::AbsoluteOffset {
@@ -852,7 +866,9 @@ impl Screen for TechniqueLibraryScreen {
                 y: Some(self.grid_scroll),
             },
         );
-        Step::effect(reload).into_update().and_task(restore)
+        Step::effect(reload)
+            .into_update()
+            .and_task(restore.chain(ring))
     }
 
     fn dispose(&mut self, _services: &Services) {
@@ -986,7 +1002,7 @@ fn menu_item<'a>(
     .width(Length::Fill)
     .height(height::PANEL_BUTTON)
     .padding([0, 8])
-    .style(|t, status| iced::widget::button::Style {
+    .style(|t, status| button::Style {
         border: iced::Border {
             radius: radius::SMALL.into(),
             ..iced::Border::default()
@@ -1113,14 +1129,25 @@ fn grid(screen: &TechniqueLibraryScreen) -> Element<'_, Message> {
 
 /// A technique's card (`DESIGN.md`, Cards, as the library's): its name,
 /// its summary and its tags, lifting under the pointer over 120 ms, its
-/// trash at the top right while hovered, its menu on a right click.
+/// trash at the top right while hovered, its menu on a right click. The
+/// keyboard has the same (`focus_ring`): on the card the arrow keys chose,
+/// Return or Space opens it, F2 its edit form, where it is renamed, and ⌫
+/// asks to delete it.
 fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, Message> {
+    let delete = Message::Delete {
+        id: t.id.clone(),
+        name: t.name.clone(),
+    };
     let tap = button(card_face(t, vm))
         .padding(0)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(bare_button)
-        .on_press(Message::Open(t.id.clone()));
+        .on_press(Message::Open(t.id.clone()))
+        .card(card_id(&t.id))
+        .key([Named::F2], Message::Edit(t.id.clone()))
+        .key(DELETE_KEYS, delete.clone())
+        .ring_radius(radius::CARD);
     // The outline over the face: drawn above the content.
     let card = animated_container(tap, CARD_ANIMATION)
         .border_above()
@@ -1129,15 +1156,9 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     // runs under it.
     let trash = container(
         container(
-            icon_button(
-                Icon::Trash2,
-                Message::Delete {
-                    id: t.id.clone(),
-                    name: t.name.clone(),
-                },
-            )
-            .panel()
-            .tooltip(DELETE_TIP),
+            icon_button(Icon::Trash2, delete.clone())
+                .panel()
+                .tooltip(DELETE_TIP),
         )
         .style(|_| boxed(Some(FILL_HOVERED), radius::CONTROL, None)),
     )
@@ -1147,17 +1168,16 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     with_card_menu(
         hover(card, trash),
         vec![
-            StudioMenuItem::new(OPEN, Message::Open(t.id.clone())).icon(Icon::Waypoints),
-            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone())).icon(Icon::Pencil),
-            StudioMenuItem::new(
-                DELETE,
-                Message::Delete {
-                    id: t.id.clone(),
-                    name: t.name.clone(),
-                },
-            )
-            .icon(Icon::Trash2)
-            .danger(true),
+            StudioMenuItem::new(OPEN, Message::Open(t.id.clone()))
+                .icon(Icon::Waypoints)
+                .key("\u{21A9}"),
+            StudioMenuItem::new(EDIT, Message::Edit(t.id.clone()))
+                .icon(Icon::Pencil)
+                .key(RENAME_KEY),
+            StudioMenuItem::new(DELETE, delete)
+                .icon(Icon::Trash2)
+                .key(DELETE_KEY)
+                .danger(true),
         ],
     )
 }
@@ -1367,11 +1387,8 @@ fn tag_chip(label: &str, active: bool) -> Element<'_, Message> {
     .padding([0.0, TAG_PADDING])
     .clip(true)
     .style(move |_, status| {
-        let hovered = matches!(
-            status,
-            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
-        );
-        iced::widget::button::Style {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
             background: Some(iced::Background::Color(if active {
                 Studio::SEGMENT_SELECTED
             } else if hovered {

@@ -40,6 +40,8 @@ use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
+use crate::ui::core::widgets::focus_ring::stop;
+use crate::ui::core::widgets::focus_traversal::{self, menu_scope, CurrentRow};
 use crate::ui::core::widgets::gesture::{barrier_holds, pointer};
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::menu_just_placed;
@@ -115,12 +117,14 @@ pub const TAP_SLOP: f32 = 18.0;
 
 /// `GestureDetector(onTap: ...)` around `content`: a primary press the
 /// content did not take, released within [`TAP_SLOP`] of where it went down,
-/// reports `on_tap` in order. `cursor` is the `MouseRegion`'s, if any.
+/// reports `on_tap` in order, as do Space and Return while it has the
+/// keyboard's ring (`focus_ring`). `cursor` is the `MouseRegion`'s, if any.
 pub fn tap<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     on_tap: Vec<M>,
     cursor: Option<mouse::Interaction>,
 ) -> Element<'a, M> {
+    let pressed = on_tap.clone();
     let wrap = Wrap::<M, Option<Point>>::new(
         content,
         Box::new(move |down, event, bounds, at, shell| match event {
@@ -152,14 +156,13 @@ pub fn tap<'a, M: Clone + 'a>(
             _ => {}
         }),
     );
-    match cursor {
-        Some(interaction) => wrap
-            .interaction(Box::new(move |_, bounds, at| {
-                at.is_over(bounds).then_some(interaction)
-            }))
-            .into(),
-        None => wrap.into(),
-    }
+    let wrap = match cursor {
+        Some(interaction) => wrap.interaction(Box::new(move |_, bounds, at| {
+            at.is_over(bounds).then_some(interaction)
+        })),
+        None => wrap,
+    };
+    stop(wrap).press(pressed).into()
 }
 
 // ------------------------------------------------------------------ keyed
@@ -516,6 +519,8 @@ pub struct PopupMenu<'a, M> {
     trigger: Element<'a, M>,
     menu: Element<'a, M>,
     picked: Rc<Cell<bool>>,
+    /// Set as Space or Return is pressed on the trigger, which opens it too.
+    asked: Rc<Cell<bool>>,
     opens: Opens,
     /// What it reports as the menu opens.
     on_open: Vec<M>,
@@ -530,10 +535,12 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
         opens: Opens,
     ) -> Self {
         let picked = Rc::new(Cell::new(false));
+        let asked = Rc::default();
         Self {
-            trigger: trigger.into(),
-            menu: menu_just_placed("menu", menu_card(items, width, &picked)),
+            trigger: opener(trigger.into(), opens, &asked),
+            menu: menu_scope(menu_just_placed("menu", menu_card(items, width, &picked))),
             picked,
+            asked,
             opens,
             on_open: Vec::new(),
         }
@@ -550,16 +557,18 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
     ) -> Self {
         let picked = Rc::new(Cell::new(false));
         let close = Rc::clone(&picked);
+        let asked = Rc::default();
         Self {
-            trigger: trigger.into(),
-            menu: menu_just_placed(
+            trigger: opener(trigger.into(), opens, &asked),
+            menu: menu_scope(menu_just_placed(
                 "menu",
                 menu.map(move |a| {
                     close.set(true);
                     on_pick(a)
                 }),
-            ),
+            )),
             picked,
+            asked,
             opens,
             on_open: Vec::new(),
         }
@@ -570,6 +579,26 @@ impl<'a, M: Clone + 'a> PopupMenu<'a, M> {
     pub fn on_open(mut self, messages: Vec<M>) -> Self {
         self.on_open = messages;
         self
+    }
+}
+
+/// `trigger`, as a stop of the keyboard's that sets `asked` where a click opens
+/// its menu: what a right click opens (a strip's menu) is asked for elsewhere
+/// too (its lane's ⋯).
+fn opener<'a, M: Clone + 'a>(
+    trigger: Element<'a, M>,
+    opens: Opens,
+    asked: &Rc<Cell<bool>>,
+) -> Element<'a, M> {
+    let asked = Rc::clone(asked);
+    match opens {
+        Opens::BelowOnTap => stop(trigger)
+            .press_with(move |shell| {
+                asked.set(true);
+                shell.request_redraw();
+            })
+            .into(),
+        Opens::AtSecondaryPress => trigger,
     }
 }
 
@@ -765,6 +794,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for PopupMenu<'a, M> {
             shell.request_redraw();
         };
         match (self.opens, event) {
+            _ if self.asked.take() => {
+                open(state, Vector::new(0.0, bounds.height + ANCHOR_GAP), shell);
+            }
             (Opens::BelowOnTap, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
                 if shell.is_event_captured() {
                     return;
@@ -899,6 +931,7 @@ struct MenuOverlay<'a, 'b, M> {
 impl<M> MenuOverlay<'_, '_, M> {
     fn close(&mut self, shell: &mut Shell<'_, M>) {
         self.state.open = None;
+        focus_traversal::closed(self.tree);
         shell.invalidate_layout();
         shell.request_redraw();
     }
@@ -1068,9 +1101,6 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
         }
     }
 }
-
-/// Marks a menu's current row for [`reveal_current`].
-struct CurrentRow;
 
 /// `content`, marked as its menu's current row for [`reveal_current`] (the
 /// studio menus' rows, `track_context_menu::MenuRow`, which are buttons).
@@ -1450,9 +1480,6 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MenuRow<'_, M> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        if self.current {
-            operation.custom(None, layout.bounds(), &mut CurrentRow);
-        }
         if let Some(content) = layout.children().next() {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -1558,7 +1585,21 @@ struct RowState {
 
 impl<'a, M: Clone + 'a> From<MenuRow<'a, M>> for Element<'a, M> {
     fn from(row: MenuRow<'a, M>) -> Self {
-        Element::new(row)
+        let current = row.current;
+        let (on_tap, picked) = (row.on_tap.clone(), Rc::clone(&row.picked));
+        let row = stop(Element::new(row))
+            .radius(0.0)
+            .press_with(move |shell| {
+                for m in &on_tap {
+                    shell.publish(m.clone());
+                }
+                picked.set(true);
+            });
+        if current {
+            current_row(row)
+        } else {
+            row.into()
+        }
     }
 }
 

@@ -1886,6 +1886,34 @@ fn a_notes_or_techniques_card_lifts_under_the_pointer() {
     }
 }
 
+// A line, a note and a technique answered a click alone.
+#[test]
+fn the_keyboard_presses_the_panels_lines_and_tiles() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let line = LyricLine::new("First line", Some(1000));
+    let mut vm = Vm::reading(vec![line.clone()]);
+    let state = LyricsPanelState::new();
+    let pressed = |vm: &Vm, label: &str| {
+        let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+        let at = bounds_of(&mut ui, &state, vm, label).expect(label);
+        let as_text = String::new;
+        let view = || page_scope(right_panel(&state, vm.data(&as_text)));
+        let mut window = Window::new(Size::new(300.0, 600.0), view);
+        window.reach(at.bounds().center());
+        window.does(key(Named::Space))
+    };
+    assert_eq!(pressed(&vm, "First line"), [Message::SeekToLyric(line)]);
+    vm.tab = RightTab::Techniques;
+    vm.track = Some(annotated_take(AudioTrackKind::Vocal));
+    assert_eq!(
+        pressed(&vm, "Twang"),
+        [Message::Seek(Duration::from_millis(3_000))]
+    );
+}
+
 #[test]
 fn a_technique_tile_seeks_and_only_its_button_removes() {
     let mut vm = Vm::reading(Vec::new());

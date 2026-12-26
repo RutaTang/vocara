@@ -19,9 +19,9 @@
 //! anywhere in a dialog presses the button drawn as its default, as a macOS
 //! alert takes it, once the dialog could have been read ([`settling`]). A
 //! destructive one (Delete, Discard, Clear, Remove) is not drawn so, and
-//! there Return does nothing: a stray one never deletes. The buttons take no
-//! keyboard focus (see
-//! `focus_traversal`), so Tab moves no focus ring between them. While a
+//! there Return does nothing: a stray one never deletes. Tab goes round the
+//! dialog's own fields and buttons (`focus_traversal`), and one that has the
+//! ring takes Return and Space from the default: it presses that. While a
 //! dialog is up it holds the keyboard: nothing beneath sees a key.
 //!
 //! A prompt opened with text in its field selects that text, as a macOS

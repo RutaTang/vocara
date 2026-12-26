@@ -1129,6 +1129,51 @@ fn a_note_marker_opens_its_note() {
     );
 }
 
+// The row had its fader and buttons for the keyboard, and nothing of what a
+// click does on the row itself: its header, a clip, a note, the \u{2026} menu.
+#[test]
+fn the_keyboard_presses_what_a_click_does_on_the_row() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let note = PracticeNote {
+        id: "n1".into(),
+        position_ms: 2000,
+        end_ms: None,
+        content: "breath".into(),
+        created_at: created(),
+        updated_at: created(),
+    };
+    let track = AudioTrack {
+        notes: vec![note],
+        ..clips_take(&[("a".into(), 1500), ("b".into(), 4000)])
+    };
+    let mut window = Window::new(WINDOW, || page_scope(row_of(&track)));
+    let on = |label| {
+        let found = sim(row_of(&track)).find(label).expect(label);
+        found.bounds().center()
+    };
+    let (name, menu) = (on("Take 1"), on(TRACK_MENU));
+    let marker = Point::new(
+        TRACK_HEADER_W + 0.2 * LANE_W,
+        TRACK_ROW_HEIGHT - 1.0 - 1.0 - 8.0,
+    );
+    let a = Message::SelectClip("a".into());
+    let b = Message::SelectClip("b".into());
+    for (at, press, does) in [
+        (name, Named::Space, Message::Select),
+        (name, Named::F2, Message::Rename),
+        (menu, Named::Enter, Message::ContextMenu),
+        (clip_center(1500, 1000), Named::Space, a),
+        (clip_center(4000, 1000), Named::Enter, b),
+        (marker, Named::Space, Message::EditNote("n1".into())),
+    ] {
+        window.reach(at);
+        assert_eq!(window.does(key(press)), [does], "at {at:?}");
+    }
+}
+
 // A note at 0:00 was centred on the lane's left edge: half its diamond
 // showed, under the playhead.
 #[test]

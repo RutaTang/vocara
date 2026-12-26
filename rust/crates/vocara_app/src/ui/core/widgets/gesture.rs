@@ -928,6 +928,48 @@ mod tests {
         assert!(moves > 20, "{moves} moves handled");
     }
 
+    // iced's own button takes a click and no key: one of them on a page the
+    // walk with Tab does not open (`app`'s `by_keyboard`) would go unseen.
+    #[test]
+    fn every_button_is_the_apps_own_which_the_keyboard_reaches() {
+        /// The names `code` takes from `iced::widget`.
+        fn from_iced(code: &str) -> Vec<&str> {
+            let uses = code.match_indices("iced::widget::");
+            let taken = uses.flat_map(|(at, path)| {
+                let names = &code[at + path.len()..];
+                match names.strip_prefix('{') {
+                    Some(names) => names.split('}').next().unwrap_or_default(),
+                    None => (names
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next())
+                    .unwrap_or_default(),
+                }
+                .split(',')
+            });
+            taken.collect()
+        }
+        let is_button = |name: &&str| ["button", "Button"].contains(name);
+        for taken in [
+            "use iced::widget::{column,\n    button, row};",
+            "use iced::widget::button;",
+            "let one = iced::widget::button(face);",
+            "one: iced::widget::Button<'a, M>,",
+        ] {
+            assert!(from_iced(&code(taken)).iter().any(is_button), "{taken}");
+        }
+        for path in all_sources() {
+            if path.ends_with("widgets/button.rs") {
+                continue;
+            }
+            let code = code(&std::fs::read_to_string(&path).expect("a source file"));
+            assert!(
+                !from_iced(&code).iter().any(is_button),
+                "{}: use `core::widgets::button`",
+                path.display()
+            );
+        }
+    }
+
     /// Every control that waits for the primary button to come up: its file,
     /// how many times that handles the release, and the test that presses
     /// another button, or opens something over it, meanwhile

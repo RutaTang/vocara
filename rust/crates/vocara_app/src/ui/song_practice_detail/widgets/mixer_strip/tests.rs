@@ -1950,7 +1950,7 @@ fn a_locked_monitor_reads_speaker_and_ignores_the_pointer() {
 // locked one still says why it is locked, and nothing of a reset.
 #[test]
 fn the_monitor_knob_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let tracks = one_take();
     let strip = |allowed| MixerStrip {
@@ -1962,7 +1962,7 @@ fn the_monitor_knob_says_a_double_click_resets_it() {
         ..desk(&tracks, &[], true)
     };
     let at = monitor_knob(&mut simulator(STRIP, strip(true).view()), "50%");
-    let hinted = format!("{MONITOR_TIP}\n{RESET_HINT}");
+    let hinted = with_reset_hint(MONITOR_TIP);
     assert!(tip_reads(STRIP, at, strip(true).view(), &hinted));
     let at = monitor_knob(&mut simulator(STRIP, strip(false).view()), "spkr");
     let why = monitor_lock_message(&strip(false).mic).expect("locked");
@@ -2072,7 +2072,7 @@ fn a_route_reads_its_bus_name_or_the_master() {
 // A double click put a mixer fader back at 0 dB, and nothing said so.
 #[test]
 fn a_mixer_fader_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     use iced::widget::container;
     let fader = |tip: &'static str| -> Element<'static, Message> {
@@ -2080,10 +2080,12 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
             0.5,
             Vec::new(),
             Some(FaderInput {
-                on_changed: Box::new(|_| Message::CommitAudioGains),
+                on_changed: Rc::new(|_| Message::CommitAudioGains),
                 on_change_end: Message::CommitAudioGains,
                 reset: 1.0,
+                next: level_step,
                 tip,
+                types: Ask::default(),
             }),
         ))
         .padding(20)
@@ -2094,7 +2096,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
     let at = Point::new(20.0 + FADER_WIDTH / 2.0, 100.0);
     for tip in [FADER_TIP, RECORD_GAIN_TIP] {
         assert!(
-            tip_reads(size, at, fader(tip), &format!("{tip}\n{RESET_HINT}")),
+            tip_reads(size, at, fader(tip), &with_reset_hint(tip)),
             "{tip}"
         );
     }
@@ -2103,12 +2105,7 @@ fn a_mixer_fader_says_a_double_click_resets_it() {
         .padding(20)
         .height(200)
         .into();
-    assert!(!tip_reads(
-        size,
-        at,
-        meter,
-        &format!("{FADER_TIP}\n{RESET_HINT}")
-    ));
+    assert!(!tip_reads(size, at, meter, &with_reset_hint(FADER_TIP)));
 }
 
 // Such a name lay past its strip's right edge, on the next one's
@@ -2137,4 +2134,224 @@ fn a_name_that_reads_from_the_right_lies_on_its_strip() {
             assert!(row(beside, beside + 12.0) < 0x80, "nothing beside {name}");
         }
     }
+}
+
+// ------------------------------------------------------- from the keyboard
+
+/// What a message sets, and to what: dB for a level.
+fn set_to(message: &Message) -> (&'static str, f64) {
+    let db = |level: f64| 20.0 * level.log10();
+    match message {
+        Message::SetMonitorGainLive { gain } => ("monitor", *gain),
+        Message::SetRecordGainDbLive { db } => ("record gain", *db),
+        Message::SetTrackPanLive { id, pan } if id == "t0" => ("take's pan", *pan),
+        Message::SetTrackVolumeLive { id, volume } if id == "t0" => ("take's level", db(*volume)),
+        Message::SetBusPanLive { id, pan } if id == "b" => ("bus's pan", *pan),
+        Message::SetBusVolumeLive { id, volume } if id == "b" => ("bus's level", db(*volume)),
+        Message::SetMasterVolumeLive { gain } => ("master's level", db(*gain)),
+        other => panic!("{other:?}"),
+    }
+}
+
+// The dB under a fader was a number to read, not one to type.
+#[test]
+fn a_db_field_takes_what_is_typed_in_it_up_to_the_faders_ends() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, typed};
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let tracks = take_at(0.5);
+    let buses = [Arc::new(FxBus {
+        volume: 0.25,
+        ..FxBus::clone(&fx_bus("b", "Hall"))
+    })];
+    let desk = MixerStrip {
+        mic: MicInput {
+            record_gain_db: 12.0,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &buses, true)
+    };
+    let size = Size::new(900.0, 400.0);
+    let mut ui = simulator(size, desk.view());
+    let off = f64::NEG_INFINITY;
+    let (take, bus) = (strip_db(0.5), strip_db(0.25));
+    // Each number, and what three texts set it to: one in its range, one past
+    // an end, one in words.
+    let fields = [
+        (
+            "+12.0",
+            "record gain",
+            [6.5, 40.0, 0.0],
+            Message::CommitAudioGains,
+        ),
+        (
+            &*take,
+            "take's level",
+            [-6.5, 0.0, off],
+            Message::CommitTrackVolume,
+        ),
+        (&*bus, "bus's level", [-6.5, 0.0, off], Message::CommitFx),
+        (
+            MASTER_DB,
+            "master's level",
+            [-6.5, 0.0, off],
+            Message::CommitMasterVolume,
+        ),
+    ];
+    let mut window = Window::new(size, || page_scope(desk.view()));
+    for (label, what, to, save) in fields {
+        let at = text_at(&mut ui, label, 0).unwrap_or_else(|| panic!("{label}"));
+        let half = if to[0] > 0.0 { "6,5" } else { "\u{2212}6.5 dB" };
+        for (text, to) in [(half, to[0]), ("+90", to[1]), ("-\u{221E}", to[2])] {
+            let sent = window.type_over(at.center(), text);
+            assert_eq!(sent.len(), 2, "{what}: {sent:?}");
+            let (it, value) = set_to(&sent[0]);
+            assert_eq!(it, what);
+            assert!(
+                value == to || (value - to).abs() < 1e-6,
+                "{text}: {value}, not {to}"
+            );
+            assert_eq!(sent[1], save);
+        }
+        assert_eq!(window.type_over(at.center(), "loud"), []);
+        // From its fader, by Return.
+        let above = Point::new(at.center_x() - 12.0, at.y - 40.0);
+        window.reach(above);
+        assert_eq!(window.does(key(Named::Enter)), []);
+        assert_eq!(window.all(&typed("3")), []);
+        let sent = window.does(key(Named::Enter));
+        assert_eq!(sent.len(), 2, "{what}: {sent:?}");
+        assert_eq!(set_to(&sent[0]).0, what);
+    }
+}
+
+// No key moved a fader or a knob of the mixer.
+#[test]
+fn the_keys_move_each_fader_and_knob_of_the_desk_and_save_a_run_of_them_once() {
+    use crate::ui::core::widgets::animated::testing::MS;
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let mut take = AudioTrack::clone(&take_at(0.5)[0]);
+    take.pan = 0.2;
+    let tracks = [Arc::new(take)];
+    let buses = [Arc::new(FxBus {
+        volume: 0.25,
+        pan: -0.5,
+        ..FxBus::clone(&fx_bus("b", "Hall"))
+    })];
+    let desk = MixerStrip {
+        mic: MicInput {
+            monitor_gain: 0.5,
+            record_gain_db: 12.0,
+            ..MicInput::default()
+        },
+        ..desk(&tracks, &buses, true)
+    };
+    let size = Size::new(900.0, 400.0);
+    let mut ui = simulator(size, desk.view());
+    // (Of the fader over a dB field, a place on its column's lower part.)
+    let over = |ui: &mut Simulator<'_, Message>, field: &str, meters: usize| {
+        let field = text_at(ui, field, 0).unwrap_or_else(|| panic!("{field}"));
+        let column = field.center_x() - fader_meters_width(meters) / 2.0 + FADER_WIDTH / 2.0;
+        Point::new(column, field.y - 40.0)
+    };
+    // Each one's place, what it is, where it is, and where ↑, ⇧↓, Home and
+    // End take it from there.
+    let off = f64::NEG_INFINITY;
+    let controls = [
+        (
+            monitor_knob(&mut ui, "50%"),
+            ("monitor", 0.51, 0.4, 0.0, 1.0),
+            Message::CommitAudioGains,
+        ),
+        (
+            over(&mut ui, "+12.0", 1),
+            ("record gain", 12.5, 9.0, 0.0, 40.0),
+            Message::CommitAudioGains,
+        ),
+        (
+            monitor_knob(&mut ui, "R20"),
+            ("take's pan", 0.21, 0.1, -1.0, 1.0),
+            Message::CommitTrackVolume,
+        ),
+        (
+            over(&mut ui, &strip_db(0.5), 2),
+            ("take's level", -6.0, -9.0, off, 0.0),
+            Message::CommitTrackVolume,
+        ),
+        (
+            monitor_knob(&mut ui, "L50"),
+            ("bus's pan", -0.49, -0.6, -1.0, 1.0),
+            Message::CommitFx,
+        ),
+        (
+            over(&mut ui, &strip_db(0.25), 2),
+            ("bus's level", -12.0, -15.0, off, 0.0),
+            Message::CommitFx,
+        ),
+        (
+            over(&mut ui, MASTER_DB, 2),
+            ("master's level", -1.5, -3.0, off, 0.0),
+            Message::CommitMasterVolume,
+        ),
+    ];
+    let mut window = Window::new(size, || page_scope(desk.view()));
+    for (at, (what, fine, coarse, least, most), save) in controls {
+        // The pointer over it does not make the keys its own.
+        window.frames.point_at(at);
+        assert_eq!(window.does(key(Named::ArrowUp)), [], "{what}");
+        window.reach(at);
+        for (event, to) in [
+            (key(Named::ArrowUp), fine),
+            (key(Named::ArrowRight), fine),
+            (shift(Named::ArrowDown), coarse),
+            (key(Named::PageDown), coarse),
+            (key(Named::Home), least),
+            (key(Named::End), most),
+        ] {
+            let sent = window.does(event);
+            assert_eq!(sent.len(), 1, "{what}: {sent:?}");
+            let (it, value) = set_to(&sent[0]);
+            assert_eq!(it, what);
+            assert!(
+                value == to || (value - to).abs() < 1e-6,
+                "{sent:?}, not {to}"
+            );
+        }
+        window.does(up(Named::End));
+        assert_eq!(window.wait(RUN_END - MS), []);
+        assert_eq!(window.wait(MS), [save], "{what}");
+        // The ring gone, so are the keys.
+        window.does(press());
+        window.does(release());
+        window.wait(RUN_END);
+        assert_eq!(window.ring(), None);
+    }
+}
+
+#[test]
+fn a_locked_monitor_takes_no_key() {
+    use crate::ui::core::widgets::focus_traversal::testing::stops;
+    let of = |monitor_allowed| {
+        let desk = MixerStrip {
+            mic: MicInput {
+                monitor_allowed,
+                ..MicInput::default()
+            },
+            ..desk(&[], &[], true)
+        };
+        let mut ui = simulator(STRIP, desk.view());
+        let reading = if monitor_allowed { "off" } else { "spkr" };
+        let knob = monitor_knob(&mut ui, reading);
+        let mut frames = crate::ui::core::widgets::animated::testing::Frames::new(STRIP);
+        let stops = stops(|operation| frames.operate(desk.view(), operation));
+        stops.iter().any(|stop| stop.drawn.contains(knob))
+    };
+    assert_eq!((of(true), of(false)), (true, false));
 }

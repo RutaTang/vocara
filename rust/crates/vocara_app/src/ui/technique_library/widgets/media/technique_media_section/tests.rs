@@ -524,6 +524,55 @@ fn a_cards_actions_show_while_the_pointer_is_over_it() {
     assert_eq!(page.state.hovered(), Some("M0"));
 }
 
+// They show under the pointer alone: from the keyboard, the ring went round
+// nothing.
+#[test]
+fn a_cards_actions_show_while_one_of_them_has_the_ring() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let mut page = Page::new(two());
+    let editing = |s: &mut TechniqueMediaSection<'_>| s.exportable = true;
+    let trash = glyph(Icon::Trash2);
+    let on = |page: &Page, n| page.find_nth(&editing, &trash, n).expect("a trash");
+    let said = {
+        let mut window = Window::new(SIZE, || page_scope(page.view(&editing)));
+        window.reach(on(&page, 1).center());
+        let mut said: Vec<Host> = Vec::new();
+        // Off the page's card again: to the zone, or round.
+        while window.ring().is_some_and(|ring| ring.width < 40.0) {
+            said.extend(window.does(key(Named::Tab)));
+        }
+        said
+    };
+    assert_eq!(
+        said,
+        [Host::Media(Message::Ringed("M1".into(), false))],
+        "gone from the card, not from one control to the next"
+    );
+    let ink = |page: &Page, n: usize| {
+        let at = on(page, n);
+        let mut window =
+            crate::ui::core::widgets::animated::testing::Frames::new(Size::new(SIZE.width, 900.0));
+        let t0 = std::time::Instant::now();
+        window.frame(page.view(&editing), &[], t0);
+        let card = window.pixel(at.position() - iced::Vector::new(2.0, 0.0));
+        let within = |x: usize, y: usize| at.position() + iced::Vector::new(x as f32, y as f32);
+        let inside = (0..at.width as usize * at.height as usize).map(|i| {
+            let wide = at.width as usize;
+            window.pixel(within(i % wide, i / wide))
+        });
+        inside.filter(|pixel| *pixel != card).count()
+    };
+    assert_eq!((ink(&page, 0), ink(&page, 1)), (0, 0), "hidden");
+    let _ = page.update(&editing, Message::Ringed("M1".into(), true));
+    assert_eq!(ink(&page, 0), 0);
+    assert!(ink(&page, 1) > 10, "shown with the ring");
+    let _ = page.update(&editing, Message::Ringed("M1".into(), false));
+    assert_eq!(ink(&page, 1), 0);
+}
+
 #[test]
 fn remove_goes_to_the_page() {
     let mut page = Page::new(two());

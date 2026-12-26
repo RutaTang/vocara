@@ -84,6 +84,7 @@ use super::technique_audio_player::{Transport, Unplayable};
 use super::video_controls::{self as controls, seek_target, video_controls, Command, Shortcut};
 use crate::ui::core::theme::{alpha, boxed, type_scale, Studio};
 use crate::ui::core::widgets::controls::labelled;
+use crate::ui::core::widgets::focus_ring::stop;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -460,10 +461,10 @@ fn poster<'a>(unplayable: Option<Unplayable>, play_blocked: bool) -> Element<'a,
     if play_blocked {
         return surface.into();
     }
-    mouse_area(surface)
+    let surface = mouse_area(surface)
         .on_press(Message::Play)
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+        .interaction(mouse::Interaction::Pointer);
+    stop(surface).press(vec![Message::Play]).into()
 }
 
 /// Flutter's `AspectRatio`: as wide as it may be, and `ratio` times

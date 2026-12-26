@@ -290,6 +290,20 @@ impl Screen {
         self.click_with(Button::Left, to, at);
     }
 
+    /// The points of a grid over the window, `step` apart, where the pointer
+    /// is a hand: over what a click presses.
+    pub(super) fn hands(&mut self, step: usize) -> Vec<Point> {
+        let (width, height) = (self.size.width as usize, self.size.height as usize);
+        let grid = (step / 2..height).step_by(step).flat_map(|y| {
+            (step / 2..width)
+                .step_by(step)
+                .map(move |x| Point::new(x as f32, y as f32))
+        });
+        let asked = self.window.interactions(self.app.view(), grid);
+        let hand = |asked: &(Point, _)| asked.1 == mouse::Interaction::Pointer;
+        asked.into_iter().filter(hand).map(|(at, _)| at).collect()
+    }
+
     /// Runs `operation` over the window's widgets.
     pub(super) fn operate(&mut self, operation: &mut dyn Operation) {
         self.window.operate(self.app.view(), operation);
@@ -339,7 +353,7 @@ fn lined_up(label: Rectangle, spots: impl Fn(Size) -> Vec<Point>) -> (Size, Poin
 /// A page with something on it to delete, and how much of it there is left.
 pub(super) struct Opened {
     pub(super) app: App,
-    left: Box<dyn Fn() -> usize>,
+    pub(super) left: Box<dyn Fn() -> usize>,
 }
 
 /// Runs of clicks at `at` on what `open` opens in a window of `size`, whose
@@ -381,12 +395,12 @@ fn paces(paces: &[(u32, u32)]) -> impl Iterator<Item = (bool, (u32, u32))> + use
         .flat_map(|told| paces.iter().map(move |pace| (told, *pace)))
 }
 
-fn day() -> DateTime {
+pub(super) fn day() -> DateTime {
     DateTime::local_ymd(2026, 6, 20)
 }
 
 /// The id of the `n`th `thing`.
-fn id(thing: &str, n: i64) -> String {
+pub(super) fn id(thing: &str, n: i64) -> String {
     format!("{thing}-{n:026}")
 }
 
@@ -395,7 +409,7 @@ pub(super) fn trash() -> String {
 }
 
 /// Home, over sixteen practices.
-fn home() -> Opened {
+pub(super) fn home() -> Opened {
     let library = Arc::new(Library::in_memory());
     for n in 1..=16 {
         let title = format!("Practice {n}");

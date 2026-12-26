@@ -807,6 +807,51 @@ fn a_double_click_resets_the_take_offset_to_zero() {
     assert!(page.shows("0 ms"));
 }
 
+/// No key moved the take offset or the monitor reverb: they go by whole ms and
+/// whole percents, as they read.
+#[test]
+fn the_keys_move_the_take_offset_and_the_reverb() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+    let mut page = Setup::new().mount();
+    page.send(Message::Choose(Choice::RecordingOffset(-7.0)));
+    page.send(Message::Choose(Choice::MonitorReverb(0.14)));
+    let place = |id: iced::widget::Id| {
+        let mut ui = page.ui();
+        let slider = ui.find(id).expect("the slider");
+        slider.bounds().center()
+    };
+    let (offset, reverb) = (place(OFFSET_SLIDER), place(REVERB_SLIDER));
+    let mut window = Window::new(TALL, || page_scope(page.screen.view()));
+    for (at, steps, end) in [
+        (
+            offset,
+            [-6.0, -8.0, 0.0].map(Choice::RecordingOffset),
+            Message::OffsetReleased,
+        ),
+        (
+            reverb,
+            [0.15, 0.13, 0.2].map(Choice::MonitorReverb),
+            Message::ReverbReleased,
+        ),
+    ] {
+        window.reach(at);
+        let keys = [
+            key(Named::ArrowRight),
+            key(Named::ArrowLeft),
+            shift(Named::ArrowRight),
+        ];
+        for (event, to) in keys.into_iter().zip(steps) {
+            assert_eq!(window.does(event), [Message::Choose(to)]);
+        }
+        window.does(up(Named::ArrowRight));
+        assert_eq!(window.wait(RUN_END), [end]);
+    }
+}
+
 /// A click on the take offset's knob, then a drag of it, put it at no offset
 /// before it moved it.
 #[test]
@@ -2274,7 +2319,7 @@ fn a_cards_rows_show_no_ink_but_take_taps_under_the_click_cursor() {
 // said so.
 #[test]
 fn the_take_offset_says_a_double_click_resets_it() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let size = Size::new(640.0, 120.0);
     let bounds = Simulator::with_size(iced::Settings::default(), size, offset_row(12.0))
@@ -2285,7 +2330,7 @@ fn the_take_offset_says_a_double_click_resets_it() {
         size,
         bounds.center(),
         offset_row(12.0),
-        &format!("{OFFSET_TIP}\n{RESET_HINT}")
+        &with_reset_hint(OFFSET_TIP)
     ));
 }
 
@@ -2293,7 +2338,7 @@ fn the_take_offset_says_a_double_click_resets_it() {
 // nothing above it to say what it would reset.
 #[test]
 fn the_monitor_reverb_tip_names_it_above_its_reset() {
-    use crate::ui::core::widgets::controls::RESET_HINT;
+    use crate::ui::core::widgets::controls::with_reset_hint;
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     let size = Size::new(640.0, 120.0);
     let bounds = Simulator::with_size(iced::Settings::default(), size, reverb_row(0.4))
@@ -2304,6 +2349,6 @@ fn the_monitor_reverb_tip_names_it_above_its_reset() {
         size,
         bounds.center(),
         reverb_row(0.4),
-        &format!("{REVERB_TIP}\n{RESET_HINT}")
+        &with_reset_hint(REVERB_TIP)
     ));
 }

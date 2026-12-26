@@ -142,6 +142,43 @@ fn a_scrolled_ruler_answers_as_at_rest() {
 }
 
 /// The ruler with Loop off (its region still set, as the default one is).
+// The playhead and the loop's edges took the pointer alone.
+#[test]
+fn the_keys_move_the_playhead_and_the_loops_edges() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift};
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let r = RulerBar {
+        position: Duration::from_secs(3),
+        ..ruler(0, TIMELINE_MS, 2_000, 6_000)
+    };
+    let mut window = Window::new(Size::new(SCREEN_W, 100.0), || page_scope(ruler_bar(r)));
+    // The playhead's is the whole ruler, then each edge where it is.
+    window.does(key(Named::Tab));
+    let ruler = window.ring().expect("the ruler");
+    assert!((ruler.width - LANE_W).abs() < 2.0, "{ruler:?}");
+    let sent = window.does(key(Named::ArrowRight));
+    assert_eq!(seeks(&sent), [4_000]);
+    let sent = window.all(&[shift(Named::ArrowLeft), key(Named::End)]);
+    assert_eq!(seeks(&sent), [0, 8_000], "the song's end");
+    let edge = window.to(key(Named::Tab)).expect("the start");
+    assert!((edge.center_x() - at(2_000.0).x).abs() < 1.0, "{edge:?}");
+    let sent = window.does(key(Named::ArrowLeft));
+    assert_eq!(starts(&sent), [1_900]);
+    let sent = window.does(key(Named::End));
+    assert_eq!(starts(&sent), [6_000], "no further than the end");
+    let edge = window.to(key(Named::Tab)).expect("the end");
+    assert!((edge.center_x() - at(6_000.0).x).abs() < 1.0, "{edge:?}");
+    let sent = window.all(&[key(Named::PageUp), key(Named::Home)]);
+    assert_eq!(ends(&sent), [7_000, 2_000]);
+
+    // With no loop there is the playhead alone.
+    let r = not_looping(2_000, 6_000);
+    let mut window = Window::new(Size::new(SCREEN_W, 100.0), || page_scope(ruler_bar(r)));
+    assert_eq!(window.stops().len(), 1);
+}
+
 fn not_looping(loop_start_ms: i64, loop_end_ms: i64) -> RulerBar {
     RulerBar {
         loop_enabled: false,

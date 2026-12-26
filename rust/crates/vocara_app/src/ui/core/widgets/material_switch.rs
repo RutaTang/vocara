@@ -28,8 +28,8 @@
 //!   halfway toggles, otherwise the thumb goes back. A press that wanders
 //!   18 px (`kTouchSlop`) is no tap.
 //!
-//! The switch takes no keyboard focus (iced's widgets have none to give it),
-//! so it has no focus ring.
+//! The switch takes no keyboard focus: no page shows it, and one that does
+//! wraps it in a `focus_ring::stop`.
 
 use std::time::Duration;
 

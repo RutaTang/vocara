@@ -63,6 +63,10 @@
 //! goes on on that spot (`last_press` says when it is over). It keeps them
 //! as it keeps a double click's second, and looks the same meanwhile.
 //!
+//! From the keyboard it is the ring that would press what has come into place:
+//! where that destroys, or leads to what does, the ring does not stay on it,
+//! so a second press of Space on Save does not land on the trash.
+//!
 //! What is new is told by its `key` and its place in the tree: iced keeps a
 //! widget's state for as long as its place holds a widget of the same kind,
 //! so the key says when the same place holds something else (the trash where
@@ -79,6 +83,7 @@ use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, The
 use iced_winit::occlusion;
 
 use super::confirm_dialog::{settle, READ};
+use super::focus_ring;
 use super::gesture::tap_time;
 use super::last_press::{self, pressed, Pointer, Settle, Shown};
 
@@ -266,6 +271,9 @@ impl<M> Widget<M, Theme, Renderer> for JustPlaced<'_, M> {
                 replaced: self.kind == Kind::Menu,
                 ..State::new(self.key, self.settle)
             };
+            if self.kind == Kind::Destroys {
+                focus_ring::let_go_in(&tree.children[0]);
+            }
         }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
@@ -931,6 +939,43 @@ mod tests {
         assert_eq!(sent(false, &[press()], t0), []);
         assert_eq!(sent(true, &[], t0 + 50 * MS), []);
         assert_eq!(sent(true, &[release()], t0 + 100 * MS), [Msg::Edit]);
+    }
+
+    /// Pressed with a key, what comes up in a control's place has the ring as
+    /// that had it, but for what destroys: the next Space would press it.
+    #[test]
+    fn the_ring_does_not_stay_on_what_destroys_as_it_comes_into_place() {
+        use crate::ui::core::widgets::button::button;
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+        use iced::keyboard::key::Named;
+        use std::cell::Cell;
+
+        for (destroys, then) in [(false, vec![Msg::Delete]), (true, vec![])] {
+            let saved = Cell::new(false);
+            let placed = |key: &'static str, message: Msg| {
+                let there = button(text(key)).width(80).height(30).on_press(message);
+                if destroys {
+                    just_placed_to_destroy(key, there)
+                } else {
+                    just_placed(key, there)
+                }
+            };
+            let mut window = Window::new(SIZE, || {
+                page_scope(if saved.get() {
+                    placed("delete", Msg::Delete)
+                } else {
+                    placed("save", Msg::Save)
+                })
+            });
+            assert!(window.to(key(Named::Tab)).is_some());
+            assert_eq!(window.does(key(Named::Space)), [Msg::Save]);
+            saved.set(true);
+            window.wait(Duration::from_secs(5));
+            assert_eq!(window.ring().is_some(), !destroys);
+            assert_eq!(window.does(key(Named::Space)), then);
+            assert!(window.to(key(Named::Tab)).is_some(), "Tab goes to it");
+        }
     }
 
     /// Edit clicked, closed again by Escape, then clicked again within a

@@ -41,10 +41,11 @@
 //! meter, as intended — as in the examples section's record row.
 
 use crate::ui::core::text;
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::fading_scrollbar::{no_scrollbar, scrollable};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Frame, Geometry, Path};
-use iced::widget::{button, canvas as canvas_widget, column, container, row, Row, Space};
+use iced::widget::{canvas as canvas_widget, column, container, row, Row, Space};
 use iced::{mouse, Element, Length, Padding, Pixels, Point, Rectangle, Renderer, Size, Theme};
 use vocara_model::models::technique_analysis::TechniqueAnalysis;
 use vocara_model::models::voice_metrics::VoiceMetrics;
@@ -423,11 +424,8 @@ fn segment<'a>(
         .padding(Padding::from([0, 10]))
         .height(height::CONTROL - 4.0)
         .style(move |_, status| {
-            let hovered = matches!(
-                status,
-                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
-            );
-            iced::widget::button::Style {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
                 background: selected.then_some(iced::Background::Color(Studio::SEGMENT_SELECTED)),
                 text_color: if selected || (enabled && hovered) {
                     Studio::TEXT_PRIMARY

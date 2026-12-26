@@ -660,6 +660,7 @@ fn the_zoom_slider_sets_the_zoom_live_and_commits_on_release() {
 // shows the whole timeline (zoom 0), which its tooltip says.
 #[test]
 fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline() {
+    use crate::ui::core::widgets::controls::{with_keys_hint, KEYS_HINT};
     use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
     use crate::ui::core::widgets::pan_zoom::testing::{handled_at, tick};
     let p = practice(&["t1"], "Hai Kuo");
@@ -673,7 +674,7 @@ fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline()
         WINDOW,
         knob,
         detail_transport_bar(bar(&p)),
-        "Zoom\nDouble-click to show the whole timeline"
+        &with_keys_hint("Zoom\nDouble-click to show the whole timeline", KEYS_HINT)
     ));
     let mut ui = pump(bar(&p));
     ui.point_at(knob);
@@ -691,6 +692,30 @@ fn the_zoom_slider_says_what_it_is_and_a_double_click_shows_the_whole_timeline()
             Message::CommitTimelineZoom
         ]
     );
+}
+
+// No key moved it.
+#[test]
+fn the_keys_move_the_zoom_slider() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, up};
+    use crate::ui::core::widgets::focus_ring::RUN_END;
+    use crate::ui::core::widgets::focus_traversal::page_scope;
+    use crate::ui::core::widgets::focus_traversal::testing::Window;
+    use iced::keyboard::key::Named;
+
+    let p = practice(&["t1"], "Hai Kuo");
+    let zoom_in = bounds_of(&mut pump(bar(&p)), "Zoom in");
+    let mut window = Window::new(WINDOW, || page_scope(detail_transport_bar(bar(&p))));
+    window.reach(Point::new(zoom_in.x - 6.0 - 20.0, zoom_in.center_y()));
+    let mut zoomed = |named| match &window.does(key(named))[..] {
+        [Message::SetTimelineZoomLive(to)] => *to,
+        other => panic!("{other:?}"),
+    };
+    assert!((zoomed(Named::ArrowRight) - 0.52).abs() < 1e-6);
+    assert!((zoomed(Named::PageDown) - 0.4).abs() < 1e-6);
+    assert_eq!(zoomed(Named::Home), 0.0);
+    window.does(up(Named::Home));
+    assert_eq!(window.wait(RUN_END), [Message::CommitTimelineZoom]);
 }
 
 #[test]

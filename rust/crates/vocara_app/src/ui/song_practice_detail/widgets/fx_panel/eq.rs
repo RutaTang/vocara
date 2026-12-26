@@ -39,15 +39,18 @@ use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, pow_f64};
 
 use super::Message;
 use crate::ui::core::theme::{alpha, font, Studio};
+use crate::ui::core::widgets::focus_ring::{even, Axis, Steps};
 use crate::ui::core::widgets::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::pan_zoom::{self, Scroll};
-use crate::ui::core::widgets::studio_controls::signed_fixed;
+use crate::ui::core::widgets::studio_controls::{signed_fixed, LEVEL_STEPS};
 use crate::util::to_string_as_fixed;
 
 pub const EQ_MIN_HZ: f64 = 20.0;
 pub const EQ_MAX_HZ: f64 = 18000.0;
 pub const EQ_MAX_DB: f64 = 15.0;
+/// The widest and the narrowest a band can be made (its Q).
+const EQ_Q: (f64, f64) = (0.3, 14.0);
 pub const GRAPH_SR: f64 = 48000.0;
 
 /// The graph's height: the effect module's 92 px well (`DESIGN.md`).
@@ -205,7 +208,7 @@ pub fn band_dot(band: &EqBand, w: f64, h: f64) -> Point<f64> {
 /// `scrollDelta.dy`, positive scrolling down): scrolling up raises the Q
 /// (narrows the band), down lowers it, within 0.3..14.
 pub fn q_after_wheel(q: f64, scroll_dy: f64) -> f64 {
-    clamp_f64(q * (-scroll_dy * 0.0022).exp(), 0.3, 14.0)
+    clamp_f64(q * (-scroll_dy * 0.0022).exp(), EQ_Q.0, EQ_Q.1)
 }
 
 /// A band moved to `(x, y)` of a graph `w` wide (and [`EQ_HEIGHT`] tall):
@@ -218,6 +221,38 @@ pub fn band_dragged_to(band: &EqBand, x: f64, y: f64, w: f64) -> EqBand {
         enabled: true,
         ..*band
     }
+}
+
+/// What the keys do with `band` while it has the keyboard's ring: a sixth of
+/// an octave or a whole one, as far as a drag takes it; half a dB or three;
+/// and a quarter of an octave's width or a whole one's. As a drag does, they
+/// switch it on.
+pub fn band_steps<'a, M>(band: EqBand, on_changed: impl Fn(EqBand) -> M + 'a) -> Steps<'a, M> {
+    // In octaves, from 1 kHz and from a Q of 1.
+    let freq = even(
+        (EQ_MIN_HZ / 1000.0).log2(),
+        (GRAPH_SR * 0.45 / 1000.0).log2(),
+        1.0 / 6.0,
+        1.0,
+    );
+    let q = even(EQ_Q.0.log2(), EQ_Q.1.log2(), 0.25, 1.0);
+    let (fine, coarse) = LEVEL_STEPS;
+    Steps::plane(
+        Axis::new(band.gain_db, even(-EQ_MAX_DB, EQ_MAX_DB, fine, coarse)),
+        Axis::new((band.freq / 1000.0).log2(), freq),
+        Axis::new(band.q.log2(), q),
+        move |[gain_db, freq, q]| {
+            // What a key leaves alone stays to the last digit.
+            let moved = |to: f64, from: f64| if (to - from).abs() < 1e-9 { from } else { to };
+            on_changed(EqBand {
+                gain_db,
+                freq: moved(1000.0 * freq.exp2(), band.freq),
+                q: moved(q.exp2(), band.q),
+                enabled: true,
+                ..band
+            })
+        },
+    )
 }
 
 /// `_fmtHz`: "120 Hz", "2.5 kHz".
@@ -439,6 +474,8 @@ pub struct EqGraph<'a> {
     pub input: Option<EqInput<'a>>,
     pub on_changed: Box<dyn Fn(usize, EqBand) -> Message + 'a>,
     pub on_commit: Message,
+    /// The band the keyboard has (`focus_ring`).
+    pub ringed: Option<usize>,
 }
 
 /// What the graph keeps across frames.
@@ -630,8 +667,10 @@ impl canvas::Program<Vec<Message>> for EqGraph<'_> {
                 draw_curve(frame, size, self.bands, self.on);
             });
         let mut layers = vec![grid, spectrum, curve];
-        // Live freq/gain readout for the band being dragged.
-        if let Some(band) = state.dragging.and_then(|(i, _)| self.bands.get(i)) {
+        // Live freq/gain readout for the band being dragged, or the one the
+        // keyboard has.
+        let handled = state.dragging.map(|(i, _)| i).or(self.ringed);
+        if let Some(band) = handled.and_then(|i| self.bands.get(i)) {
             let mut pill = Frame::new(renderer, size);
             let left = freq_to_x(band.freq, f64::from(size.width)) < f64::from(size.width / 2.0);
             draw_readout_pill(&mut pill, &readout_pill_text(band), left);

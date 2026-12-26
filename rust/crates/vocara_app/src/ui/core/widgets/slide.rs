@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use iced::time::Instant;
 
+use super::focus_ring;
 use crate::ui::core::motion::{Controller, Curve, Lerp};
 
 /// How long a page takes to come in or go (`CupertinoRouteTransitionMixin`'s
@@ -173,16 +174,19 @@ impl<M> Widget<M, Theme, Renderer> for Slide<'_, M> {
             let mut messages = Vec::new();
             let mut frame = Shell::new(&mut messages);
             let (cursor, mut clipboard) = (mouse::Cursor::Unavailable, clipboard::Null);
-            content.update(
-                tree,
-                event,
-                page,
-                cursor,
-                renderer,
-                &mut clipboard,
-                &mut frame,
-                viewport,
-            );
+            // Nor the ring of a control in it: it takes no input.
+            focus_ring::unheard(|| {
+                content.update(
+                    tree,
+                    event,
+                    page,
+                    cursor,
+                    renderer,
+                    &mut clipboard,
+                    &mut frame,
+                    viewport,
+                );
+            });
             // Not the input method a field in it asks for.
             shell.request_redraw_at(frame.redraw_request());
             if frame.is_layout_invalid() {

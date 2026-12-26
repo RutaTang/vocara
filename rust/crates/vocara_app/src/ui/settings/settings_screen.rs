@@ -72,7 +72,7 @@ use crate::ui::core::text;
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc;
 use iced::futures::{stream, Stream, StreamExt};
-use iced::widget::{button, column, container, row, stack, Column, Space};
+use iced::widget::{column, container, row, stack, Column, Space};
 use iced::{Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use vocara_model::diagnostics::DiagnosticsLog;
 use vocara_model::models::audio_device::AudioDevice;
@@ -92,6 +92,7 @@ use crate::services::Services;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::motion::{self, Controller};
 use crate::ui::core::theme::{self, alpha, bare_button, boxed, font, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{segmented, thin_slider, toggle_switch};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
@@ -1895,6 +1896,7 @@ fn offset_row<'a>(ms: f64) -> Element<'a, Message> {
     )
     .origin(at(0.0))
     .reset_to(at(0.0))
+    .stepping((lo, hi), (1.0, 10.0))
     .tip(OFFSET_TIP);
     let slider = container(slider).id(OFFSET_SLIDER).width(Length::Fill);
     container(

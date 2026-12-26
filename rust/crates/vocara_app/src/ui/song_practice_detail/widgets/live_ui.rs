@@ -138,6 +138,17 @@ impl LiveUi {
         self.cache = Some(ui.into_cache());
     }
 
+    /// Runs `operation` over `view`, on the widget state the last view left.
+    pub fn operate<'a, M>(
+        &mut self,
+        view: impl Into<Element<'a, M>>,
+        operation: &mut dyn widget::Operation,
+    ) {
+        let mut ui = self.build(view);
+        ui.operate(&self.renderer, operation);
+        self.cache = Some(ui.into_cache());
+    }
+
     /// The first target of `selector` in `view`.
     pub fn find<'a, M, S>(
         &mut self,

@@ -37,7 +37,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{overlay, renderer, Clipboard, Shell, Widget};
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, row, Column, Row, Space};
+use iced::widget::{column, container, row, Column, Row, Space};
 use iced::{
     keyboard, mouse, touch, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, Vector,
@@ -51,9 +51,11 @@ use super::left_panel::MASTER;
 use super::mixer_shared::{current_row, reveal_current};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{self, font, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
 use crate::ui::core::widgets::confirm_dialog::{ConfirmDialog, StudioPrompt};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, no_scrollbar, scrollable};
+use crate::ui::core::widgets::focus_traversal::{menu_scope, ring_in};
 use crate::ui::core::widgets::gesture::barrier_holds;
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::{key_of, menu_just_placed};
@@ -857,6 +859,8 @@ pub struct StudioMenuItem<M> {
     pub danger: bool,
     /// Renders a divider above this item.
     pub divider: bool,
+    /// The key that does the same without the menu, at the row's end.
+    pub key: Option<&'static str>,
 }
 
 impl<M> StudioMenuItem<M> {
@@ -869,7 +873,13 @@ impl<M> StudioMenuItem<M> {
             selected: false,
             danger: false,
             divider: false,
+            key: None,
         }
+    }
+
+    pub fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -948,7 +958,11 @@ pub fn studio_menu_width<M>(items: &[StudioMenuItem<M>], width: f32) -> f32 {
             } else {
                 0.0
             };
-            label.max(subtitle) + icon + check
+            let key = it.key.map_or(0.0, |key| {
+                let line = crate::ui::core::widgets::studio_text::line_width;
+                ICON_GAP + line(key, type_scale::LABEL, font::REGULAR)
+            });
+            label.max(subtitle) + icon + check + key
         })
         .fold(0.0f32, f32::max);
     let chrome = 2.0 * (ROW_PADDING_X + MENU_PADDING) + 2.0;
@@ -992,6 +1006,7 @@ fn studio_rows<'a, M: Clone + 'a>(items: Vec<StudioMenuItem<M>>) -> Column<'a, M
             .selected(it.selected);
         entry.icon = it.icon;
         entry.subtitle = it.subtitle;
+        entry.key = it.key;
         rows = rows.push(entry);
     }
     rows
@@ -1064,8 +1079,8 @@ fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, label: &str, on_tap: M) -> El
 /// `_MenuRow` (`DESIGN.md`, Menus): a 26 px row (`HOVER` under the pointer,
 /// radius 4), 8 px in: a 14 px `TEXT_SECONDARY` icon 8 px before the 12 px
 /// label (one line), an 11 px `TEXT_FAINT` subtitle under it (two lines at
-/// most), and an `ACCENT_BRIGHT` check at its end when selected. A danger
-/// row's label and icon are `RECORD_TEXT`; a row that is not enabled is
+/// most), and at its end the key that does the same (11 px `TEXT_FAINT`), if
+/// one does, and an `ACCENT_BRIGHT` check when selected. A danger row's label and icon are `RECORD_TEXT`; a row that is not enabled is
 /// `TEXT_DISABLED` and takes no press.
 pub struct MenuRow<M> {
     icon: Option<Icon>,
@@ -1075,6 +1090,7 @@ pub struct MenuRow<M> {
     danger: bool,
     selected: bool,
     subtitle: Option<String>,
+    key: Option<&'static str>,
 }
 
 impl<M> MenuRow<M> {
@@ -1087,6 +1103,7 @@ impl<M> MenuRow<M> {
             danger: false,
             selected: false,
             subtitle: None,
+            key: None,
         }
     }
 
@@ -1187,6 +1204,14 @@ impl<'a, M: Clone + 'a> From<MenuRow<M>> for Element<'a, M> {
             );
         }
         content = content.push(labels);
+        if let Some(key) = r.key {
+            content = content.push(
+                studio_text(key)
+                    .size(type_scale::LABEL)
+                    .line_height(Pixels(type_scale::LINE))
+                    .color(Studio::TEXT_FAINT),
+            );
+        }
         if r.selected {
             content = content.push(icons::icon(Icon::Check, MENU_ICON, SELECTED_CHECK));
         }
@@ -1371,7 +1396,8 @@ fn color_swatch<'a, M: Clone + 'a>(swatch: Swatch, on_tap: M) -> Element<'a, M> 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum MenuAnchor {
     /// At the last press inside the host: the right-click or tap-down that
-    /// opened it (`details.globalPosition`).
+    /// opened it (`details.globalPosition`), or just below the control whose
+    /// key did.
     #[default]
     Press,
     /// Just below the host's bottom-left corner, `dy` lower
@@ -1448,7 +1474,8 @@ pub fn menu_position(at: Point, menu: Size, window: Size) -> Point {
 /// menu's barrier.
 #[derive(Debug, Default)]
 struct HostState {
-    /// The last press inside the host, from its top-left.
+    /// The last press inside the host, from its top-left: a key's counts as
+    /// one below what has the keyboard's ring.
     press: Option<Vector>,
     /// What lies around the open menu, a tap on which dismisses it.
     barrier: MenuBarrier,
@@ -1570,6 +1597,12 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        let ringed = match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
+                ring_in(&mut self.content, &mut tree.children[0], layout, renderer)
+            }
+            _ => None,
+        };
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -1584,6 +1617,10 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
         // Every press inside counts, the ones a child took too (the ⋯
         // button's tap-down): the last one opened the menu.
         let bounds = layout.bounds();
+        if let Some(at) = ringed {
+            let below = Point::new(at.x, at.y + at.height + MENU_ANCHOR_BELOW_DY);
+            state.press = Some(below - bounds.position());
+        }
         let pressed = match event {
             Event::Mouse(mouse::Event::ButtonPressed(_))
             | Event::Touch(touch::Event::FingerPressed { .. }) => cursor.position_over(bounds),
@@ -1660,7 +1697,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuHost<'a, M> {
 impl<'a, M: Clone + 'a> From<MenuHost<'a, M>> for Element<'a, M> {
     fn from(mut host: MenuHost<'a, M>) -> Self {
         let which = host.which;
-        host.menu = host.menu.map(|menu| menu_just_placed(which, menu));
+        host.menu = host
+            .menu
+            .map(|menu| menu_scope(menu_just_placed(which, menu)));
         Element::new(host)
     }
 }

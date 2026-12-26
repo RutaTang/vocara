@@ -1,0 +1,485 @@
+//! A value one can type: the number a slider or a fader reads turns into a
+//! small field on a double click, or on Return while the control has the
+//! keyboard's ring (`focus_ring`).
+//!
+//! The field comes up over the number with what it read selected, so that
+//! typing replaces it. Return sets what was typed, as does leaving the field
+//! with a click elsewhere or Tab (an `NSTextField` ends its editing so);
+//! Escape leaves the value alone, and so does a text that is no number, or
+//! the reading as it was: a level at −8.73 dB that reads −8.7 stays there.
+//! The ring is back on the control if that is where the field came from.
+//!
+//! A click on the number stays what it was (a mixer's strip selects its
+//! take); only the second press of a double click is the field's. A double
+//! click on the slider or the fader itself still puts it back at its reset.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::mouse::click::Kind;
+use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::{renderer, Clipboard, Shell, Widget};
+use iced::border::Radius;
+use iced::keyboard::{self, key::Named};
+use iced::{
+    mouse, Background, Border, Element, Event, Length, Padding, Pixels, Point, Rectangle, Renderer,
+    Size, Theme,
+};
+
+use super::focus_ring::{self, Held};
+use super::focus_traversal::Traversable;
+use super::gesture::Click;
+use super::material_tooltip::material_tooltip;
+use super::text_field::{input, text_input};
+use crate::ui::core::theme::{self, radius, type_scale, Studio};
+
+#[cfg(test)]
+mod tests;
+
+/// Asks for the field from the control beside it: its Return key
+/// (`focus_ring::Stop::types`), which is another widget. The two share it for
+/// one view.
+#[derive(Debug, Clone, Default)]
+pub struct Ask(Rc<Cell<bool>>);
+
+impl Ask {
+    pub fn ask(&self) {
+        self.0.set(true);
+    }
+
+    fn take(&self) -> bool {
+        self.0.take()
+    }
+}
+
+/// The number's tooltip.
+pub const TYPE_TIP: &str = "Double-click to type a value";
+
+/// The field's height, and the least it is wide: as an effect's value's
+/// column.
+const HEIGHT: f32 = 20.0;
+const LEAST_WIDTH: f32 = 54.0;
+
+/// `face`, which shows `reading`, as a number that can be typed over (see the
+/// module docs). `read` makes of a typed text the value to set, inside its
+/// ends, if it is one; `set` says what setting it sends, its save with it.
+pub fn typed_value<'a, M: 'a>(
+    face: impl Into<Element<'a, M>>,
+    reading: String,
+    read: impl Fn(&str) -> Option<f64> + 'a,
+    set: impl Fn(f64) -> Vec<M> + 'a,
+    ask: Ask,
+) -> Element<'a, M> {
+    Element::new(TypedValue {
+        face: material_tooltip(face, TYPE_TIP, 6.0).into(),
+        field: None,
+        reading,
+        read: Box::new(read),
+        set: Box::new(set),
+        ask,
+    })
+}
+
+/// The value a typed text is, if it is one.
+type Read<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
+
+struct TypedValue<'a, M> {
+    face: Element<'a, M>,
+    /// The field over it, while it is up: made of [`State`]'s text as it is
+    /// laid out, which is after each view and each edit.
+    field: Option<Element<'a, Edit>>,
+    reading: String,
+    read: Read<'a>,
+    set: Box<dyn Fn(f64) -> Vec<M> + 'a>,
+    ask: Ask,
+}
+
+/// What the field says of itself.
+#[derive(Debug, Clone)]
+enum Edit {
+    Input(String),
+    Set,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// What is in the field, while it is up.
+    text: Option<String>,
+    /// The control that had the ring as it came up.
+    held: Option<Held>,
+    last: Option<Click>,
+}
+
+fn field<'a>(text: &str) -> Element<'a, Edit> {
+    text_input("", text)
+        .on_input(Edit::Input)
+        .on_submit(Edit::Set)
+        .size(type_scale::LABEL)
+        .line_height(Pixels(type_scale::LINE))
+        .padding(Padding::from([(HEIGHT - type_scale::LINE) / 2.0, 4.0]))
+        .caret_color(Studio::ACCENT)
+        .style(|theme, status| input::Style {
+            background: Background::Color(Studio::WELL),
+            border: Border {
+                color: theme::FIELD_FOCUS,
+                width: 1.0,
+                radius: Radius::from(radius::SMALL),
+            },
+            ..theme::studio_input(theme, status)
+        })
+        .into()
+}
+
+impl<M> TypedValue<'_, M> {
+    fn open(&self, tree: &mut Tree, shell: &mut Shell<'_, M>) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.text.is_none() {
+            state.text = Some(self.reading.clone());
+            state.held = focus_ring::held();
+            state.last = None;
+            // The field is made as it is laid out.
+            shell.invalidate_layout();
+            shell.request_redraw();
+        }
+    }
+
+    /// Takes the field away, setting what is in it if `set`.
+    fn close(&mut self, tree: &mut Tree, set: bool, shell: &mut Shell<'_, M>) {
+        self.field = None;
+        // (With it goes the keyboard's focus.)
+        tree.children.truncate(1);
+        let state = tree.state.downcast_mut::<State>();
+        let text = state
+            .text
+            .take()
+            .filter(|text| set && *text != self.reading);
+        if let Some(value) = text.and_then(|text| (self.read)(&text)) {
+            for message in (self.set)(value) {
+                shell.publish(message);
+            }
+        }
+        if let Some(held) = state.held.take() {
+            held.again();
+        }
+        shell.invalidate_layout();
+        shell.request_redraw();
+    }
+}
+
+/// Whether the field of `tree` has the keyboard.
+fn typing(tree: &Tree) -> bool {
+    let state = tree.children.get(1).map(|field| &field.state);
+    state.is_some_and(|state| state.downcast_ref::<input::State>().is_focused())
+}
+
+impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
+    fn size(&self) -> Size<Length> {
+        self.face.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.face.as_widget().size_hint()
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.face)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        // The field, after it, is this widget's own.
+        tree.children[0].diff(&self.face);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let face = self
+            .face
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        let size = face.size();
+        let mut nodes = vec![face];
+        self.field = None;
+        if let Some(text) = &tree.state.downcast_ref::<State>().text {
+            let mut field = field(text);
+            let new = tree.children.len() == 1;
+            if new {
+                tree.children.push(Tree::new(&field));
+            } else {
+                tree.children[1].diff(&field);
+            }
+            // Over the number, from its right edge.
+            let width = size.width.max(LEAST_WIDTH);
+            let room = layout::Limits::new(Size::ZERO, Size::new(width, HEIGHT));
+            let node = field
+                .as_widget_mut()
+                .layout(&mut tree.children[1], renderer, &room);
+            let height = node.size().height;
+            nodes.push(node.move_to(Point::new(size.width - width, (size.height - height) / 2.0)));
+            if new {
+                let state = tree.children[1].state.downcast_mut::<input::State>();
+                state.focus_by_traversal();
+            }
+            self.field = Some(field);
+        }
+        layout::Node::with_children(size, nodes)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        match &self.field {
+            Some(field) => field.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                layout.child(1),
+                cursor,
+                viewport,
+            ),
+            None => self.face.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout.child(0),
+                cursor,
+                viewport,
+            ),
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        match &mut self.field {
+            Some(field) => field.as_widget_mut().operate(
+                &mut tree.children[1],
+                layout.child(1),
+                renderer,
+                operation,
+            ),
+            None => self.face.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.child(0),
+                renderer,
+                operation,
+            ),
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if self.ask.take() {
+            self.open(tree, shell);
+            return;
+        }
+        let Some(field) = &mut self.field else {
+            self.face.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout.child(0),
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+                let state = tree.state.downcast_mut::<State>();
+                let over = cursor.position_over(layout.bounds());
+                state.last = over
+                    .filter(|_| !shell.is_event_captured())
+                    .map(|at| Click::new(at, state.last));
+                if state.last.is_some_and(|click| click.kind() == Kind::Double) {
+                    self.open(tree, shell);
+                    shell.capture_event();
+                }
+            }
+            return;
+        };
+        let kept = match event {
+            // The Return that opened it, held down, would set it again.
+            Event::Keyboard(keyboard::Event::KeyPressed { key, repeat, .. }) => {
+                *repeat && *key == keyboard::Key::Named(Named::Enter)
+            }
+            // It has no menu of its own, and a strip's would come up over it.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                cursor.is_over(layout.child(1).bounds())
+            }
+            _ => false,
+        };
+        if kept {
+            shell.capture_event();
+            return;
+        }
+        let mut edits = Vec::new();
+        let mut its = Shell::new(&mut edits);
+        field.as_widget_mut().update(
+            &mut tree.children[1],
+            event,
+            layout.child(1),
+            cursor,
+            renderer,
+            clipboard,
+            &mut its,
+            viewport,
+        );
+        shell.request_redraw_at(its.redraw_request());
+        shell.request_input_method(its.input_method());
+        if its.is_layout_invalid() {
+            shell.invalidate_layout();
+        }
+        if its.is_event_captured() {
+            shell.capture_event();
+        }
+        let mut set = false;
+        for edit in edits {
+            match edit {
+                Edit::Input(text) => {
+                    tree.state.downcast_mut::<State>().text = Some(text);
+                    shell.invalidate_layout();
+                }
+                Edit::Set => set = true,
+            }
+        }
+        let escape = matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(Named::Escape),
+                ..
+            })
+        );
+        if set || !typing(tree) {
+            self.close(tree, !escape, shell);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        match &self.field {
+            Some(field) => field.as_widget().mouse_interaction(
+                &tree.children[1],
+                layout.child(1),
+                cursor,
+                viewport,
+                renderer,
+            ),
+            None => mouse::Interaction::default(),
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, Theme, Renderer>> {
+        if self.field.is_some() {
+            return None;
+        }
+        self.face.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.child(0),
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+// --------------------------------------------------------- what can be typed
+
+/// The number `text` says, in the unit it is followed by: `units` has each
+/// one's name and what it is a multiple of, "" being none. Read as people
+/// write them: with a hyphen or a true minus, a point or a comma ("0,5"; the
+/// comma of "1,200" is the thousands'), with spaces or without.
+pub fn number(text: &str, units: &[(&str, f64)]) -> Option<f64> {
+    let text = plain(text);
+    let text = match in_thousands(&text) {
+        true => text.replace(',', ""),
+        false => text.replace(',', "."),
+    };
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || "+-.".contains(c)))
+        .unwrap_or(text.len());
+    let (figures, unit) = text.split_at(end);
+    let (_, times) = units.iter().find(|(name, _)| *name == unit)?;
+    let number: f64 = figures.parse().ok()?;
+    Some(number * times)
+}
+
+/// A level in dB: a [`number`], or "−∞" as it reads when off.
+pub fn decibels(text: &str) -> Option<f64> {
+    match plain(text).trim_end_matches("db") {
+        "-∞" | "∞" | "-inf" | "off" => Some(f64::NEG_INFINITY),
+        _ => number(text, &[("", 1.0), ("db", 1.0)]),
+    }
+}
+
+/// Whether the commas of `text` part its thousands: one to three figures, not
+/// a lone 0, before the first and three after each.
+fn in_thousands(text: &str) -> bool {
+    let figures = text.trim_start_matches(['+', '-']);
+    let end = figures.find(|c: char| !(c.is_ascii_digit() || c == ','));
+    let mut groups = figures[..end.unwrap_or(figures.len())].split(',');
+    let first = groups.next().unwrap_or_default();
+    let mut rest = groups.peekable();
+    first != "0"
+        && (1..=3).contains(&first.len())
+        && rest.peek().is_some()
+        && rest.all(|group| group.len() == 3)
+}
+
+/// `text` with one kind of minus, in lower case and without its spaces.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            '\u{2212}' | '\u{2013}' | '\u{2014}' => '-',
+            c => c,
+        })
+        .collect()
+}

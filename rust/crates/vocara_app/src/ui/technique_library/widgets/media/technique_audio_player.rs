@@ -52,10 +52,11 @@ use vocara_services::media_player::{
 };
 use vocara_store::db::asset_store::AssetStore;
 
-use super::video_controls::Playback;
+use super::video_controls::{seek_step, Playback};
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{boxed, height, radius, type_scale, Studio};
 use crate::ui::core::widgets::controls::{icon_button, labelled, SLIDER_FILL, SLIDER_TRACK};
+use crate::ui::core::widgets::focus_ring::{stop, Steps};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon};
 use crate::ui::core::widgets::painter::KeyedCache;
@@ -451,7 +452,7 @@ impl Transport {
                 (!(play_blocked && !self.playing)).then_some(Message::PlayOrPause),
             ),
             Space::new().width(6),
-            scrubber(fraction as f32),
+            self.scrubber(pos, fraction as f32),
             Space::new().width(10),
             studio_text(readout)
                 .size(type_scale::LABEL)
@@ -464,6 +465,21 @@ impl Transport {
         ]
         .align_y(Vertical::Center)
         .into()
+    }
+
+    /// The scrubber at `fraction`, `pos` ms in: keys seek by as much as they
+    /// do on a video's seek bar.
+    fn scrubber(&self, pos: u64, fraction: f32) -> Element<'_, Message> {
+        let scrubber = stop(scrubber(fraction));
+        if self.duration.is_zero() {
+            return scrubber.into();
+        }
+        let long = self.duration.as_secs_f64();
+        let at = Duration::from_millis(pos).as_secs_f64();
+        let steps = Steps::new(at, seek_step(self.duration), move |to| {
+            Message::ChangeEnd(Some(to / long))
+        });
+        scrubber.steps(steps).into()
     }
 }
 

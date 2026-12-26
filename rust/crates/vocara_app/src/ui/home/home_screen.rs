@@ -77,7 +77,7 @@ use vocara_store::sync::sync_engine::RemoteApplied;
 
 use super::view_model::{Effect, HomeViewModel, Landing};
 use super::widgets::new_practice_dialog::{new_practice_dialog, rename_practice_dialog};
-use super::widgets::practice_project_card::practice_project_card;
+use super::widgets::practice_project_card::{card_id, practice_project_card};
 use super::widgets::recovered_notice::{recovered_notice, CLOSE};
 use super::widgets::update_notice::{self, shows_banner, update_notice_banner};
 use crate::app::library::{Library, RemoteAppliedBroadcast};
@@ -92,7 +92,11 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
+use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener};
+use crate::ui::core::widgets::focus_traversal::card_grid;
+use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
 use crate::ui::core::widgets::just_placed::just_placed;
+use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
 use crate::ui::core::widgets::slide::inert;
 use crate::ui::core::widgets::studio_button::studio_button;
@@ -367,6 +371,9 @@ pub struct HomeScreen {
     /// tap until the pushed practice is popped (Dart's awaited push).
     opening: Option<Opening>,
     opens: u64,
+    /// The card a key opened last, which has the ring again once its
+    /// practice is left.
+    opener: Option<Opener>,
 
     /// The once-per-app-run update auto-check, deferred a beat after home
     /// mounts so it never competes with first paint. The service itself
@@ -464,6 +471,7 @@ impl HomeScreen {
             finished_analyses: Arc::clone(&services.finished_analyses),
             opening: None,
             opens: 0,
+            opener: None,
             update_check_pending: true,
             consent_pending: false,
             list_id: iced::widget::Id::unique(),
@@ -544,6 +552,7 @@ impl HomeScreen {
         if self.opening.is_some() {
             return; // ignore a rapid second tap while one open is in flight
         }
+        self.opener = opened_by_key(card_id(&id));
         self.opens += 1;
         self.opening = Some(Opening {
             seq: self.opens,
@@ -1065,7 +1074,8 @@ impl Screen for HomeScreen {
                 .width(Length::Fill)
                 .height(Length::Fill),
         ];
-        let mut layers = stack![container(page)
+        // The arrow keys go from card to card.
+        let mut layers = stack![container(card_grid(page))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::page)];
@@ -1074,9 +1084,14 @@ impl Screen for HomeScreen {
         }
         if let Some(fade) = self.loading_fade(self.now) {
             let dialog = opening_dialog(fade);
-            // Going, it takes no input.
+            // Going, it takes no input. Up, it keeps the keyboard from the
+            // cards it covers.
             let open = self.opening.as_ref().is_some_and(|o| o.dialog);
-            layers = layers.push(if open { dialog } else { inert(dialog) });
+            layers = layers.push(if open {
+                holds_keyboard(dialog)
+            } else {
+                inert(dialog)
+            });
         }
         layers.into()
     }
@@ -1115,8 +1130,10 @@ impl Screen for HomeScreen {
         // Shown again: a card renamed on the last visit goes where the
         // store lists it (it stayed put meanwhile, under the pointer).
         self.vm.release_order();
-        // Back where it was: the pushed page took the list's widgets.
-        let restore = self.restore_list_scroll();
+        // Back where it was, and the card a key opened with the ring: the
+        // pushed page took the list's widgets.
+        let ring = self.opener.take().map_or_else(Task::none, Opener::back);
+        let restore = self.restore_list_scroll().chain(ring);
         let opening = match self.opening.take() {
             Some(o) if !o.dialog => o,
             other => {
@@ -1235,23 +1252,26 @@ fn practice_grid<'a>(
         for chunk in projects.chunks(columns) {
             let mut cells = row![].spacing(GRID_SPACING).height(GRID_CARD_HEIGHT);
             for practice in chunk {
+                let card = practice_project_card(
+                    practice,
+                    previews.get(&practice.id),
+                    &now,
+                    Message::Open(practice.id.clone()),
+                    Message::Rename {
+                        id: practice.id.clone(),
+                        title: practice.title.clone(),
+                    },
+                    Message::Delete {
+                        id: practice.id.clone(),
+                        title: practice.title.clone(),
+                    },
+                );
+                // Its own widgets for as long as it is there: with another
+                // card in its place, after a sync, Return opened that one.
                 cells = cells.push(
-                    container(practice_project_card(
-                        practice,
-                        previews.get(&practice.id),
-                        &now,
-                        Message::Open(practice.id.clone()),
-                        Message::Rename {
-                            id: practice.id.clone(),
-                            title: practice.title.clone(),
-                        },
-                        Message::Delete {
-                            id: practice.id.clone(),
-                            title: practice.title.clone(),
-                        },
-                    ))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
+                    container(keyed(practice.id.as_str(), card))
+                        .width(Length::Fill)
+                        .height(Length::Fill),
                 );
             }
             // A short last row keeps the cells as wide as the rest.

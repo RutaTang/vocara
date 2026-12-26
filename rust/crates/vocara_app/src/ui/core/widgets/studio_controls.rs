@@ -20,6 +20,7 @@
 //! ends the drag reaches it wherever the pointer is. A control the screen
 //! stops showing mid-drag owes its commit to the screen.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{renderer, Renderer as _, Widget};
 use iced::alignment::Horizontal;
 use iced::widget::canvas::{self, Geometry, LineCap, Path, Stroke};
-use iced::widget::{button, canvas as canvas_widget, column, container};
+use iced::widget::{canvas as canvas_widget, column, container};
 use iced::{
     mouse, Background, Border, Color, Element, Event, Font, Length, Point, Rectangle, Renderer,
     Shadow, Size, Theme, Transformation, Vector,
@@ -39,13 +40,16 @@ use iced::{
 use super::animated::{animated_container, Decoration};
 use super::controls::with_reset_hint;
 use super::each::each;
+use super::focus_ring::{even, stop, Step, Steps};
 use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
 use super::material_tooltip::material_tooltip;
 use super::painter::{color_key, Drawn, KeyedCache};
 use super::studio_text::{self, studio_text};
+use super::typed_value::decibels;
 use super::wrap::Wrap;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, bare_button, font, Studio};
+use crate::ui::core::widgets::button::{self, button};
 use crate::util::to_string_as_fixed;
 
 // ------------------------------------------------------------------ pan knob
@@ -157,8 +161,11 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
             );
         }
         let value = knob.value;
-        let on_changed = knob.on_changed;
+        let on_changed = Rc::new(knob.on_changed);
         let on_commit = knob.on_commit;
+        let by_key = on_changed.clone();
+        let steps = Steps::even(value, (-1.0, 1.0), PAN_STEPS, move |pan| by_key(pan))
+            .on_end(on_commit.clone());
         let knob = Wrap::<M, KnobState>::new(
             content,
             Box::new(move |state, event, bounds, cursor, shell| {
@@ -216,9 +223,13 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         }));
         // What it is, as the controls beside it say theirs: in the
         // inspector it shows no label. A double click centres it.
-        material_tooltip(knob, with_reset_hint(PAN_TIP), 6.0).into()
+        material_tooltip(stop(knob).steps(steps), with_reset_hint(PAN_TIP), 6.0).into()
     }
 }
+
+/// How far a key turns the pan knob, fine and coarse: what its label reads as
+/// 1 and 10.
+const PAN_STEPS: (f64, f64) = (0.01, 0.1);
 
 /// The pan knob's tooltip.
 pub const PAN_TIP: &str = "Pan";
@@ -337,14 +348,63 @@ pub fn studio_fader<'a, M: Clone + 'a>(
     on_changed: impl Fn(f64) -> M + 'a,
     on_change_end: M,
 ) -> Element<'a, M> {
+    let value = value.clamp(0.0, 1.0);
+    let on_changed = Rc::new(on_changed);
+    let by_key = on_changed.clone();
+    let steps =
+        Steps::new(value, level_step, move |level| by_key(level)).on_end(on_change_end.clone());
     let fader = canvas_widget(Fader {
-        value: value.clamp(0.0, 1.0),
-        on_changed: Box::new(on_changed),
+        value,
+        on_changed: Box::new(move |level| on_changed(level)),
         on_change_end,
     })
     .width(Length::Fill)
     .height(FADER_HEIGHT);
-    material_tooltip(each(fader), with_reset_hint(FADER_TIP), 6.0).into()
+    material_tooltip(
+        stop(each(fader)).steps(steps),
+        with_reset_hint(FADER_TIP),
+        6.0,
+    )
+    .into()
+}
+
+/// How far a key moves a fader, in dB: fine and coarse.
+pub const LEVEL_STEPS: (f64, f64) = (0.5, 3.0);
+
+/// The lowest level the keys stop at before a fader's bottom, off: under it
+/// each step in dB is less than a pixel of its travel, and dozens of keys
+/// would be left to press.
+pub const LEVEL_LEAST_DB: f64 = -60.0;
+
+/// The level `db` is as a fader has it, a linear gain.
+pub fn level_of_db(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
+/// The level a text says in dB ("−6 dB", "-6", "−∞"), at most 0 dB; off where
+/// it would read as off ([`fader_db`]).
+pub fn typed_level(text: &str) -> Option<f64> {
+    let level = level_of_db(decibels(text)?.min(0.0));
+    Some(if level <= OFF_LEVEL { 0.0 } else { level })
+}
+
+/// Where a key takes a fader's `level`, a linear gain up to 0 dB (1): by whole
+/// [`LEVEL_STEPS`] of what it reads, in dB.
+pub fn level_step(level: f64, step: Step) -> f64 {
+    let db = 20.0 * level.log10();
+    let to = match step {
+        // (A thousandth: −60 dB comes back from its gain as −60.000000000001.)
+        Step::Up | Step::FarUp if db < LEVEL_LEAST_DB - 1e-3 => LEVEL_LEAST_DB,
+        step => {
+            let (fine, coarse) = LEVEL_STEPS;
+            even(f64::NEG_INFINITY, 0.0, fine, coarse)(db, step)
+        }
+    };
+    if to < LEVEL_LEAST_DB {
+        0.0
+    } else {
+        level_of_db(to)
+    }
 }
 
 /// A level fader's tooltip's first line (the track headers', the mixer's).
@@ -686,10 +746,13 @@ pub fn signed_fixed(v: f64, digits: usize) -> String {
     format!("{sign}{figure}")
 }
 
+/// The most a level can be and still read "−∞": −80 dB.
+const OFF_LEVEL: f64 = 0.0001;
+
 /// `FaderDbReadout.format`: a fader's linear gain in dB ("-14.0"; "0.0" from
 /// -0.05 dB up; "-∞" at or below 0.0001).
 pub fn fader_db(volume: f64) -> String {
-    if volume <= 0.0001 {
+    if volume <= OFF_LEVEL {
         return "-∞".to_string();
     }
     let db = 20.0 * volume.ln() / std::f64::consts::LN_10;
@@ -757,6 +820,7 @@ pub fn studio_toggle<'a, M: Clone + 'a>(
     button(track)
         .padding(0)
         .style(bare_button)
+        .ring_radius(10.0)
         .on_press(on_changed(!value))
         .into()
 }
@@ -833,6 +897,7 @@ impl<'a, M: Clone + 'a> From<StudioRoundButton<M>> for Element<'a, M> {
         button(face)
             .padding(0)
             .style(bare_button)
+            .ring_radius(size / 2.0)
             .on_press_maybe(b.on_tap)
             .into()
     }
@@ -1370,6 +1435,40 @@ mod tests {
     }
 
     #[test]
+    fn a_key_steps_a_level_by_what_it_reads_in_db_down_to_off() {
+        use Step::{Down, FarDown, FarUp, Least, Most, Up};
+        let of = level_of_db;
+        for (level, step, to) in [
+            (1.0, Down, of(-0.5)),
+            (1.0, FarDown, of(-3.0)),
+            (1.0, Up, 1.0),
+            (of(-8.73), Up, of(-8.5)),
+            (of(-8.73), Down, of(-9.0)),
+            (of(-8.73), FarUp, of(-6.0)),
+            // The last level but off, both ways.
+            (of(-59.5), Down, of(-60.0)),
+            (of(-60.0), Down, 0.0),
+            (of(-58.0), FarDown, of(-60.0)),
+            (of(-60.0), FarDown, 0.0),
+            (0.0, Down, 0.0),
+            (0.0, Up, of(-60.0)),
+            (0.0, FarUp, of(-60.0)),
+            (of(-60.0), Up, of(-59.5)),
+            // Dragged below it.
+            (of(-70.0), Up, of(-60.0)),
+            (of(-70.0), Down, 0.0),
+            (of(-20.0), Least, 0.0),
+            (0.0, Most, 1.0),
+        ] {
+            let got = level_step(level, step);
+            assert!(
+                (got - to).abs() < 1e-12,
+                "{level}, {step:?}: {got}, not {to}"
+            );
+        }
+    }
+
+    #[test]
     fn fader_db_reads_like_dart() {
         assert_eq!(fader_db(1.0), "0.0");
         assert_eq!(fader_db(0.2), "-14.0");
@@ -1634,7 +1733,7 @@ mod tests {
     // 0 dB, and neither said so.
     #[test]
     fn the_pan_knob_and_the_fader_say_a_double_click_resets_them() {
-        use crate::ui::core::widgets::controls::RESET_HINT;
+        use crate::ui::core::widgets::controls::with_reset_hint;
         use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
         let size = Size::new(240.0, 120.0);
         let knob =
@@ -1643,7 +1742,7 @@ mod tests {
             size,
             Point::new(33.0, 33.0),
             knob,
-            &format!("{PAN_TIP}\n{RESET_HINT}")
+            &with_reset_hint(PAN_TIP)
         ));
         let fader = container(studio_fader(0.5, Msg::Level, Msg::End))
             .padding(20)
@@ -1652,7 +1751,7 @@ mod tests {
             size,
             Point::new(100.0, 20.0 + FADER_HEIGHT / 2.0),
             fader,
-            &format!("{FADER_TIP}\n{RESET_HINT}")
+            &with_reset_hint(FADER_TIP)
         ));
     }
 }

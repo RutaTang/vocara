@@ -18,38 +18,45 @@
 //! | Section label | `cap_label` (sentence case, 11 px semibold) | |
 //! | Fader and meters (mixer) | [`draw_fader`], [`draw_meter`] | 22 px column, 4 px meters |
 //!
-//! Every button here is an iced `button` whose style sets its fill and its
-//! text colour by status; its label and icon take that colour (they set
-//! none of their own, [`line_icon_inherit`]), so the hover reaches both at
-//! once. Outlines are iced borders, which iced draws inside the box: the
-//! inset 1 px outline `DESIGN.md` asks for, taking no room. Icon-only
-//! buttons take a tooltip ([`IconButton::tooltip`]); iced has no
-//! accessibility tree, so the tooltip is the label a pointer user reads.
+//! Every button here is the app's `button`, which Tab reaches as a click
+//! does (`focus_ring`), and the slider, the fader and the knob take the arrow
+//! keys there: what is made from them is used from the keyboard as it is.
+//! A button's style sets its fill and its text colour by status; its label
+//! and icon take that colour (they set none of their own,
+//! [`line_icon_inherit`]), so the hover reaches both at once. Outlines are
+//! iced borders, which iced draws inside the box: the inset 1 px outline
+//! `DESIGN.md` asks for, taking no room. Icon-only buttons take a tooltip
+//! ([`IconButton::tooltip`]); iced has no accessibility tree, so the tooltip
+//! is the label a pointer user reads.
 //!
 //! Behaviour (what a press does, menus, drags) stays with the callers: the
 //! pop-up button only looks like one; the menu it opens is its caller's.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 use std::time::Instant;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::widget::canvas::{self, gradient, Frame, Geometry, Gradient, Path, Stroke};
-use iced::widget::{button, canvas as canvas_widget, container, row, stack, Space};
+use iced::widget::{canvas as canvas_widget, container, row, stack, Space};
 use iced::{
     mouse, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow,
     Size, Theme, Vector,
 };
 
 use super::each::each;
+use super::focus_ring::{self, even, stop, Step, Steps};
 use super::gesture::{drag_from, is_reset, pointer, tap_time};
 use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
 use super::painter::Drawn;
 use super::studio_text::studio_text;
+use super::typed_value::Ask;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
+use crate::ui::core::widgets::button::{self, button};
 
 /// What an icon button shows: a line glyph (the design's own set) or a
 /// glyph of the Lucide font.
@@ -146,6 +153,7 @@ impl IconButtonSize {
 /// `TEXT_DISABLED`. Build with [`icon_button`].
 pub struct IconButton<'a, M> {
     icon: IconSource,
+    drawn: Option<Element<'a, M>>,
     on_press: Option<M>,
     size: IconButtonSize,
     icon_size: Option<f32>,
@@ -159,6 +167,7 @@ pub struct IconButton<'a, M> {
 pub fn icon_button<'a, M>(icon: impl Into<IconSource>, on_press: M) -> IconButton<'a, M> {
     IconButton {
         icon: icon.into(),
+        drawn: None,
         on_press: Some(on_press),
         size: IconButtonSize::Toolbar,
         icon_size: None,
@@ -184,6 +193,13 @@ impl<'a, M> IconButton<'a, M> {
     /// The icon box, when not the size's own (15 in a dense toolbar).
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// `drawn` in the icon's place for now (a chevron on its way round): the
+    /// button stays the one it is, with the ring if a key pressed it.
+    pub fn drawn(mut self, drawn: impl Into<Element<'a, M>>) -> Self {
+        self.drawn = Some(drawn.into());
         self
     }
 
@@ -263,7 +279,8 @@ impl<'a, M: Clone + 'a> From<IconButton<'a, M>> for Element<'a, M> {
         let corner = b.size.radius();
         let (active, accent, guarded) = (b.active, b.accent, b.view_toggle);
         let disabled = b.on_press.is_none();
-        let face = container(inherit_icon(b.icon, b.icon_size.unwrap_or(b.size.icon())))
+        let icon_size = b.icon_size.unwrap_or(b.size.icon());
+        let face = container(b.drawn.unwrap_or_else(|| inherit_icon(b.icon, icon_size)))
             .center_x(side)
             .center_y(side);
         let target = button(face)
@@ -949,6 +966,7 @@ impl<'a, M: Clone + 'a> From<Segmented<'a, M>> for Element<'a, M> {
                 .padding(Padding::from([0, 10]))
                 .height(inner)
                 .on_press_maybe((!on).then_some(message))
+                .current(on)
                 .style(move |_, status| {
                     if on {
                         styled(
@@ -1184,17 +1202,37 @@ pub struct ThinSlider<'a, M> {
     /// What its tooltip says a double click does, if not [`RESET_HINT`]
     /// ([`ThinSlider::reset_hint`]).
     reset_hint: Option<&'static str>,
+    /// Where a key takes its value ([`ThinSlider::by_key`]).
+    next: Box<dyn Fn(f64, Step) -> f64 + 'a>,
+    /// Where its value can be typed ([`ThinSlider::types`]).
+    types: Option<Ask>,
 }
 
 /// The line a resettable slider's or knob's tooltip ends with: a double
 /// click reset the take offset, a fader or a pan knob, and nothing said so.
 pub const RESET_HINT: &str = "Double-click to reset";
 
+/// The line after that: the arrow keys are a slider's while it has the
+/// keyboard's ring, and not for the pointer being over it, so it says how it
+/// comes by them.
+pub const KEYS_HINT: &str = "Tab to it to use the arrow keys";
+
 /// The tooltip of a slider or knob a double click resets: `tip` (what it
-/// is, the tooltip's first line), then [`RESET_HINT`] on its own line. The
-/// one way every such control says it, a fader's, a knob's or a send's.
+/// is, the tooltip's first line), then [`RESET_HINT`] on its own line and
+/// [`KEYS_HINT`]. The one way every such control says it, a fader's, a knob's
+/// or a send's.
 pub fn with_reset_hint(tip: &str) -> String {
-    format!("{tip}\n{RESET_HINT}")
+    with_keys_hint(&format!("{tip}\n{RESET_HINT}"), KEYS_HINT)
+}
+
+/// `tip`, then `keys` on its own line where Tab goes to controls: with the
+/// system's setting off it would say what is not so.
+pub fn with_keys_hint(tip: &str, keys: &str) -> String {
+    if focus_ring::navigates() {
+        format!("{tip}\n{keys}")
+    } else {
+        tip.to_string()
+    }
 }
 
 /// A thin slider at `value` (0 to 1).
@@ -1214,10 +1252,36 @@ pub fn thin_slider<'a, M>(
         reset: None,
         tip: None,
         reset_hint: None,
+        next: Box::new(even(0.0, 1.0, 0.01, 0.1)),
+        types: None,
     }
 }
 
-impl<M> ThinSlider<'_, M> {
+impl<'a, M> ThinSlider<'a, M> {
+    /// Where a key takes its value (0 to 1) while it has the keyboard's ring
+    /// (`focus_ring`), if not a hundredth of the way along or a tenth: a
+    /// level's steps are in dB.
+    pub fn by_key(mut self, next: impl Fn(f64, Step) -> f64 + 'a) -> Self {
+        self.next = Box::new(next);
+        self
+    }
+
+    /// Return, while it has the ring, asks for the field its value is typed in,
+    /// which the number beside it turns into (`typed_value`).
+    pub fn types(mut self, field: Ask) -> Self {
+        self.types = Some(field);
+        self
+    }
+
+    /// A key moves what it sets, from `least` at its left end to `most`, by
+    /// `fine` or `coarse` of it.
+    pub fn stepping(self, (least, most): (f64, f64), (fine, coarse): (f64, f64)) -> Self {
+        let next = even(least, most, fine, coarse);
+        self.by_key(move |at, step| {
+            (next(least + at * (most - least), step) - least) / (most - least)
+        })
+    }
+
     /// The knob's diameter ([`KNOB`] or [`KNOB_SMALL`]).
     pub fn knob(mut self, diameter: f32) -> Self {
         self.knob = diameter;
@@ -1251,7 +1315,7 @@ impl<M> ThinSlider<'_, M> {
     }
 
     /// A tooltip reading `tip` (what the slider is), then, when a double
-    /// click resets it, [`RESET_HINT`].
+    /// click resets it, [`RESET_HINT`], and [`KEYS_HINT`].
     pub fn tip(mut self, tip: impl Into<String>) -> Self {
         self.tip = Some(tip.into());
         self
@@ -1289,7 +1353,20 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             (None, Some(_)) => Some(hint.to_string()),
             (tip, None) => tip,
         };
+        let tip = tip.map(|tip| with_keys_hint(&tip, KEYS_HINT));
+        let on_change = Rc::new(s.on_change);
+        let by_key = on_change.clone();
+        s.on_change = Box::new(move |value| on_change(value));
+        let next = std::mem::replace(&mut s.next, Box::new(|value, _| value));
+        let steps = Steps::new(f64::from(s.value), next, move |value| by_key(value as f32))
+            .on_end(s.on_release.clone());
+        let types = s.types.take();
         let slider = each(canvas_widget(s).width(Length::Fill).height(height));
+        let slider = stop(slider).steps(steps);
+        let slider: Element<'a, M> = match types {
+            Some(field) => slider.types(field).into(),
+            None => slider.into(),
+        };
         match tip {
             Some(tip) => material_tooltip(slider, tip, 6.0).into(),
             None => slider,
@@ -1561,6 +1638,28 @@ pub fn parameter_row<'a, M: 'a>(
     control: impl Into<Element<'a, M>>,
     value: impl Into<Cow<'a, str>>,
 ) -> Element<'a, M> {
+    parameter_row_of(label, control, parameter_value(value))
+}
+
+/// The value of a [`parameter_row`], as wide as its column.
+pub fn parameter_value<'a, M: 'a>(value: impl Into<Cow<'a, str>>) -> Element<'a, M> {
+    studio_text(value.into())
+        .size(type_scale::LABEL)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .tabular()
+        .color(Studio::TEXT_PRIMARY)
+        .width(Length::Fill)
+        .align_x(Horizontal::Right)
+        .into()
+}
+
+/// A [`parameter_row`] whose value is more than a text: one that can be typed
+/// (`typed_value`).
+pub fn parameter_row_of<'a, M: 'a>(
+    label: impl Into<Cow<'a, str>>,
+    control: impl Into<Element<'a, M>>,
+    value: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     row![
         container(
             studio_text(label.into())
@@ -1573,16 +1672,7 @@ pub fn parameter_row<'a, M: 'a>(
         container(control.into())
             .width(Length::Fill)
             .center_y(height::CONTROL),
-        container(
-            studio_text(value.into())
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .tabular()
-                .color(Studio::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .align_x(Horizontal::Right),
-        )
-        .width(PARAMETER_VALUE_WIDTH),
+        container(value.into()).width(PARAMETER_VALUE_WIDTH),
     ]
     .spacing(8)
     .height(height::CONTROL)
@@ -2426,6 +2516,32 @@ mod tests {
         assert!(near(window.pixel(Point::new(1.0, 11.0)), Studio::SEGMENTED));
     }
 
+    // The segment a key chose was no button any more: the ring went off it,
+    // and the next Space was the page's.
+    #[test]
+    fn a_segment_chosen_from_the_keyboard_keeps_the_ring() {
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+        use iced::keyboard::key::Named;
+
+        let on = std::cell::Cell::new(1);
+        let options = [(1u8, "Backing track"), (2u8, "Original")];
+        let view = || page_scope(segmented(&options, on.get(), Msg::Pick));
+        let mut window = Window::new(Size::new(300.0, 40.0), view);
+        let first = window.to(key(Named::Tab)).expect("the segment that is on");
+        let second = window.to(key(Named::Tab)).expect("the other");
+        assert!(second.x > first.x);
+        assert_eq!(window.does(key(Named::Space)), [Msg::Pick(2)]);
+        on.set(2);
+        assert_eq!(window.does(key(Named::Space)), [], "it is on");
+        // (Drawn bolder, it is a hair wider.)
+        let near = |ring: Option<Rectangle>, x: f32| ring.is_some_and(|r| (r.x - x).abs() < 2.0);
+        let ring = window.ring();
+        assert!(near(ring, second.x), "{ring:?}");
+        let ring = window.to(key(Named::Tab));
+        assert!(near(ring, first.x), "and round: {ring:?}");
+    }
+
     #[test]
     fn a_tab_strip_reads_sentence_case_with_counts_and_selects() {
         let tabs = vec![
@@ -2547,11 +2663,14 @@ mod tests {
     }
 
     // A double click reset a slider, a fader or a knob, and nothing said
-    // so. Each says it on its tooltip's last line, the same way.
+    // so. Each says it in its tooltip, the same way, and then how the arrow
+    // keys move it, where Tab goes to it.
     #[test]
     fn a_resettable_thin_slider_says_a_double_click_resets_it() {
         use crate::ui::core::widgets::material_tooltip::testing::tip_reads;
-        assert_eq!(with_reset_hint("Volume"), "Volume\nDouble-click to reset");
+        let keys = "\nTab to it to use the arrow keys";
+        let reset = "Volume\nDouble-click to reset";
+        assert_eq!(with_reset_hint("Volume"), format!("{reset}{keys}"));
         let size = Size::new(200.0, 120.0);
         let at = Point::new(100.0, 20.0);
         let view = |reset: bool, tip: bool| -> Element<'static, Msg> {
@@ -2568,13 +2687,24 @@ mod tests {
             size,
             at,
             view(true, true),
-            "Volume\nDouble-click to reset"
+            &format!("{reset}{keys}")
         ));
-        // Untold what it is, it says the reset alone.
-        assert!(tip_reads(size, at, view(true, false), RESET_HINT));
+        // Untold what it is, it says that alone.
+        let untold = format!("{RESET_HINT}{keys}");
+        assert!(tip_reads(size, at, view(true, false), &untold));
         // A slider a double click does not reset says nothing of it.
-        assert!(tip_reads(size, at, view(false, true), "Volume"));
-        assert!(!tip_reads(size, at, view(false, false), RESET_HINT));
+        assert!(tip_reads(
+            size,
+            at,
+            view(false, true),
+            &format!("Volume{keys}")
+        ));
+        assert!(!tip_reads(size, at, view(false, false), &untold));
+        // Where the system keeps Tab to text fields, it names no key.
+        focus_ring::set_navigates(false);
+        assert!(tip_reads(size, at, view(true, true), reset));
+        assert_eq!(with_reset_hint("Volume"), reset);
+        focus_ring::set_navigates(true);
     }
 
     // The inspector's volume: a press a little off the knob's centre jumped

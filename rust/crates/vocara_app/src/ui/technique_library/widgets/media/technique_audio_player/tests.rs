@@ -286,6 +286,37 @@ fn a_tap_on_the_bar_seeks_there_and_tells_the_analysis_even_paused() {
     assert_eq!(audio.position(), target, "the thumb stays where released");
 }
 
+// The bar took the pointer alone.
+#[test]
+fn the_arrow_keys_seek_on_the_bar() {
+    use crate::ui::core::widgets::focus_ring::testing::{key, shift};
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+
+    let (audio, _handle, _players) = loaded();
+    let audio = std::cell::RefCell::new(audio);
+    let size = Size::new(1024.0, 40.0);
+    // At the first of the 10 s.
+    let sent = |event: Event| {
+        let shown = audio.borrow();
+        let mut window = Window::new(size, || page_scope(shown.view(false)));
+        window.reach(Point::new(SCRUB_LEFT + 100.0, ROW_MID));
+        window.does(event)
+    };
+    assert_eq!(
+        sent(key(Named::ArrowRight)),
+        [Message::ChangeEnd(Some(0.2))]
+    );
+    let to = sent(key(Named::End));
+    assert_eq!(to, [Message::ChangeEnd(Some(1.0))]);
+    let _ = audio.borrow_mut().update(to[0].clone(), false);
+    assert_eq!(audio.borrow().position(), Duration::from_secs(10));
+    assert_eq!(
+        sent(shift(Named::ArrowLeft)),
+        [Message::ChangeEnd(Some(0.0))]
+    );
+}
+
 #[test]
 fn a_drag_follows_the_pointer_and_seeks_on_release() {
     let (mut audio, handle, _players) = loaded();
