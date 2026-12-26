@@ -339,7 +339,7 @@ fn lined_up(label: Rectangle, spots: impl Fn(Size) -> Vec<Point>) -> (Size, Poin
 /// A page with something on it to delete, and how much of it there is left.
 pub(super) struct Opened {
     pub(super) app: App,
-    left: Box<dyn Fn() -> usize>,
+    pub(super) left: Box<dyn Fn() -> usize>,
 }
 
 /// Runs of clicks at `at` on what `open` opens in a window of `size`, whose
@@ -395,7 +395,7 @@ pub(super) fn trash() -> String {
 }
 
 /// Home, over sixteen practices.
-fn home() -> Opened {
+pub(super) fn home() -> Opened {
     let library = Arc::new(Library::in_memory());
     for n in 1..=16 {
         let title = format!("Practice {n}");

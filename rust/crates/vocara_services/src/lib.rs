@@ -11,6 +11,7 @@ pub mod double_click;
 pub mod engine;
 pub mod file_panels;
 pub mod graph_audio_playback_service;
+pub mod keyboard_navigation;
 pub mod lane_export;
 pub mod local_storage_service;
 pub mod media_analysis_service;

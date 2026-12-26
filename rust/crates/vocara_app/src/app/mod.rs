@@ -81,14 +81,14 @@ use crate::ui::core::widgets::confirm_dialog::{
     self, Dialog, DialogMotion, DialogResult, DialogState, DialogStep,
 };
 use crate::ui::core::widgets::fatal_open_screen::{self, FatalOpenScreen};
-use crate::ui::core::widgets::focus_traversal::focus_scope;
+use crate::ui::core::widgets::focus_traversal::page_scope;
 use crate::ui::core::widgets::held_modifiers;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyboard_back::{self, Asked};
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::slide::{cupertino, inert, slide};
 use crate::ui::core::widgets::toolbar;
-use crate::ui::core::widgets::{last_press, one_button};
+use crate::ui::core::widgets::{focus_ring, last_press, one_button};
 use crate::ui::home::widgets::update_notice::open_url_task;
 use crate::ui::snack::{self, SnackEvent};
 use crate::ui::{home, settings, song_practice_detail, technique_library};
@@ -446,7 +446,7 @@ impl Running {
         let depth = self.router.len();
         let mut slots: Vec<Element<'a, Message>> = (0..=depth).map(|_| empty()).collect();
         let Some(route) = &self.route else {
-            slots[depth] = slide(focus_scope(page.view(top)), 0.0).into();
+            slots[depth] = slide(page_scope(page.view(top)), 0.0).into();
             return slots;
         };
         let (primary, secondary, shadow) = route.progress(self.now);
@@ -468,20 +468,20 @@ impl Running {
                     .enumerate()
                     .find(|(_, (id, _))| id == below)
                 {
-                    slots[place + 1] = slide(focus_scope(covered.view(id)), secondary)
+                    slots[place + 1] = slide(page_scope(covered.view(id)), secondary)
                         .covered()
                         .into();
                 }
-                slots[depth] = slide(focus_scope(page.view(top)), primary)
+                slots[depth] = slide(page_scope(page.view(top)), primary)
                     .shadow(shadow)
                     .into();
             }
             RouteKind::Pop { gone } => {
-                slots[depth] = slide(focus_scope(page.view(top)), secondary).into();
+                slots[depth] = slide(page_scope(page.view(top)), secondary).into();
                 // Where it was: over the page it reveals.
                 if let Some(view) = gone_view(gone) {
                     slots.push(
-                        slide(focus_scope(view), primary)
+                        slide(page_scope(view), primary)
                             .shadow(shadow)
                             .inert()
                             .into(),
@@ -496,7 +496,7 @@ impl Running {
                         layers.push(slide(view, 0.0).inert())
                     })
                     .into();
-                slots[depth] = slide(focus_scope(page.view(top)), primary)
+                slots[depth] = slide(page_scope(page.view(top)), primary)
                     .shadow(shadow)
                     .into();
             }
@@ -603,6 +603,7 @@ impl App {
         // own settles around, which kept the first click on a deep-linked
         // page's Back where the last app's Back had been clicked.
         last_press::forget();
+        focus_ring::forget();
         one_button::let_go();
         let app = App {
             boot,
@@ -700,6 +701,8 @@ impl App {
                 // The empty unified toolbar that centres the traffic lights
                 // in the pages' 52 px toolbars (macOS; nothing elsewhere).
                 vocara_services::window_toolbar::install();
+                // Whether Tab stops on controls, or on text fields alone.
+                focus_ring::read_setting();
                 if self.window.is_some() {
                     return Task::none();
                 }

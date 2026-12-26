@@ -4,6 +4,7 @@
 //! ([`line_icon`]) and the unified toolbar every page draws ([`toolbar`]).
 
 pub mod animated;
+pub mod button;
 pub mod cap_label;
 pub mod click_through;
 pub mod confirm_dialog;
@@ -13,6 +14,7 @@ pub mod each;
 pub mod ends_in_view;
 pub mod fading_scrollbar;
 pub mod fatal_open_screen;
+pub mod focus_ring;
 pub mod focus_traversal;
 pub mod held_modifiers;
 pub mod holds_keyboard;

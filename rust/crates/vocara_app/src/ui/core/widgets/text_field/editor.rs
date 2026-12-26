@@ -34,6 +34,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::ops;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use iced::advanced::clipboard::{self, Clipboard};
@@ -64,6 +65,7 @@ pub use iced::widget::text_editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+use super::super::focus_ring::{typing, Typing};
 use super::super::gesture::{pointer, Click};
 use super::super::held_modifiers;
 use super::super::keyboard_back::LetGo;
@@ -1704,6 +1706,8 @@ struct Focus {
     updated_at: Instant,
     now: Instant,
     is_window_focused: bool,
+    /// Which takes the ring off whatever control had it (`focus_ring`).
+    _typing: Rc<Typing>,
 }
 
 impl Focus {
@@ -1716,6 +1720,7 @@ impl Focus {
             updated_at: now,
             now,
             is_window_focused: true,
+            _typing: typing(),
         }
     }
 

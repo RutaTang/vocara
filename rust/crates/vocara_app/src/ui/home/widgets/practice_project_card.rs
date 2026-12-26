@@ -24,8 +24,9 @@ use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
+use iced::keyboard::key::Named;
 use iced::widget::canvas::{self, Geometry, Path};
-use iced::widget::{button, canvas as canvas_widget, column, container, hover, row, stack, Space};
+use iced::widget::{canvas as canvas_widget, column, container, hover, row, stack, Space};
 use iced::{
     mouse, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
@@ -36,6 +37,7 @@ use vocara_model::util::format::format_length_ms;
 use crate::ui::core::icons::Icon;
 use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
+use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::controls::{icon_button, IconButtonSize};
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::painter::KeyedCache;
@@ -169,10 +171,22 @@ pub fn waveform_color(preview: &PracticePreview, source: PreviewSource) -> Color
 pub const RENAME: &str = "Rename\u{2026}";
 pub const DELETE: &str = "Delete\u{2026}";
 
+/// The keys that delete the card with the ring: ⌫, and ⌦ on a keyboard that
+/// has it.
+pub const DELETE_KEYS: [Named; 2] = [Named::Backspace, Named::Delete];
+
+/// What a card of the library's goes by when it is given the ring: the
+/// practice's or the technique's id.
+pub fn card_id(id: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("card {id}"))
+}
+
 /// `PracticeProjectCard(practice: ..., onOpen: ..., onDelete: ...)`, with
 /// its `preview` once it has come, dated relative to `now`; a right click
 /// opens its menu at the click ([`RENAME`], `on_rename`; [`DELETE`],
-/// `on_delete`).
+/// `on_delete`). The keyboard has the same (`focus_ring`): on the card the
+/// arrow keys chose, Return or Space opens it, F2 renames it and ⌫ asks
+/// to delete it, as the trash does.
 pub fn practice_project_card<'a, M: Clone + 'a>(
     practice: &PracticeSummary,
     preview: Option<&PracticePreview>,
@@ -232,6 +246,10 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .on_press(on_open)
+        .card(card_id(&practice.id))
+        .key([Named::F2], on_rename.clone())
+        .key(DELETE_KEYS, on_delete.clone())
+        .ring_radius(radius::CARD)
         .style(bare_button);
     // The outline over the band's corners: drawn above the content.
     let card = animated_container(tap, ANIMATION)

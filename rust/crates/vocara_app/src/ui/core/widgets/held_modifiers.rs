@@ -31,7 +31,7 @@ use iced::{
     keyboard, mouse, window, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
 };
 
-use super::{last_press, one_button};
+use super::{focus_ring, last_press, one_button};
 
 thread_local! {
     /// The modifiers as last changed.
@@ -55,8 +55,9 @@ pub fn saw(event: &Event) {
 }
 
 /// `content`, each event taken in ([`saw`], a click and what comes after it
-/// by `last_press::saw`, and what may take the keyboard out of a field by
-/// `keyboard_back::saw`) before any widget or overlay in it has it, and a
+/// by `last_press::saw`, what may take the keyboard out of a field by
+/// `keyboard_back::saw`, and what takes the ring off a control by
+/// `focus_ring::saw`) before any widget or overlay in it has it, and a
 /// second button's kept from them all (`one_button::keeps`): the app's root.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Track {
@@ -154,6 +155,9 @@ impl<M> Widget<M, Theme, Renderer> for Track<'_, M> {
         saw(event);
         last_press::saw(event, cursor);
         super::keyboard_back::saw(event);
+        if focus_ring::saw(event) {
+            shell.request_redraw();
+        }
         last_press::handing_down(cursor, || {
             self.content.as_widget_mut().update(
                 &mut tree.children[0],
@@ -259,6 +263,9 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for Seen<'_, M> {
         saw(event);
         last_press::saw(event, cursor);
         super::keyboard_back::saw(event);
+        if focus_ring::saw(event) {
+            shell.request_redraw();
+        }
         last_press::handing_down(cursor, || {
             self.0
                 .as_overlay_mut()

@@ -19,6 +19,8 @@ mod cursor;
 mod editor;
 pub mod scroll;
 
+use std::rc::Rc;
+
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::text::cosmic_text::{Affinity, LayoutRun};
 use iced::advanced::graphics::text::letters;
@@ -49,6 +51,7 @@ pub use cursor::Cursor;
 use editor::Editor;
 use scroll::{Geometry, Reveal, Scroll};
 
+use super::super::focus_ring::{typing, Typing};
 use super::super::gesture::{pointer, Click};
 use super::super::held_modifiers;
 use super::super::keyboard_back::LetGo;
@@ -446,6 +449,7 @@ fn focus(state: &mut State) {
         updated_at: now,
         now,
         is_window_focused: true,
+        _typing: typing(),
     });
 }
 
@@ -1751,6 +1755,8 @@ struct Focus {
     updated_at: Instant,
     now: Instant,
     is_window_focused: bool,
+    /// Which takes the ring off whatever control had it (`focus_ring`).
+    _typing: Rc<Typing>,
 }
 
 #[derive(Debug, Clone, Copy)]

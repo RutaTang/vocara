@@ -20,24 +20,24 @@ use crate::ui::technique_library::widgets::technique_detail_screen::{LineField, 
 
 /// The app in its window, and somebody at its keyboard and its mouse, a
 /// second between one thing they do and the next.
-struct User {
-    screen: Screen,
+pub(super) struct User {
+    pub(super) screen: Screen,
     at: Instant,
 }
 
 impl User {
-    fn of(app: App) -> Self {
+    pub(super) fn of(app: App) -> Self {
         let screen = Screen::new(app, Size::new(WIDTH, 900.0), true);
         let at = screen.now;
         Self { screen, at }
     }
 
-    fn later(&mut self) -> Instant {
+    pub(super) fn later(&mut self) -> Instant {
         self.at += 1000 * MS;
         self.at
     }
 
-    fn press(&mut self, key: Key, shift: bool) {
+    pub(super) fn press(&mut self, key: Key, shift: bool) {
         let at = self.later();
         self.screen.drawn(at);
         let text = match &key {
@@ -51,7 +51,7 @@ impl User {
         self.screen.feed_in(&[event], at);
     }
 
-    fn tap(&mut self, key: Named) {
+    pub(super) fn tap(&mut self, key: Named) {
         self.press(Key::Named(key), false);
     }
 
@@ -63,19 +63,19 @@ impl User {
         self.screen.feed_in(&[held(Modifiers::empty())], self.at);
     }
 
-    fn types(&mut self, text: &str) {
+    pub(super) fn types(&mut self, text: &str) {
         for typed in text.chars() {
             self.press(Key::Character(typed.to_string().into()), false);
         }
     }
 
-    fn clicks_at(&mut self, to: Point) {
+    pub(super) fn clicks_at(&mut self, to: Point) {
         let at = self.later();
         self.screen.click(to, at);
     }
 
     /// Clicks the first `label`.
-    fn clicks(&mut self, label: &str) {
+    pub(super) fn clicks(&mut self, label: &str) {
         let shown = self.screen.all(label);
         let on = shown.first().unwrap_or_else(|| panic!("no {label}"));
         self.clicks_at(on.center());
@@ -103,7 +103,7 @@ impl User {
         ));
     }
 
-    fn top(&self) -> &Page {
+    pub(super) fn top(&self) -> &Page {
         self.screen.app.top().expect("a page").1
     }
 
