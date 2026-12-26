@@ -28,6 +28,17 @@ pub(crate) struct Biquad {
 }
 
 impl BiquadState {
+    /// The state after a long time at [level], for a filter that lets nothing
+    /// of a constant through.
+    pub(crate) fn settled_at(level: f32) -> BiquadState {
+        let level = f64::from(level);
+        BiquadState {
+            x1: level,
+            x2: level,
+            ..BiquadState::default()
+        }
+    }
+
     /// Filters [x] in place: double state and intermediates, each output
     /// rounded to f32 only where it is stored. Direct Form I stays exact when
     /// writing over the input: each output needs x[i] plus the two PREVIOUS
@@ -64,6 +75,22 @@ pub(crate) fn butterworth_lp(fc: f64, fs: f64) -> Biquad {
     Biquad {
         b0,
         b1: (1.0 - cosw) / a0,
+        b2: b0,
+        a1: -2.0 * cosw / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+/// The high-pass beside [`butterworth_lp`].
+pub(crate) fn butterworth_hp(fc: f64, fs: f64) -> Biquad {
+    let w0 = 2.0 * PI * fc / fs;
+    let (cosw, sinw) = (w0.cos(), w0.sin());
+    let alpha = sinw / SQRT_2;
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 + cosw) / 2.0 / a0;
+    Biquad {
+        b0,
+        b1: -(1.0 + cosw) / a0,
         b2: b0,
         a1: -2.0 * cosw / a0,
         a2: (1.0 - alpha) / a0,

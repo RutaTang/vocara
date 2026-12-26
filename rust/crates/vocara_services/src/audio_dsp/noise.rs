@@ -6,7 +6,14 @@ use std::f64::consts::LN_10;
 use vocara_model::util::dart_num::compare_f64;
 
 use super::fft::{hanning, RealFft};
+use super::filter::{butterworth_hp, Biquad, BiquadState};
 use super::VOICED_CONFIDENCE;
+
+/// What is lower than this nobody hears, in Hz: a draft on the microphone, a
+/// step on its stand, a circuit's slow wander or its constant offset from zero.
+/// It is no noise, nor does it make the voice louder. (The filter takes 28 dB
+/// off 8 Hz, 10 off 15 Hz, 4 off 20 Hz and 1 off 30 Hz.)
+const HEARD_FROM_HZ: f64 = 18.0;
 
 /// How long the voice is silent in a pause, in seconds, at least: longer than
 /// in a consonant.
@@ -98,86 +105,103 @@ pub(crate) struct NoiseMeter {
     bin_hz: f64,
     /// See [`bin_power`].
     bin_power: f64,
-    window_sum: f64,
+    /// Takes out what is too low to hear ([`HEARD_FROM_HZ`]), in two rounds.
+    high_pass: Biquad,
+    rounds: [BiquadState; 2],
+    hop: usize,
+    /// The frame's samples without it, the frame windowed and its magnitudes.
+    heard: Vec<f32>,
+    window: Vec<f64>,
+    fft: RealFft,
+    frame: Vec<f64>,
+    mags: Vec<f64>,
+    /// How loud each frame is, in dBFS.
+    loudness: Vec<f32>,
     /// Per frame: the power between the harmonics, NaN where they are too
-    /// close together (or there is no pitch), and that of the two lowest bins.
+    /// close together (or there is no pitch); that of the two lowest bins; and
+    /// that of all below the first harmonic.
     between: Vec<f32>,
     lowest: Vec<f32>,
-    /// The sum of the frames' offsets from zero.
-    offset: f64,
+    below: Vec<f32>,
     hum: HumMeter,
 }
 
 impl NoiseMeter {
-    /// For frames windowed with [window] at [sample_rate], [frames] of them,
-    /// and a decimated signal at [ds_rate].
-    pub(crate) fn new(sample_rate: f64, window: &[f64], ds_rate: f64, frames: usize) -> Self {
+    /// For frames as long as [window] at [sample_rate], [frames] of them and
+    /// each [hop] samples after the one before, and a decimated signal at
+    /// [ds_rate].
+    pub(crate) fn new(
+        sample_rate: f64,
+        window: &[f64],
+        hop: usize,
+        ds_rate: f64,
+        frames: usize,
+    ) -> Self {
         NoiseMeter {
             bin_hz: sample_rate / window.len() as f64,
             bin_power: bin_power(window),
-            window_sum: window.iter().sum(),
+            high_pass: butterworth_hp(HEARD_FROM_HZ, sample_rate),
+            rounds: [BiquadState::default(); 2],
+            hop,
+            heard: vec![0.0; window.len()],
+            window: window.to_vec(),
+            fft: RealFft::new(window.len()),
+            frame: vec![0.0; window.len()],
+            mags: vec![0.0; window.len() / 2 + 1],
+            loudness: Vec::with_capacity(frames),
             between: Vec::with_capacity(frames),
             lowest: Vec::with_capacity(frames),
-            offset: 0.0,
+            below: Vec::with_capacity(frames),
             hum: HumMeter::new(ds_rate),
         }
     }
 
-    /// Takes the next frame: windowed ([frame]), its magnitudes ([mags]) and
-    /// its pitch.
-    pub(crate) fn add_frame(&mut self, frame: &[f64], mags: &[f64], f0: f64) {
-        self.offset += frame.iter().sum::<f64>() / self.window_sum;
-        let lowest = mags[0] * mags[0] / 2.0 + mags[1] * mags[1];
+    /// Takes the next frame's [samples] and its pitch.
+    pub(crate) fn add_frame(&mut self, samples: &[f32], f0: f64) {
+        // Its samples but for the last [hop] were in the frame before.
+        let known = if self.loudness.is_empty() {
+            self.rounds[0] = BiquadState::settled_at(samples[0]);
+            0
+        } else {
+            self.heard.copy_within(self.hop.min(samples.len()).., 0);
+            samples.len().saturating_sub(self.hop)
+        };
+        let new = &mut self.heard[known..];
+        new.copy_from_slice(&samples[known..]);
+        for state in &mut self.rounds {
+            state.run_in_place(new, self.high_pass);
+        }
+
+        let mut squares = 0.0;
+        for ((x, &s), &w) in self.frame.iter_mut().zip(&self.heard).zip(&self.window) {
+            let s = f64::from(s);
+            squares += s * s;
+            *x = s * w;
+        }
+        // The filter rings on where a take is cut to silence, as softly as the
+        // quietest room.
+        let still = samples.iter().all(|s| (s - samples[0]).abs() < 1e-6);
+        let power = squares / samples.len() as f64;
+        self.loudness
+            .push(db(if still { 0.0 } else { power }) as f32);
+        let (mut lowest, mut between, mut before) = (f64::NAN, f64::NAN, f64::NAN);
+        let apart = f0 / self.bin_hz;
+        if apart >= HARMONIC_BINS {
+            self.fft.transform(&self.frame);
+            let bins = self.mags.len();
+            self.fft.magnitudes_into(&mut self.mags, bins);
+            let mags = &self.mags;
+            lowest = mags[0] * mags[0] / 2.0 + mags[1] * mags[1];
+            (between, before) = power_between(mags, apart, HARMONICS_APART_HZ / f0);
+        }
         self.lowest.push((lowest * self.bin_power) as f32);
-        self.between.push(self.power_between(mags, f0) as f32);
+        self.between.push((between * self.bin_power) as f32);
+        self.below.push(((lowest + before) * self.bin_power) as f32);
     }
 
     /// Takes the next samples of the decimated signal.
     pub(crate) fn add_decimated(&mut self, samples: &[f32]) {
         self.hum.add(samples);
-    }
-
-    /// The power of what is between the harmonics of [f0], as much of it
-    /// under them as beside them; without the two lowest bins, which an offset
-    /// from zero is in too.
-    fn power_between(&self, mags: &[f64], f0: f64) -> f64 {
-        let apart = f0 / self.bin_hz;
-        if f0.is_nan() || apart < HARMONIC_BINS {
-            return f64::NAN;
-        }
-        let near = (0.42 * apart).min(2.2);
-        // The bins of the gap over harmonic [k], and their power.
-        let gap = |k: usize| {
-            let from = ((k as f64 * apart + near).ceil() as usize).max(2);
-            let to = ((k + 1) as f64 * apart - near).floor() as usize + 1;
-            let to = to.min(mags.len()).max(from);
-            let power: f64 = mags[from..to].iter().map(|m| m * m).sum();
-            ((to - from) as f64, power)
-        };
-        let harmonics = ((mags.len() - 1) as f64 / apart) as usize;
-        if harmonics < 2 {
-            return f64::NAN;
-        }
-        // How much a bin has, over the lowest gaps.
-        let low = ((HARMONICS_APART_HZ / f0) as usize).clamp(2, harmonics);
-        let (mut bins, mut power) = (0.0, 0.0);
-        for k in 1..low {
-            let (b, p) = gap(k);
-            bins += b;
-            power += p;
-        }
-        if bins == 0.0 {
-            return f64::NAN;
-        }
-        let per_bin = power / bins;
-        let first = gap(0).1 + per_bin * near;
-        let above: f64 = (1..harmonics)
-            .map(|k| match gap(k) {
-                (0.0, _) => per_bin,
-                (b, p) => (p / b).min(per_bin),
-            })
-            .sum();
-        (first + above * apart) * self.bin_power
     }
 
     /// The signal-to-noise ratio, in dB: the median loudness of the sung
@@ -196,12 +220,12 @@ impl NoiseMeter {
     ///   it. (A breathy note held as evenly as a room's noise can't be told
     ///   from a clear one in a room that hisses like breath.)
     ///
-    /// A room's rumble, lower than any voice, and the hum of the mains are
-    /// heard by themselves. A hum has a pitch, so to the pauses it is singing;
-    /// and between a voice's harmonics are only some of its lines.
+    /// A room's rumble, lower than the voice, and the hum of the mains are heard
+    /// by themselves: a rumble wavers more than a room's hiss does, and is there
+    /// whatever the rest under the voice is. A hum has a pitch, so to the pauses
+    /// it is singing; and between a voice's harmonics are only some of its lines.
     pub(crate) fn snr_db(
         self,
-        loudness: &[f32],
         periodicity: &[f32],
         voiced: &[u8],
         f0: &[f32],
@@ -209,6 +233,7 @@ impl NoiseMeter {
         half_window: usize,
     ) -> f64 {
         let hum = self.hum.level(voiced, f0, frames_per_second, half_window);
+        let loudness = &self.loudness;
         let sung = |over: f64| -> Vec<usize> {
             (0..loudness.len())
                 .filter(|&at| voiced[at] == 1 && f64::from(loudness[at]) > over)
@@ -224,7 +249,7 @@ impl NoiseMeter {
         let loud = |&at: &usize| f64::from(loudness[at]);
         let signal = sorted(frames.iter().map(loud).collect())[frames.len() / 2];
 
-        let mut lowest: Vec<f64> = Vec::new();
+        let (mut lowest, mut below) = (Vec::new(), Vec::new());
         // Each frame's harmonics and noise, in dB. Where the harmonics are too
         // close the noise is what doesn't repeat from period to period.
         let parts: Vec<(f64, f64)> = frames
@@ -236,17 +261,17 @@ impl NoiseMeter {
                     all * (1.0 - f64::from(periodicity[*at]))
                 } else {
                     lowest.push(f64::from(self.lowest[*at]));
+                    below.push(f64::from(self.below[*at]));
                     between
                 };
                 (db((all - noise).max(all * 1e-3)), db(noise))
             })
             .collect();
-        let offset = self.offset / self.between.len() as f64;
-        let rumble = if lowest.is_empty() {
-            0.0
-        } else {
-            (at_share(&sorted(lowest), 0.5) - offset * offset).max(0.0)
+        let middle = |of: Vec<f64>| match of.len() {
+            0 => 0.0,
+            _ => at_share(&sorted(of), 0.5),
         };
+        let (rumble, below) = (middle(lowest), middle(below));
         let with_rumble = |noise: f64| db(10f64.powf(noise / 10.0) + rumble);
         let under = sorted(parts.iter().map(|p| p.1).collect());
 
@@ -259,7 +284,7 @@ impl NoiseMeter {
                 let lasts = frames.len() as f64 >= QUARTER_HOLDS_SECONDS * frames_per_second;
                 with_rumble(at_share(&under, 0.25)) + if lasts { QUARTER_SHORT_DB } else { 0.0 }
             }
-            _ if rumble > 0.0 => db(rumble),
+            _ if below > 0.0 => db(below),
             _ => f64::NEG_INFINITY,
         };
         let noise = hum.map_or(room, |hum| hum.max(room));
@@ -269,6 +294,49 @@ impl NoiseMeter {
             f64::NAN
         }
     }
+}
+
+/// The squared [mags] between a voice's harmonics [apart] bins from each other,
+/// as much of them under these as beside them, and those before the first. The
+/// two lowest bins, which tell a room's rumble, are in neither. Only the first
+/// [low] harmonics are taken not to sweep over what is between them.
+fn power_between(mags: &[f64], apart: f64, low: f64) -> (f64, f64) {
+    let near = (0.42 * apart).min(2.2);
+    // The bins of the gap over harmonic [k], and their power.
+    let gap = |k: usize| {
+        let from = match k {
+            0 => 2,
+            _ => ((k as f64 * apart + near).ceil() as usize).max(2),
+        };
+        let to = ((k + 1) as f64 * apart - near).floor() as usize + 1;
+        let to = to.min(mags.len()).max(from);
+        let power: f64 = mags[from..to].iter().map(|m| m * m).sum();
+        ((to - from) as f64, power)
+    };
+    let harmonics = ((mags.len() - 1) as f64 / apart) as usize;
+    if harmonics < 2 {
+        return (f64::NAN, f64::NAN);
+    }
+    // How much a bin has, over the lowest gaps.
+    let low = (low as usize).clamp(2, harmonics);
+    let (mut bins, mut power) = (0.0, 0.0);
+    for k in 1..low {
+        let (b, p) = gap(k);
+        bins += b;
+        power += p;
+    }
+    if bins == 0.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let per_bin = power / bins;
+    let first = gap(0).1;
+    let above: f64 = (1..harmonics)
+        .map(|k| match gap(k) {
+            (0.0, _) => per_bin,
+            (b, p) => (p / b).min(per_bin),
+        })
+        .sum();
+    (first + per_bin * near + above * apart, first)
 }
 
 /// How much louder the noise is, in dB, for each dB that the harmonics beside
