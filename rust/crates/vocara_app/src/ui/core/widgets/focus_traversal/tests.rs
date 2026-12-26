@@ -459,6 +459,33 @@ mod controls {
         assert_eq!(ringed(&app), [false, false, false]);
     }
 
+    // Drawn along the inside of a colour's swatch, as of a menu's row, the
+    // ring could not be told from the swatch.
+    #[test]
+    fn a_menus_ring_is_inside_its_rows_and_round_its_swatches() {
+        let row = || {
+            button(Space::new().width(120).height(20))
+                .padding(0)
+                .on_press(Msg::Press(0))
+        };
+        let menu = || {
+            let menu = menu_scope(column![row(), container(small(1)).padding(10)]);
+            fill(container(menu).padding(20).into())
+        };
+        let mut app = window(menu);
+        // Of each, its left edge from outside and from inside.
+        let ringed = |app: &Window<_>, y: f32, x: f32| {
+            [x - 2.0, x + 2.0].map(|x| {
+                let drawn = app.frames.pixel(Point::new(x, y));
+                crate::ui::core::widgets::animated::testing::near(drawn, RING_COLOR)
+            })
+        };
+        app.does(key(Named::ArrowDown));
+        assert_eq!(ringed(&app, 30.0, 20.0), [false, true], "the row");
+        app.does(key(Named::ArrowDown));
+        assert_eq!(ringed(&app, 60.0, 30.0), [true, false], "the swatch");
+    }
+
     #[test]
     fn a_control_out_of_view_is_scrolled_into_it_both_ways() {
         // Eight buttons 100 apart down a 100 px view, each at the far end of

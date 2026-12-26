@@ -818,7 +818,10 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
         );
         let shown = tree.state.downcast_ref::<ScopeState>().shown;
         if let Some(shown) = shown.filter(|_| focus_ring::shows()) {
-            shown.draw(renderer, viewport, self.kind == Kind::Menu);
+            // A menu's row fills it from side to side; a swatch among them
+            // has the room round it, and could not show a ring in itself.
+            let across = shown.around.width > layout.bounds().width / 2.0;
+            shown.draw(renderer, viewport, self.kind == Kind::Menu && across);
         }
     }
 
