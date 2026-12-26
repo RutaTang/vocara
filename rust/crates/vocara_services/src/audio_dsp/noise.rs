@@ -26,6 +26,11 @@ const NO_ROOM_DBFS: f64 = -120.0;
 /// dB, and still be the room's.
 const PAUSE_OVER_SUNG_DB: f64 = 6.0;
 
+/// How far under its pauses a take's quietest moment is, in dB, when it may be
+/// the voice that is heard in them: no room is ever so much quieter than it is
+/// at most times.
+const PAUSE_OVER_QUIETEST_DB: f64 = 20.0;
+
 /// The fewest sung frames that say how loud the singing is.
 const LEAST_FRAMES: usize = 8;
 
@@ -275,9 +280,17 @@ impl NoiseMeter {
         let with_rumble = |noise: f64| db(10f64.powf(noise / 10.0) + rumble);
         let under = sorted(parts.iter().map(|p| p.1).collect());
 
-        let loudest = with_rumble(at_share(&under, 0.9)) + PAUSE_OVER_SUNG_DB;
+        // A creak at the end of a note has no pitch, and passed for a pause in
+        // a loud room.
+        let over_sung = |pause: f64, share: f64| {
+            pause - with_rumble(at_share(&under, share)) > PAUSE_OVER_SUNG_DB
+        };
+        let creaks = |pause: f64| {
+            over_sung(pause, 0.5)
+                && pause - quietest(loudness, periodicity, half_window) > PAUSE_OVER_QUIETEST_DB
+        };
         let room = match pause_level(loudness, periodicity, frames_per_second, half_window) {
-            Some(pause) if pause <= loudest => pause,
+            Some(pause) if !over_sung(pause, 0.9) && !creaks(pause) => pause,
             _ if at_share(&under, 0.5) - at_share(&under, 0.1) < ROOM_WAVERS_DB
                 && swell_along(&parts) < SWELLS_ALONG =>
             {
@@ -358,6 +371,27 @@ fn swell_along(parts: &[(f64, f64)]) -> f64 {
     }
 }
 
+/// Whether nothing within two windows of frame [at] is digital silence. Of what
+/// a gate lets through before it closes, the last frame is all but silent, and
+/// passed for a quiet room.
+fn clear_of_silence(loudness: &[f32], at: usize, half_window: usize) -> bool {
+    let reach = 2 * half_window;
+    let near = at.saturating_sub(reach)..(at + reach + 1).min(loudness.len());
+    let heard = |db: &f32| f64::from(*db) > NO_ROOM_DBFS;
+    loudness[near].iter().all(heard)
+}
+
+/// The loudness of the quietest frame without a pitch, infinite if there is
+/// none.
+fn quietest(loudness: &[f32], periodicity: &[f32], half_window: usize) -> f64 {
+    // The last frame can reach over the take's end.
+    (0..loudness.len() - 1)
+        .filter(|&at| f64::from(periodicity[at]) < VOICED_CONFIDENCE)
+        .filter(|&at| clear_of_silence(loudness, at, half_window))
+        .map(|at| f64::from(loudness[at]))
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// The median loudness of the pauses, if there is one.
 fn pause_level(
     loudness: &[f32],
@@ -379,15 +413,8 @@ fn pause_level(
                 to.saturating_sub(half_window)
             };
             let pause = &loudness[first.min(last)..last];
-            // Nor those whose windows reach into digital silence: of what a
-            // gate lets through before it closes, the last frame is all but
-            // silent, and passed for a quiet room.
-            let reach = 2 * half_window;
-            let whole = |&at: &usize| {
-                let near = at.saturating_sub(reach)..(at + reach + 1).min(pause.len());
-                pause[near].iter().all(|&db| f64::from(db) > NO_ROOM_DBFS)
-            };
-            let room = (0..pause.len()).filter(whole);
+            let clear = |at: &usize| clear_of_silence(pause, *at, half_window);
+            let room = (0..pause.len()).filter(clear);
             pauses.extend(room.map(|at| f64::from(pause[at])));
         }
         from = to;

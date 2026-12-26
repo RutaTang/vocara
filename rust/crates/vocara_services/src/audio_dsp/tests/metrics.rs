@@ -823,6 +823,43 @@ fn the_mains_hum_is_told_and_a_note_on_its_lines_is_not() {
     }
 }
 
+/// A note can end in a creak: pulses too slow and too uneven to have a pitch.
+/// It passed for a pause in a loud room, though the moment before the note was
+/// far quieter. Where a room is as loud as that, it is so at every moment.
+#[test]
+fn a_creak_is_no_noise_and_a_room_that_wavers_is() {
+    let sr = SR as f64;
+    for seed in 0..6 {
+        let mut rng = DartRandom::new(seed);
+        let lead = (0.15 * sr) as usize;
+        let (singing, level) = swelling(1.5, 0.0);
+        let mut take = vec![0.0; lead];
+        take.extend(singing);
+        let from = take.len();
+        take.resize(from + sr as usize, 0.0);
+        let mut pulse = 0.0;
+        while pulse < 0.95 {
+            let at = from + (pulse * sr) as usize;
+            let loud = 0.22 + 0.2 * rng.next_double();
+            for (i, v) in take[at..].iter_mut().take(4800).enumerate() {
+                let t = i as f64 / sr;
+                let ring = |hz: f64| (2.0 * PI * hz * t).sin() * (-t * 250.0).exp();
+                *v += loud * (ring(700.0) + ring(1100.0));
+            }
+            pulse += 0.02 + 0.02 * rng.next_double();
+        }
+        let breath = |i: usize| level.get(i.wrapping_sub(lead)).map_or(0.0, |v| 0.35 * v);
+        let m = in_noise(&take, |i| breath(i).max(1e-4));
+        assert!(!m.is_low_snr(), "a creak {seed}: {} dB", m.snr_db);
+    }
+    // Traffic: 6 dB up as often as down, loudest in the pauses.
+    let singing = swelling(4.0, 0.25).0;
+    let room = 0.1 * pow2(-6.0 / 6.02);
+    let wavers = |i: usize| room * pow2((PI * (i as f64 / sr - 0.25)).cos());
+    let m = in_noise(&singing, wavers);
+    assert!(m.is_low_snr(), "a room that wavers: {} dB", m.snr_db);
+}
+
 /// `singing` in a `room` of that loudness, with what `of` gives each second.
 fn with(singing: &[f64], room: f64, of: impl Fn(f64) -> f64) -> VoiceMetrics {
     let samples: Vec<f64> = singing
