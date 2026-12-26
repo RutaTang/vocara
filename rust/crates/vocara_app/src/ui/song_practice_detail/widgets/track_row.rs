@@ -1319,6 +1319,7 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             );
             // From the keyboard, as a click on it does.
             let region = stop(region)
+                .named(format!("clip {}", clip.id))
                 .radius(radius::SMALL)
                 .press(vec![Message::SelectClip(clip.id.clone())]);
             layers.push(pin(region).x(v.left as f32).y(CLIP_INSET).into());
@@ -1357,7 +1358,9 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
         }
         for note in &track.notes {
             let at = note_box(note_x(note.position_ms, dur, view_start, width), size);
-            let marker = stop(note_marker()).press(vec![Message::EditNote(note.id.clone())]);
+            let marker = stop(note_marker())
+                .named(format!("note {}", note.id))
+                .press(vec![Message::EditNote(note.id.clone())]);
             layers.push(pin(marker).x(at.x).y(at.y).into());
         }
         layers.push(

@@ -1642,3 +1642,44 @@ fn another_button_leaves_a_dragged_lane_be() {
     assert_eq!(ui.run(view(), [release()]), vec![Message::LaneDragEnd]);
     assert!(ui.run(view(), [move_to(110.0, 20.0)]).is_empty());
 }
+
+// The clips and the notes are layers matched by their place, and a clip out of
+// view has none: as the view followed the playhead, the ring went on to the next
+// clip, and from the last one to a note.
+#[test]
+fn the_ring_stays_with_its_clip_as_another_scrolls_out_of_view() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let track = AudioTrack {
+        notes: vec![PracticeNote {
+            id: "n1".into(),
+            position_ms: 6000,
+            end_ms: None,
+            content: "breath".into(),
+            created_at: created(),
+            updated_at: created(),
+        }],
+        ..clips_take(&[("a".into(), 1500), ("b".into(), 4000)])
+    };
+    // What Space does on the clip at `start_ms`, once the view starts at 3 s.
+    let after = |start_ms: i64| {
+        let view_start = Cell::new(0);
+        let mut window = Window::new(WINDOW, || {
+            let row = row_of(&track).view_start_ms(view_start.get());
+            page_scope(row)
+        });
+        window.reach(clip_center(start_ms, 1000));
+        view_start.set(3000);
+        window.does(key(Named::Space))
+    };
+    let on_b = after(4000);
+    let on_a = after(1500);
+    assert_eq!(
+        (on_b, on_a),
+        (vec![Message::SelectClip("b".into())], Vec::new()),
+        "on b, still in view; and on a, gone from it"
+    );
+}
