@@ -41,9 +41,9 @@ fn sample(file: i64, i: i64) -> i16 {
     ((file * 7919 + i * 31) % 32749) as i16
 }
 
-/// A mono 16-bit WAV of [`Q`] frames a millisecond.
-fn write_wav(path: &Path, samples: &[i16]) {
-    let (rate, len) = (Q as u32 * 1000, samples.len() as u32 * 2);
+/// A mono 16-bit WAV of `rate` frames a second.
+fn write_wav(path: &Path, rate: u32, samples: &[i16]) {
+    let len = samples.len() as u32 * 2;
     let mut out = b"RIFF".to_vec();
     out.extend((36 + len).to_le_bytes());
     out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
@@ -70,7 +70,7 @@ fn lane(id: &str, dir: &Path, file: i64, clips: &Value) -> AudioTrack {
     let clips = rows(clips).into_iter().zip(file..).map(|(c, file)| {
         let path = dir.join(format!("{file}.wav"));
         let samples: Vec<i16> = (0..c[1]).map(|i| sample(file, i)).collect();
-        write_wav(&path, &samples);
+        write_wav(&path, Q as u32 * 1000, &samples);
         let path = path.to_str().unwrap();
         clip(&format!("c{file}"), path, c[0], measured(path))
     });
@@ -83,7 +83,9 @@ fn lane(id: &str, dir: &Path, file: i64, clips: &Value) -> AudioTrack {
 /// A file's length as an analysis of it says, whose waveform counts whole
 /// 10 ms.
 fn measured(path: &str) -> i64 {
-    let ms = read_wav(path).len() / Q;
+    let bytes = std::fs::read(path).unwrap();
+    let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    let ms = read_wav(path).len() * 1000 / rate;
     exact_duration_ms(path, (ms / 10 * 10) as i64)
 }
 
@@ -312,4 +314,49 @@ fn a_merge_does_what_the_verified_model_does() {
         joined += usize::from(merged.clips.len() < upper.clips.len() + lower.clips.len());
     }
     assert!(joined > 40, "{joined} with clips joined");
+}
+
+// `end_within_a_millisecond`: the rest of a file at 44.1 kHz measures up to a
+// millisecond more or less than what is left of its clip. It lay over the clip
+// that follows, or ended short of it.
+#[test]
+fn a_split_of_a_file_at_44100_hz_ends_where_its_clip_did() {
+    for (frames, at_ms, cut, late) in [(13693, 151, 6659, 1), (13649, 155, 6836, -1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, frames: i64| {
+            let path = dir.path().join(name);
+            let samples: Vec<i16> = (0..frames).map(|i| sample(0, i)).collect();
+            write_wav(&path, 44_100, &samples);
+            path.to_str().unwrap().to_string()
+        };
+        let whole = file("whole.wav", frames);
+        let end = measured(&whole);
+        let rest = file("rest.wav", frames - cut);
+        assert_eq!(at_ms + measured(&rest), end + late);
+
+        let next = file("next.wav", 44_100);
+        let take = AudioTrack {
+            clips: vec![clip("a", &whole, 0, end), clip("b", &next, end, 1000)],
+            ..AudioTrack::new("lane", AudioTrackKind::Vocal, "lane", at())
+        };
+        let (_f, mut s) = screen(dir.path(), vec![take]);
+        s.at_ms(at_ms as u64);
+        s.act(|vm| vm.split_track_at_playhead("lane"));
+        s.settle();
+        let practice = s.practice().clone();
+        let [first, second] = &practice.vocal_tracks[..] else {
+            panic!("two takes: {:?}", s.toasts);
+        };
+        let times = |t: &AudioTrack| -> Vec<(i64, i64)> {
+            let clips = t.clips.iter();
+            clips.map(|c| (c.start_ms, c.end_ms())).collect()
+        };
+        assert_eq!(times(first), [(0, at_ms)]);
+        assert_eq!(times(second), [(at_ms, end), (end, end + 1000)]);
+        s.act(|vm| vm.merge_track_down("lane"));
+        s.settle();
+        let merged = &s.practice().vocal_tracks;
+        assert_eq!(merged.len(), 1, "{:?}", s.toasts);
+        assert_eq!(times(&merged[0]), [(0, end), (end, end + 1000)]);
+    }
 }

@@ -20,7 +20,7 @@ frames a millisecond: 48 for all the app records and imports.
 * `marks_stay_with_their_sound`, `split_keeps_the_marks`,
   `merge_keeps_the_marks`, `no_mark_past_the_cut`: notes and technique markers.
 * `trim_takes_just_the_head`: a take that would begin before the song's start.
-* `end_within_a_millisecond`, `an_end_a_millisecond_late`: files at 44.1 kHz.
+* `end_within_a_millisecond`, `ends_where_the_clip_did`: files at 44.1 kHz.
 
 Taken for granted: that every clip is as long as its file measures
 (`Measured`; an early build stored some up to 10 ms short); that reading and
@@ -1443,7 +1443,8 @@ numbers the app's floating point takes either.) -/
 def framesAt (rate ms : Nat) : Nat := (2 * (rate * ms) + 1000) / 2000
 def measureAt (rate frames : Nat) : Nat := (2000 * frames + rate) / (2 * rate)
 
-/-- **A clip cut there keeps its end to a millisecond.** -/
+/-- **What is left of a clip cut there measures to a millisecond what it
+did.** -/
 theorem end_within_a_millisecond (rate frames ms : Nat) (hr : 1000 ≤ rate)
     (h : framesAt rate ms ≤ frames) :
     ms + measureAt rate (frames - framesAt rate ms) ≤ measureAt rate frames + 1 ∧
@@ -1467,10 +1468,10 @@ theorem end_within_a_millisecond (rate frames ms : Nat) (hr : 1000 ≤ rate)
   have := Nat.lt_of_mul_lt_mul_left key2
   omega
 
-/-- **And it can be a millisecond late**: at 44.1 kHz a clip of 13693 frames
-(310 ms) cut at 151 ms ends at 311. A clip that began where it ended, or its
-second half, then hides a millisecond of the other, and is faded there; and
-on two takes the two are refused a merge, as if they overlapped. -/
+/-- It can be one more: at 44.1 kHz a clip of 13693 frames (310 ms) cut at
+151 ms would end at 311. A clip that began where it ended, or its second half,
+would hide a millisecond of the other, and be faded there; and on two takes
+the two would be refused a merge, as if they overlapped. -/
 theorem an_end_a_millisecond_late :
     measureAt 44100 13693 = 310 ∧ framesAt 44100 151 = 6659 ∧
       151 + measureAt 44100 (13693 - 6659) = 311 := by decide
@@ -1478,6 +1479,21 @@ theorem an_end_a_millisecond_late :
 /-- At 48 kHz it is not. -/
 example : measureAt 48000 14880 = 310 ∧ framesAt 48000 151 = 7248 ∧
     151 + measureAt 48000 (14880 - 7248) = 310 := by decide
+
+/-- How long `split_placed` says the second half is, of which `left` ms of the
+clip are left and whose file measures `measured`. (In the files above, of whole
+frames a millisecond, the two are the same.) -/
+def restLasts (left measured : Int) : Int :=
+  if (measured - left).natAbs = 1 then left else measured
+
+/-- **So a split ends just where its clip did**, at any rate. -/
+theorem ends_where_the_clip_did (rate frames ms : Nat) (hr : 1000 ≤ rate)
+    (h : framesAt rate ms ≤ frames) :
+    ms + restLasts (measureAt rate frames - ms) (measureAt rate (frames - framesAt rate ms)) =
+      measureAt rate frames := by
+  have := end_within_a_millisecond rate frames ms hr h
+  unfold restLasts
+  split <;> omega
 
 /-! ## Examples -/
 
