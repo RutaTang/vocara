@@ -543,8 +543,9 @@ small and written down in the module that has it:
   the system's "Keyboard navigation" setting; without it Tab goes between
   text fields. The arrow keys move among a library's cards, a track's header
   and an effect (each one Tab stop), and set the value of the slider, fader or
-  knob that has the ring; F6 goes from one of the song page's panels to the
-  next. Flutter had none of these.
+  knob that has the ring; Home and End set it to its ends, but in a track's
+  header go to the header's own; F6 goes from one of the song page's panels to
+  the next. Flutter had none of these.
 - A press on a shown scrollbar's track pages at once, where Flutter's tap
   waited out the gesture arena (to the release, or 100 ms) when a
   recognizer above the view wanted the press too: iced has no arena

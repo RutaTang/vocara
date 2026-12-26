@@ -544,13 +544,16 @@ pub enum Along {
 }
 
 impl Along {
-    /// `key` goes from one of them to the next, and is no slider's among them.
+    /// `key` is none of a slider's among them. In a row, only ↑ and ↓ are: Home
+    /// and End go to its ends from a slider too, as from what lies beside it.
+    /// (Home, to get back to the start of a take's header, had silenced the take
+    /// from its fader.)
     fn goes_on(self, key: &keyboard::Key) -> bool {
         let keyboard::Key::Named(key) = key else {
             return false;
         };
         match self {
-            Self::Row => matches!(key, Named::ArrowLeft | Named::ArrowRight),
+            Self::Row => !matches!(key, Named::ArrowUp | Named::ArrowDown),
             Self::Column => matches!(key, Named::ArrowUp | Named::ArrowDown),
         }
     }

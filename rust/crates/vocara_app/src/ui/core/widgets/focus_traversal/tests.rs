@@ -855,6 +855,21 @@ mod controls {
         }
     }
 
+    /// Review 26, 4: they set the slider in a row to its least and its most,
+    /// where from any other control of the row they go to its ends: Home
+    /// silenced a take from its header.
+    #[test]
+    fn home_and_end_go_to_the_ends_of_a_row_from_its_slider_too() {
+        for (named, x) in [(Named::Home, 0.0), (Named::End, 100.0)] {
+            let mut app = window(grouped);
+            app.does(tab(false));
+            app.does(tab(false));
+            assert_eq!(app.to(key(Named::ArrowRight)), at(50.0, 20.0));
+            assert_eq!(app.does(key(named)), [], "{named:?} sets nothing");
+            assert_eq!(app.ring(), at(x, 20.0), "{named:?}");
+        }
+    }
+
     /// A take's notes come after its clips in the tree, wherever they are.
     #[test]
     fn what_lies_on_a_timeline_is_gone_through_from_left_to_right() {
