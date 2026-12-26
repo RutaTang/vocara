@@ -318,19 +318,22 @@ fn a_toast_up_as_home_opens_a_page_stays_up_over_it_until_its_time_is_up() {
     let said = format!("{CREATE_FAILED} {TRY_AGAIN}");
     assert_eq!(home(&app).1.snack(), Some(&*said));
 
+    let up_until = snack::now() + snack::TRANSITION + SNACK_DURATION;
+    snack::testing::pass(Duration::from_secs(1));
+
     click(&mut app, "Techniques");
     assert_eq!(app.routes(), [Some(Route::Home), Some(Route::Techniques)]);
     assert!(shows(&app, &said), "over the page Home opened");
     let timer = app.snack_timer().expect("its timer runs");
-    let latest = Instant::now() + crate::ui::snack::TRANSITION + SNACK_DURATION;
-    assert!(timer.deadline <= latest, "for the time it had left");
+    assert_eq!(timer.deadline, up_until, "for the time it had left");
 
+    snack::testing::pass(up_until - snack::now());
     let task = app.update(app::Message::SnackBarExpired(timer.seq));
     settle(&mut app, task);
     assert!(app.snack_bar().is_none(), "its time is up");
     assert!(shows(&app, &said), "leaving");
-    let left = Instant::now() + crate::ui::snack::TRANSITION;
-    let task = app.update(app::Message::SnackBarFrame(left));
+    snack::testing::pass(snack::TRANSITION);
+    let task = app.update(app::Message::SnackBarFrame(snack::now()));
     settle(&mut app, task);
     assert!(!shows(&app, &said), "gone once it has left");
     back(&mut app);

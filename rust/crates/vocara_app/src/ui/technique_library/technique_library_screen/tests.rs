@@ -1026,13 +1026,13 @@ fn a_create_that_fails_says_so_for_four_seconds() {
     assert_eq!(h.screen.snacks.len(), 2, "a stale timer hides nothing");
     h.send(Message::SnackExpired(seq));
     assert_eq!(h.screen.snacks.len(), 1);
-    let seq = h.screen.snacks.current_seq().expect("the next");
-    h.send(Message::SnackExpired(seq));
+    let next = h.screen.snacks.timer().expect("the next");
+    snack::testing::pass(next.deadline - snack::now());
+    h.send(Message::SnackExpired(next.seq));
     assert_eq!(h.screen.snack(), None);
     assert!(h.shows(CREATE_FAILED), "leaving");
-    h.send(Message::SnackFrame(
-        std::time::Instant::now() + crate::ui::snack::TRANSITION,
-    ));
+    snack::testing::pass(snack::TRANSITION);
+    h.send(Message::SnackFrame(snack::now()));
     assert!(!h.shows(CREATE_FAILED), "gone");
 }
 

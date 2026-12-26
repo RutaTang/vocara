@@ -183,19 +183,21 @@ fn a_toast_up_as_settings_leaves_stays_up_on_home_until_its_time_is_up() {
     click(&mut app, "Repair library…");
     click(&mut app, "Repair");
     assert_eq!(settings_page(&app).1.toast(), Some(REPORT));
+    let up_until = snack::now() + snack::TRANSITION + TOAST_DURATION;
+    snack::testing::pass(Duration::from_secs(1));
 
     // The root of the stack (a deep link): Back goes Home.
     click(&mut app, "Back");
     assert_eq!(app.routes(), [Some(crate::router::Route::Home)]);
     assert!(shows(&app, REPORT), "Home shows it");
     let timer = app.snack_timer().expect("its timer runs");
-    let latest = Instant::now() + crate::ui::snack::TRANSITION + TOAST_DURATION;
-    assert!(timer.deadline <= latest, "for the time it had left");
+    assert_eq!(timer.deadline, up_until, "for the time it had left");
 
+    snack::testing::pass(up_until - snack::now());
     let task = app.update(app::Message::SnackBarExpired(timer.seq));
     settle(&mut app, task);
-    let left = Instant::now() + crate::ui::snack::TRANSITION;
-    let task = app.update(app::Message::SnackBarFrame(left));
+    snack::testing::pass(snack::TRANSITION);
+    let task = app.update(app::Message::SnackBarFrame(snack::now()));
     settle(&mut app, task);
     assert!(
         !shows(&app, REPORT),

@@ -103,7 +103,7 @@ use crate::ui::core::widgets::studio_hint::spinner;
 use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::update_notice::{self, UpdateDownloadDialog};
-use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
+use crate::ui::snack::{self, SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::{Screen, SnackBar, Update};
 use crate::util::finder::open_in_finder;
 use crate::util::to_string_as_fixed;
@@ -743,7 +743,7 @@ impl SettingsScreen {
     /// `showSnackBar`).
     fn show_toast(&mut self, text: impl Into<String>) {
         let bar = SnackBar::new(text, TOAST_DURATION, true, SnackStyle::Floating, toast_bar);
-        self.toasts.show(bar, Instant::now());
+        self.toasts.show(bar, snack::now());
     }
 
     fn check_for_updates(&mut self) -> Update<Message> {
@@ -1238,7 +1238,7 @@ impl Screen for SettingsScreen {
                 Update::none()
             }
             Message::ToastExpired(seq) => {
-                self.toasts.expired(seq, Instant::now());
+                self.toasts.expired(seq, snack::now());
                 Update::none()
             }
             Message::ToastFrame(at) => {
@@ -1246,7 +1246,7 @@ impl Screen for SettingsScreen {
                 Update::none()
             }
             Message::ToastSwiped(seq) => {
-                self.toasts.swiped(seq, Instant::now());
+                self.toasts.swiped(seq, snack::now());
                 Update::none()
             }
         }
@@ -1270,7 +1270,7 @@ impl Screen for SettingsScreen {
 
     /// The toast, for the time it has left; it replaced the ones before it.
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
-        self.toasts.take(Instant::now())
+        self.toasts.take(snack::now())
     }
 
     fn view(&self) -> Element<'_, Message> {

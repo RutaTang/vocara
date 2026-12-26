@@ -2495,6 +2495,59 @@ fn the_songs_left_make_room_in_the_one_budget_for_the_song_that_is_open() {
     assert!(open.selected_metrics(&host("c2")).is_some());
 }
 
+// A sync wrote another file there, and the next analysis that began noted the
+// new one: what the first had read of the old one was then kept as the new
+// one's, whichever song was opened after.
+#[test]
+fn a_file_changed_as_it_is_analyzed_is_analyzed_again_as_the_next_one_begins() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let [changed, other] = ["changed", "other"].map(file);
+    let clip = |id: &str, path: &String, start_ms| AudioClip {
+        start_ms,
+        ..AudioClip::new(id, path.clone(), 1000)
+    };
+    let alone = lane_with(vec![clip("c", &changed, 1000)], "alone");
+    let lane = lane_with(
+        vec![clip("c", &changed, 1000), clip("d", &other, 0)],
+        "lane",
+    );
+    // It is read as it changes, or it was, and the rest of its lane is.
+    for (track, held, frames) in [(alone, &changed, 20), (lane, &other, 30)] {
+        for path in [&changed, &other] {
+            std::fs::write(path, "as it was").expect("written");
+        }
+        let stub = Stub::new(&[&changed, &other], 10);
+        let store = store_of(1 << 30);
+        let mut host = Host::selecting(&track);
+        host.position = Duration::from_millis(1500);
+        let mut cache = page_of("song", &stub, &store);
+        let mut d = Driver::default();
+        d.hold(held);
+        let effects = cache.ensure_selected_spectrogram(&host);
+        d.go(&mut cache, &host, effects);
+        assert!(cache.selected_metrics(&host).is_none(), "{}", track.id);
+
+        std::fs::write(&changed, "something else").expect("written");
+        let (of_metrics, of_spec) = (metrics(20), spec(20, 2));
+        stub.s().metrics_by_path.insert(changed.clone(), of_metrics);
+        stub.s().specs_by_path.insert(changed.clone(), of_spec);
+        // The EQ asks for its own of it.
+        let (_, effects) = cache.eq_input_column(&track.id, &host);
+        assert!(!effects.is_empty(), "{}: the EQ's analysis", track.id);
+        d.go(&mut cache, &host, effects);
+        d.release(held);
+        d.settle(&mut cache, &host);
+
+        for cache in [cache, page_of("song", &stub, &store)] {
+            let kept = cache.selected_metrics(&host).map(|m| m.frames);
+            assert_eq!(kept, Some(frames), "{}", track.id);
+            let kept = cache.selected_spectrogram(&host).map(|s| s.frames);
+            assert_eq!(kept, Some(frames), "{}", track.id);
+        }
+    }
+}
+
 #[test]
 fn a_file_changed_or_gone_as_no_page_was_open_is_not_what_was_analyzed() {
     // A repair or a sync puts another file under the same name.

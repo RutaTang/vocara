@@ -25,7 +25,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 use crate::ui::core::widgets::in_view;
 use crate::ui::core::widgets::waveform_painter::{mark_time_phrase, time_label_among};
 use crate::ui::home::widgets::new_practice_dialog::rename_practice_dialog;
-use crate::ui::snack::{SnackBar, SnackStyle};
+use crate::ui::snack::{self, SnackBar, SnackStyle};
 use crate::ui::song_practice_detail::lane_names::{self, noun, slot_noun};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::{
     name_taken_message as interpretation_name_taken, InterpretationsController,
@@ -258,8 +258,8 @@ impl SongPracticeDetailScreen {
                     self.read_technique_names(&mut step);
                 }
             }
-            Message::SnackExpired(seq) => self.snacks.expired(seq, Instant::now()),
-            Message::SnackSwiped(seq) => self.snacks.swiped(seq, Instant::now()),
+            Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
+            Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             Message::Done => {}
             answer => self.answer(answer, &mut step),
         }
@@ -300,7 +300,7 @@ impl SongPracticeDetailScreen {
     pub(super) fn absorb(&mut self, effects: Vec<Effect>, step: &mut Step) {
         for effect in effects {
             match effect {
-                Effect::TakeAdded(id) => self.take_added(&id, step),
+                Effect::TakeAdded { id, imported } => self.take_added(&id, imported, step),
                 Effect::Toast(text) => self.toast(text),
                 Effect::Failed(text) => match self.runs.last_mut() {
                     // One of several files: said with how many there are in
@@ -472,7 +472,7 @@ impl SongPracticeDetailScreen {
             SnackStyle::Floating,
             super::view::snack_bar,
         );
-        self.snacks.show(bar, Instant::now());
+        self.snacks.show(bar, snack::now());
     }
 
     /// Says that work the user asked for was lost, or part of it: here, and,
@@ -2372,8 +2372,9 @@ impl SongPracticeDetailScreen {
     /// recorded where nothing showed it, or the first that files imported at
     /// once make. Once, as it comes, so a scroll of the user's after it stays;
     /// and never under a lane they are dragging.
-    fn take_added(&mut self, id: &str, step: &mut Step) {
-        let run = self.runs.last_mut();
+    fn take_added(&mut self, id: &str, imported: bool, step: &mut Step) {
+        // The user's own can come between those of a drop.
+        let run = self.runs.last_mut().filter(|_| imported);
         let one_is_shown = run.is_some_and(|run| std::mem::replace(&mut run.shown, true));
         if !self.disposed && !one_is_shown && self.lane_drag.is_none() {
             Self::show_added(id, step);

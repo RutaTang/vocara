@@ -56,6 +56,36 @@ use crate::ui::core::widgets::opacity_layer::opacity_layer;
 /// (`_snackBarTransitionDuration`).
 pub const TRANSITION: Duration = Duration::from_millis(250);
 
+/// The time as snack bars are shown and taken down by. In tests it stands
+/// still until the test moves it on ([`testing::pass`]): on a slow machine a
+/// snack bar had its time between two steps of a test.
+pub fn now() -> Instant {
+    #[cfg(test)]
+    return testing::now();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+#[cfg(test)]
+pub mod testing {
+    use std::cell::Cell;
+
+    use super::{Duration, Instant};
+
+    thread_local! {
+        static NOW: Cell<Instant> = Cell::new(Instant::now());
+    }
+
+    pub(super) fn now() -> Instant {
+        NOW.get()
+    }
+
+    /// Lets `time` pass for the snack bars of this test.
+    pub fn pass(time: Duration) {
+        NOW.set(NOW.get() + time);
+    }
+}
+
 /// How a snack bar enters and leaves: its `SnackBarBehavior`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnackStyle {
@@ -207,7 +237,7 @@ impl Default for SnackQueue {
             queue: VecDeque::new(),
             leaving: None,
             made: 0,
-            now: Instant::now(),
+            now: now(),
         }
     }
 }
@@ -353,7 +383,7 @@ impl SnackQueue {
     /// subscription asked a moment after: no frame would then reach the end,
     /// and a bar faded out but not gone would hold the page's clicks).
     pub fn subscription(&self) -> Subscription<SnackEvent> {
-        let frames = motion::frames(self.wants_frames(Instant::now())).map(SnackEvent::Frame);
+        let frames = motion::frames(self.wants_frames(now())).map(SnackEvent::Frame);
         match self.timer() {
             Some(timer) => {
                 Subscription::batch([Subscription::run_with(timer, timer_stream), frames])

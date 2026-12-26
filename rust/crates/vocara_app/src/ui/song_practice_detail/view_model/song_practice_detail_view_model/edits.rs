@@ -1011,8 +1011,10 @@ impl SongPracticeDetailViewModel {
                 // whole of it.
                 let version_id = version_id.clone();
                 let dest = import.dest.clone();
-                self.c
-                    .append_vocal(&dest, &base_name, &analysis, 0, version_id.as_deref());
+                let id =
+                    self.c
+                        .append_vocal(&dest, &base_name, &analysis, 0, version_id.as_deref());
+                self.c.out.push(Effect::TakeAdded { id, imported: true });
                 self.save(SaveThen::Edit(Box::new(EditStep::ImportSaved(Box::new(
                     import,
                 )))));
@@ -1593,7 +1595,10 @@ impl SongPracticeDetailViewModel {
         let mut next = (*practice).clone();
         next.vocal_tracks.push(Arc::new(track));
         self.c.set_practice(next);
-        self.c.out.push(Effect::TakeAdded(track_id.clone()));
+        self.c.out.push(Effect::TakeAdded {
+            id: track_id.clone(),
+            imported: false,
+        });
         let before = SelectionBefore {
             token: self.c.id(),
             // Not one the selection fell to, which it falls to again.

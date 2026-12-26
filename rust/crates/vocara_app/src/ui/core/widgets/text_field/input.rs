@@ -54,6 +54,7 @@ use super::super::held_modifiers;
 use super::super::keyboard_back::LetGo;
 use super::super::pan_zoom::{self, Scroll as Wheel, TOUCH_SLOP};
 use super::super::scroll_fling::{self, MacOsVelocityTracker};
+use super::editor::control_held;
 use super::show_on_screen::{self, Request};
 use super::toolbar::{self, Item};
 use super::undo::{self, History, Kind, Snapshot};
@@ -1050,17 +1051,12 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     let modified_key = mirrored.as_ref().unwrap_or(modified_key);
 
                     // ⌃B and ⌃F go by the text, whichever way it reads.
-                    #[cfg(target_os = "macos")]
-                    let macos_shortcut = convert_macos_shortcut(key, modifiers);
-
-                    #[cfg(target_os = "macos")]
+                    let macos_shortcut = convert_macos_shortcut(key, modifiers)
+                        .filter(|_| cfg!(target_os = "macos"));
                     let modified_key = macos_shortcut.as_ref().unwrap_or(modified_key);
                     // Home and End only scroll on macOS, but ⌃A and ⌃E (the
                     // Emacs keys, converted to them above) move the caret.
-                    #[cfg(target_os = "macos")]
                     let scroll_only = SCROLL_KEYS_ONLY_SCROLL && macos_shortcut.is_none();
-                    #[cfg(not(target_os = "macos"))]
-                    let scroll_only = SCROLL_KEYS_ONLY_SCROLL;
 
                     match modified_key.as_ref() {
                         keyboard::Key::Named(key::Named::Enter) => {
@@ -1930,13 +1926,13 @@ fn selected(state: &State, start: usize, end: usize) -> Vec<(f32, f32)> {
     letters::selected(run.text, run.glyphs, bytes)
 }
 
-/// Whether some of the line reads from the right (Arabic, Hebrew). iced's
+/// Whether the line, or some of it, reads from the right (Arabic, Hebrew). iced's
 /// `grapheme_position` has every letter start at its left edge, and the
 /// letters follow each other as they are drawn: a caret stood on the wrong
 /// side of its letter, and a selection's end left of its start, which drew
 /// nothing.
 fn turns(run: &LayoutRun<'_>) -> bool {
-    letters::turns(run.glyphs)
+    letters::turns(run.rtl, run.glyphs)
 }
 
 /// The byte of `text` its letter (grapheme) `index` starts at; past the
@@ -2121,24 +2117,24 @@ fn horizontal_scroll(delta: mouse::ScrollDelta, modifiers: keyboard::Modifiers) 
     (across != 0.0).then_some(across)
 }
 
-/// iced's `text_editor::convert_macos_shortcut` (crate-private there):
-/// macOS's Emacs keys.
-#[cfg(target_os = "macos")]
-fn convert_macos_shortcut(
+/// The key a letter with ⌃ held (macOS's Emacs keys) does the work of, in
+/// a field of one line: iced's `text_editor::convert_macos_shortcut`
+/// (crate-private there), and ⌃P and ⌃N. ⇧ held with those that move the
+/// caret marks the text, as with the key itself.
+pub(super) fn convert_macos_shortcut(
     key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
 ) -> Option<keyboard::Key> {
-    if modifiers != keyboard::Modifiers::CTRL {
-        return None;
-    }
-
+    let mark = control_held(modifiers)?;
     let key = match key.as_ref() {
         keyboard::Key::Character("b") => key::Named::ArrowLeft,
         keyboard::Key::Character("f") => key::Named::ArrowRight,
         keyboard::Key::Character("a") => key::Named::Home,
         keyboard::Key::Character("e") => key::Named::End,
-        keyboard::Key::Character("h") => key::Named::Backspace,
-        keyboard::Key::Character("d") => key::Named::Delete,
+        keyboard::Key::Character("p") => key::Named::ArrowUp,
+        keyboard::Key::Character("n") => key::Named::ArrowDown,
+        keyboard::Key::Character("h") if !mark => key::Named::Backspace,
+        keyboard::Key::Character("d") if !mark => key::Named::Delete,
         _ => return None,
     };
 

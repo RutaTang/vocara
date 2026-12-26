@@ -101,7 +101,7 @@ use crate::ui::core::widgets::studio_text::studio_text;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::core::widgets::trouble_notice::{repair_ends, trouble_notice};
 use crate::ui::settings::settings_screen::{settings_changes, SettingsFeed};
-use crate::ui::snack::{SnackEvent, SnackQueue, SnackStyle, SnackTimer};
+use crate::ui::snack::{self, SnackEvent, SnackQueue, SnackStyle, SnackTimer};
 use crate::ui::song_practice_detail::view_model::analysis_cache::FinishedAnalyses;
 use crate::ui::song_practice_detail::view_model::note_owners::NoteOwnerStore;
 use crate::ui::{Screen, SnackBar, Update};
@@ -645,7 +645,7 @@ impl HomeScreen {
             SnackStyle::Floating,
             snack_bar,
         );
-        self.snacks.show(bar, Instant::now());
+        self.snacks.show(bar, snack::now());
     }
 
     /// Reads the cards' previews off the UI thread.
@@ -1036,7 +1036,7 @@ impl Screen for HomeScreen {
                 }
             }
             Message::SnackExpired(seq) => {
-                self.snacks.expired(seq, Instant::now());
+                self.snacks.expired(seq, snack::now());
                 Update::none()
             }
             Message::SnackFrame(at) => {
@@ -1044,7 +1044,7 @@ impl Screen for HomeScreen {
                 Update::none()
             }
             Message::SnackSwiped(seq) => {
-                self.snacks.swiped(seq, Instant::now());
+                self.snacks.swiped(seq, snack::now());
                 Update::none()
             }
             Message::DialogFrame(at) => {
@@ -1153,7 +1153,7 @@ impl Screen for HomeScreen {
 
     /// The toast, for the time it has left; it replaced the ones before it.
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
-        self.snacks.take(Instant::now())
+        self.snacks.take(snack::now())
     }
 }
 

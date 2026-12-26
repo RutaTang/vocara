@@ -136,7 +136,7 @@ use crate::services::Services;
 use crate::ui::core::motion;
 use crate::ui::core::widgets::confirm_dialog::{DialogMotion, DialogResult};
 use crate::ui::core::widgets::spectrogram_painter::{release_spectrogram_images, RenderRequest};
-use crate::ui::snack::{SnackEvent, SnackQueue};
+use crate::ui::snack::{self, SnackEvent, SnackQueue};
 use crate::ui::song_practice_detail::view_model::analysis_cache::{self, EqInputColumn};
 use crate::ui::song_practice_detail::view_model::dock_layout::{DockLayout, DockLayoutStore};
 use crate::ui::song_practice_detail::view_model::interpretations_controller::VersionsOp;
@@ -778,7 +778,7 @@ fn work_task(effect: Effect) -> Task<Message> {
             run.into_task(move |o| Message::CleanedUp(op, o))
         }
         // Handled where they come up.
-        Effect::TakeAdded(_)
+        Effect::TakeAdded { .. }
         | Effect::Toast(_)
         | Effect::Failed(_)
         | Effect::Leave
@@ -1238,7 +1238,7 @@ impl Screen for SongPracticeDetailScreen {
     /// The snack bar showing, for the time it has left; it replaced the
     /// ones before it.
     fn take_snack_bars(&mut self) -> Vec<SnackBar> {
-        self.snacks.take(Instant::now())
+        self.snacks.take(snack::now())
     }
 }
 

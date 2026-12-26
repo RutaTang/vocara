@@ -677,10 +677,11 @@ fn refused_delete() -> App {
 /// Takes down the snack bar the app shows, its time up, and lets it leave.
 fn time_up(app: &mut App) {
     let timer = app.snack_timer().expect("a snack bar's timer runs");
+    snack::testing::pass(timer.deadline - snack::now());
     let task = app.update(app::Message::SnackBarExpired(timer.seq));
     settle(app, task);
-    let left = std::time::Instant::now() + crate::ui::snack::TRANSITION;
-    let task = app.update(app::Message::SnackBarFrame(left));
+    snack::testing::pass(snack::TRANSITION);
+    let task = app.update(app::Message::SnackBarFrame(snack::now()));
     settle(app, task);
 }
 
@@ -690,6 +691,8 @@ fn time_up(app: &mut App) {
 #[test]
 fn a_snack_bar_up_at_back_stays_up_on_the_library_until_its_time_is_up() {
     let mut app = refused_delete();
+    let up_until = snack::now() + snack::TRANSITION + SNACK_DURATION;
+    snack::testing::pass(Duration::from_secs(1));
     click(&mut app, &chevron());
     assert_eq!(app.routes(), [Some(Route::Techniques)], "the page left");
     assert!(shows(&app, DELETE_FAILED), "the library shows it");
@@ -697,7 +700,8 @@ fn a_snack_bar_up_at_back_stays_up_on_the_library_until_its_time_is_up() {
 
     let bar = app.snack_bar().expect("the app shows it");
     assert_eq!(bar.text, DELETE_FAILED);
-    assert!(bar.left <= SNACK_DURATION, "for the time it had left");
+    let timer = app.snack_timer().expect("its timer runs");
+    assert_eq!(timer.deadline, up_until, "for the time it had left");
 
     time_up(&mut app);
     assert!(!shows(&app, DELETE_FAILED), "gone once its time is up");
@@ -723,7 +727,8 @@ fn a_library_snack_bar_waits_behind_it() {
     assert!(shows(&app, DELETE_FAILED), "the technique's stays up");
     assert!(!shows(&app, LIBRARY_CREATE_FAILED), "the library's waits");
 
-    let freed = std::time::Instant::now();
+    snack::testing::pass(Duration::from_secs(1));
+    let freed = app.snack_timer().expect("its timer runs").deadline;
     time_up(&mut app);
     assert!(
         shows(&app, LIBRARY_CREATE_FAILED),
@@ -732,9 +737,11 @@ fn a_library_snack_bar_waits_behind_it() {
     assert!(!shows(&app, DELETE_FAILED));
     let timer = app.snack_timer().expect("its timer runs");
     // It was handed over the moment it was shown: all of its time was
-    // ahead then, from the end of its entrance.
-    assert!(
-        timer.deadline >= freed + crate::ui::snack::TRANSITION + SNACK_DURATION,
+    // ahead then, from the end of its entrance, once the other had left.
+    let entered = freed + 2 * snack::TRANSITION;
+    assert_eq!(
+        timer.deadline,
+        entered + SNACK_DURATION,
         "for all of its time"
     );
 

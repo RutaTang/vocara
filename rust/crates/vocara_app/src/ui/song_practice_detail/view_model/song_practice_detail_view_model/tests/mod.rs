@@ -895,7 +895,7 @@ impl Screen {
                 // No wait: the timing is the screen's timer's.
                 Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
                 // The screen's to show.
-                Effect::TakeAdded(_) => {}
+                Effect::TakeAdded { .. } => {}
                 Effect::Toast(m) => self.toasts.push(m),
                 Effect::Failed(m) => {
                     self.toasts.push(m.clone());

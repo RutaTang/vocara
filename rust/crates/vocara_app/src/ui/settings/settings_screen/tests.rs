@@ -1802,15 +1802,12 @@ fn a_toast_swiped_away_goes_at_once_with_its_time() {
 
 #[test]
 fn the_toast_stays_3_5_s_from_the_end_of_its_entrance() {
-    use crate::ui::snack::TRANSITION;
     let mut page = Setup::new().mount();
-    let before = std::time::Instant::now();
     page.send(Message::Exported(Exported::Saved));
-    let after = std::time::Instant::now();
     let timer = page.screen.toast_timer().expect("its timer");
     assert_eq!(TOAST_DURATION, Duration::from_millis(3500));
-    assert!(timer.deadline >= before + TRANSITION + TOAST_DURATION);
-    assert!(timer.deadline <= after + TRANSITION + TOAST_DURATION);
+    let entered = snack::now() + snack::TRANSITION;
+    assert_eq!(timer.deadline, entered + TOAST_DURATION);
 }
 
 // Dart: "Licenses opens the license page with the hand-maintained

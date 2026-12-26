@@ -15,7 +15,7 @@ use super::lyrics_format::{
     is_lrc_document, is_meta_tag, looks_like_lrc, parse_lrc_keeping, parse_plain_lyrics,
     split_lines, time_mark_at,
 };
-use super::name::is_line_break;
+use super::name::with_line_feeds;
 use crate::models::lyric_line::LyricLine;
 use crate::Result;
 
@@ -234,7 +234,7 @@ pub fn lrc_lines(text: &str) -> Result<Vec<LyricLine>> {
 /// "Guitar solo [2:30]" is part of a `.txt`'s words, not its time.
 pub fn lyric_lines(text: &str, lrc: bool) -> Result<Vec<LyricLine>> {
     // The line ends of a text editor or a word processor too.
-    let text = text.replace("\r\n", "\n").replace(is_line_break, "\n");
+    let text = with_line_feeds(text);
     let blank = |line: &str| dart_string::trim(line).is_empty();
     let tag = |line: &str| is_song_tag(line) || is_meta_tag(dart_string::trim(line));
     if text.split('\n').all(|line| blank(line) || tag(line)) {

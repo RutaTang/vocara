@@ -7,14 +7,15 @@
 //! showed in the Focus view, nor such a take's name on its strip
 //! (`vendor/iced_graphics`).
 
-use iced::advanced::graphics::text::cosmic_text::LayoutRun;
-use iced::advanced::graphics::text::font_system;
+use iced::advanced::graphics::text::cosmic_text::{LayoutGlyph, LayoutRun};
+use iced::advanced::graphics::text::{font_system, letters};
 use iced::advanced::text::{Alignment, Wrapping};
 use iced::alignment::Vertical;
 use iced::time::Instant;
 use iced::widget::canvas::Program;
 use iced::widget::{canvas, container, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::random_pages::Random;
 use crate::ui::core::text;
@@ -453,7 +454,7 @@ fn random_lines_of_both_directions_wrap_whole() {
     };
     use iced::advanced::graphics::text::font_system;
 
-    const PARTS: [&str; 28] = [
+    const PARTS: [&str; 31] = [
         "Take",
         "two",
         " ",
@@ -482,6 +483,10 @@ fn random_lines_of_both_directions_wrap_whole() {
         "été",
         "/",
         ":",
+        // What ends a paragraph but no line here.
+        "\u{2029}",
+        "\u{85}",
+        "\u{1c}",
     ];
     // The app's fonts.
     let _ = Frames::in_software(WINDOW);
@@ -517,7 +522,8 @@ fn random_lines_of_both_directions_wrap_whole() {
                 .map(|glyph| glyph.end)
                 .fold(end, usize::max);
         }
-        let blank = |letter: char| letter.is_whitespace() || letter == '\u{200f}';
+        let blank =
+            |letter: char| letter.is_whitespace() || matches!(letter, '\u{200f}' | '\u{1c}');
         let lost: String = text
             .char_indices()
             .filter(|(at, letter)| !laid[*at] && !blank(*letter))
@@ -531,6 +537,180 @@ fn random_lines_of_both_directions_wrap_whole() {
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Whatever a user pastes or a file holds, it is drawn, clicked and gone
+/// through: a paragraph separator that ends no line, before words read the
+/// other way, stopped the app, and so did a number nested as deep in words
+/// of the other direction as Unicode lets it.
+#[test]
+fn no_text_stops_the_app_whatever_is_in_it() {
+    use iced::advanced::graphics::text::cosmic_text::{
+        Affinity, Attrs, Buffer, Cursor, Family, Metrics, Motion, Shaping, Wrap,
+    };
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    const PARTS: [&str; 40] = [
+        "Take",
+        "2",
+        "12 – 16",
+        " ",
+        " ",
+        "  ",
+        "שיר",
+        "مرحبا",
+        "لا",
+        "لله",
+        "(",
+        "]",
+        "\t",
+        "\u{1c}",
+        "\u{1d}",
+        "\u{1e}",
+        "\u{1f}",
+        "\u{85}",
+        "\u{b}",
+        "\u{c}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{200e}",
+        "\u{200f}",
+        "\u{61c}",
+        "\u{202a}",
+        "\u{202b}",
+        "\u{202c}",
+        "\u{202d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2069}",
+        "\u{200d}",
+        "\u{0}",
+        "\u{7}",
+        "👩‍👩‍👧",
+        "e\u{301}\u{323}",
+        "\u{5b8}",
+        "\u{fffd}",
+    ];
+    let motions = [
+        Motion::Left,
+        Motion::Right,
+        Motion::Up,
+        Motion::Down,
+        Motion::Home,
+        Motion::End,
+        Motion::LeftWord,
+        Motion::RightWord,
+        Motion::PageUp,
+        Motion::PageDown,
+    ];
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut held = font_system().write().expect("the font system");
+    let fonts = held.raw();
+    let mut random = Random::new(20);
+    // The deepest a number is nested, in words read from the left in words
+    // read from the right and so on, and alone on a row of some widths.
+    let nested = "\u{202b}\u{202a}".repeat(63) + "12 12 12 12";
+    let mut texts = vec![nested; 100];
+    texts.extend((0..4_000).map(|_| -> String {
+        let parts = 0..=random.below(14);
+        parts.map(|_| PARTS[random.below(PARTS.len())]).collect()
+    }));
+    let mut stopped = Vec::new();
+    for text in texts {
+        let wrap = [Wrap::Word, Wrap::WordOrGlyph, Wrap::Glyph, Wrap::None][random.below(4)];
+        let width = random.below(200) as f32;
+        let gone_through = catch_unwind(AssertUnwindSafe(|| {
+            let mut buffer = Buffer::new(fonts, Metrics::new(12.0, 16.0));
+            buffer.set_wrap(fonts, wrap);
+            buffer.set_size(fonts, Some(width), Some(60.0));
+            let attrs = Attrs::new().family(Family::Name("Inter"));
+            buffer.set_text(fonts, &text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(fonts, false);
+            for _ in 0..4 {
+                let x = random.below(220) as f32 - 10.0;
+                let y = random.below(80) as f32 - 10.0;
+                let _ = buffer.hit(x, y);
+            }
+            let line = random.below(buffer.lines.len());
+            let words = buffer.lines[line].text();
+            let mut index = random.below(words.len() + 1);
+            while !words.is_char_boundary(index) {
+                index -= 1;
+            }
+            let affinity = [Affinity::Before, Affinity::After][random.below(2)];
+            let mut cursor = Cursor::new_with_affinity(line, index, affinity);
+            let mut x = None;
+            for _ in 0..12 {
+                let motion = motions[random.below(motions.len())];
+                if let Some(moved) = buffer.cursor_motion(fonts, cursor, x, motion) {
+                    (cursor, x) = moved;
+                }
+                buffer.shape_until_cursor(fonts, cursor, false);
+            }
+        }));
+        if gone_through.is_err() {
+            stopped.push(format!("{wrap:?} in {width}: {text:?}"));
+        }
+    }
+    drop(held);
+    assert!(
+        stopped.is_empty(),
+        "{}\n{}",
+        stopped.len(),
+        stopped.join("\n")
+    );
+}
+
+/// A click in a letter puts the caret at the letter's nearer end, in the two
+/// that Arabic draws as one ("لا") too: each of them took the click for the
+/// other.
+#[test]
+fn a_click_in_a_letter_lands_at_its_nearer_end() {
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let mut wrong = Vec::new();
+    let mut drawn_as_one = 0;
+    for text in [
+        "السلام عليكم بالعالم لا",
+        "Take لا 2 of الأول",
+        "لا Home",
+        "שיר לא 12 (שלי)",
+        "Home one",
+    ] {
+        let laid = lay_out(fonts.raw(), &spec(text, None), Size::new(400.0, 40.0));
+        let Some(run) = laid.buffer.layout_runs().next() else {
+            panic!("{text}: no line");
+        };
+        for (at, letter) in text.grapheme_indices(true) {
+            let shown_by = |glyph: &&LayoutGlyph| (glyph.start..glyph.end).contains(&at);
+            let glyph = run.glyphs.iter().find(shown_by).expect("its glyph");
+            let end = at + letter.len();
+            drawn_as_one += usize::from(glyph.end > end);
+            let [(left, right)] = letters::selected(text, run.glyphs, at..end)[..] else {
+                panic!("{text}: {letter} is not in one place");
+            };
+            for (part, lands) in [(0.1, at), (0.4, at), (0.6, end), (0.9, end)] {
+                let along = if glyph.level.is_rtl() {
+                    1.0 - part
+                } else {
+                    part
+                };
+                let x = left + (right - left) * along;
+                let cursor = laid.buffer.hit(x, SIZE / 2.0).expect("a place");
+                if cursor.index != lands {
+                    wrong.push(format!(
+                        "{text}: {letter} at {part}, {cursor:?} for {lands}"
+                    ));
+                }
+            }
+        }
+    }
+    drop(fonts);
+    assert_eq!(drawn_as_one, 5, "letters drawn with the one after them");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// What shows nothing: the marks and the isolates that say how to read.
 const UNSEEN: [char; 10] = [
     '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2067}',
@@ -538,9 +718,10 @@ const UNSEEN: [char; 10] = [
 ];
 
 /// The letters each line of `laid` shows, from left to right: which letter
-/// of the text each is, and what it is, a letter of several characters or
-/// two that are drawn as one by the first. Spaces are left out.
-fn shown_letters(laid: &Laid) -> Vec<Vec<(usize, char)>> {
+/// of the text each is, what it is, a letter of several characters or two
+/// that are drawn as one by the first, and the font's shape it is drawn with
+/// (a bracket's, or its mirror image). Spaces are left out.
+fn shown_letters(laid: &Laid) -> Vec<Vec<(usize, char, u16)>> {
     let mut before = 0;
     let mut letters = Vec::new();
     for line in &laid.buffer.lines {
@@ -551,12 +732,13 @@ fn shown_letters(laid: &Laid) -> Vec<Vec<(usize, char)>> {
     }
     let line = |run: LayoutRun<'_>| {
         let (before, of_line) = &letters[run.line_i];
-        let mut drawn: Vec<(f32, usize)> = run.glyphs.iter().map(|g| (g.x, g.start)).collect();
+        let glyph = |g: &LayoutGlyph| (g.x, g.start, g.glyph_id);
+        let mut drawn: Vec<(f32, usize, u16)> = run.glyphs.iter().map(glyph).collect();
         drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
-        drawn.dedup_by_key(|(_, at)| *at);
-        let letter = |(_, at)| {
+        drawn.dedup_by_key(|(_, at, _)| *at);
+        let letter = |(_, at, shape)| {
             let n = of_line.iter().position(|(start, _)| *start == at)?;
-            Some((before + n, of_line[n].1))
+            Some((before + n, of_line[n].1, shape))
         };
         drawn.into_iter().filter_map(letter).collect()
     };
@@ -588,7 +770,7 @@ fn the_lines_of_a_shortened_text_read_as_those_of_the_whole_do() {
     let mut fonts = font_system().write().expect("the font system");
     let mut wrong = Vec::new();
     let mut tried = 0;
-    let texts = [
+    let mut texts = vec![
         "לשיר כאן בלחש ואז vibrato רחב עד סוף השורה, בלי belting, ולנשום לפני הבית השני 12",
         "غن هنا بهدوء ثم vibrato واسع حتى نهاية السطر بدون belting وتنفس قبل المقطع 12 الثاني",
         "Sing שיר אהבה softly, then אהבה ישנה louder, and breathe before the שיר again, slowly",
@@ -600,10 +782,27 @@ fn the_lines_of_a_shortened_text_read_as_those_of_the_whole_do() {
         "\u{202b}Verse שיר אהבה, 12\u{202c} then \u{2067}Bridge שיר (3) loud, 4 soft\u{2069} and out, 5 שיר",
         "\u{202b}\u{202a}Verse one, two and three\u{202c} אהבה, 12, ישנה, 4 גשם\u{202c} then, softer, out",
         "שורה אחת\nSinging שיר 12 and more of it here, over a few lines at least, שוב ושוב ושוב",
-    ];
-    for text in texts {
-        let text = with_names_isolated(text.into());
-        for width in (110..420).step_by(3) {
+        // Two numbers with a dash, a comma or a bracket between.
+        "תיבות 12 – 16 לשיר בעדינות, חזרה 0:45 - 1:10 בלי מיקרופון, אחר כך 10:30, 11:15 ועוד פעם",
+        "(12) take של שיר, אחר כך (גרסה 3) – 4 / 5 ועוד [7], 8 (9) פעמיים עד סוף הבית השני",
+        "طبقة 3 / 4 من الصوت (12) – 16 ثم العودة إلى البداية 0:45 - 1:10 مرة أخرى مع المجموعة",
+    ]
+    .into_iter()
+    .map(|text| (text.to_string(), 3))
+    .collect::<Vec<_>>();
+    // And notes of any of these, each at a few widths.
+    const PARTS: &str = "שיר אהבה גדולה שָׁלוֹם (גרסה גרסה) العالم مرحبا ١٢ ، 3) (3 12 3.5 10:30 50% $5 \
+                         +3 -2 1/2 Love song (live) “Home” ABC-12 , . ? ! – … a [x] https://a.b/c?d=1";
+    let parts: Vec<&str> = PARTS.split(' ').collect();
+    let mut random = Random::new(12);
+    texts.extend((0..250).map(|_| {
+        let words = 0..4 + random.below(20);
+        let words: Vec<&str> = words.map(|_| parts[random.below(parts.len())]).collect();
+        (words.join(" "), 77)
+    }));
+    for (text, step) in texts {
+        let text = with_names_isolated(text.as_str().into());
+        for width in (110..420).step_by(step) {
             let room = Size::new(width as f32, 900.0);
             let whole = lay_out(fonts.raw(), &spec(&text, None), room);
             let widths = |laid: &Laid| -> Vec<f32> {
@@ -626,14 +825,14 @@ fn the_lines_of_a_shortened_text_read_as_those_of_the_whole_do() {
                 let mut cut = shown_letters(&laid);
                 // Its last line ends in "…" where the whole text's goes on:
                 // what both have on it, but for the letters beside the cut,
-                // which a comma or a number at the end may turn.
+                // which join no other.
                 let last = cut.pop().unwrap_or_default();
-                let end = last.iter().map(|(n, _)| *n).max().unwrap_or(0);
-                let alike = |line: &[(usize, char)]| -> Vec<(usize, char)> {
-                    let first = whole[most - 1].iter().map(|(n, _)| *n);
+                let end = last.iter().map(|(n, ..)| *n).max().unwrap_or(0);
+                let alike = |line: &[(usize, char, u16)]| -> Vec<(usize, char, u16)> {
+                    let first = whole[most - 1].iter().map(|(n, ..)| *n);
                     let (from, to) = (first.clone().min(), first.max());
-                    let kept = |n: usize| Some(n) >= from && Some(n) <= to && n + 4 < end;
-                    line.iter().copied().filter(|(n, _)| kept(*n)).collect()
+                    let kept = |n: usize| Some(n) >= from && Some(n) <= to && n + 2 < end;
+                    line.iter().copied().filter(|(n, ..)| kept(*n)).collect()
                 };
                 if cut[..] != whole[..most - 1]
                     || alike(&last) != alike(&whole[most - 1])
@@ -677,7 +876,7 @@ fn a_name_in_a_sentence_reads_as_it_does_alone() {
         let lines = shown_letters(&laid);
         assert_eq!(lines.len(), 1, "{content}");
         (
-            lines[0].iter().map(|(_, c)| *c).collect::<String>(),
+            lines[0].iter().map(|(_, c, _)| *c).collect::<String>(),
             laid.min_bounds.width,
         )
     };
@@ -798,11 +997,11 @@ fn a_long_name_cut_in_a_question_still_reads_from_its_own_side() {
         let name = name.unwrap_or_else(|| panic!("{width}: {says}"));
         let letters = |content: &str| -> String {
             let laid = lay_out(fonts.raw(), &spec(content, None), Size::new(2_000.0, 900.0));
-            shown_letters(&laid)[0].iter().map(|(_, c)| *c).collect()
+            shown_letters(&laid)[0].iter().map(|(_, c, _)| *c).collect()
         };
         let mut letters = letters;
         let alone = letters(name);
-        let said: String = shown_letters(&laid)[0].iter().map(|(_, c)| *c).collect();
+        let said: String = shown_letters(&laid)[0].iter().map(|(_, c, _)| *c).collect();
         assert_eq!(said, format!("Delete“{alone}”?"), "{width}");
         cut.push((width, says));
     }

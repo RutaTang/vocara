@@ -15,7 +15,7 @@ use super::super::interpretations_controller::{InterpretationsAnalysis, Interpre
 use super::super::mixer_controller::MixerHost;
 use super::super::playback_controller::{PlaybackController, PlaybackHost};
 use super::super::recording_controller::{RecordingController, RecordingHost};
-use super::Core;
+use super::{Core, Effect};
 use crate::util::busy_gate::BusyGate;
 
 /// A host's hold on the view model's state: shared (the getters, whose
@@ -247,7 +247,12 @@ impl RecordingHost for RecordingView<'_> {
     // Take naming stays here (numbering reads the active interpretation).
     fn append_vocal(&mut self, path: &str, analysis: &WaveformResult, start_ms: i64) -> String {
         let name = format!("Take {}", self.c.next_take_number());
-        self.c.append_vocal(path, &name, analysis, start_ms, None)
+        let id = self.c.append_vocal(path, &name, analysis, start_ms, None);
+        self.c.out.push(Effect::TakeAdded {
+            id: id.clone(),
+            imported: false,
+        });
+        id
     }
 
     fn select_recorded_clip(&mut self, track_id: &str, clip_id: Option<&str>) {

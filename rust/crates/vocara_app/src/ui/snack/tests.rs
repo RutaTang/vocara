@@ -44,7 +44,7 @@ fn about(a: Instant, b: Instant) -> bool {
 #[test]
 fn its_time_counts_from_the_end_of_its_entrance() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     assert_eq!(q.current().map(|b| b.text.as_str()), Some("a"), "at once");
     let timer = q.timer().expect("its timer");
@@ -54,7 +54,7 @@ fn its_time_counts_from_the_end_of_its_entrance() {
 #[test]
 fn a_floating_snack_bar_fades_in_while_it_grows_then_fades_out() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     let at = |q: &SnackQueue, t| progress(SnackStyle::Floating, showing(q), t);
     assert_eq!(at(&q, t0), (0.0, 0.0), "start");
@@ -110,7 +110,7 @@ fn a_floating_snack_bar_fades_as_one_layer() {
             .map(|(x, y)| window.pixel(Point::new(x as f32, y as f32)))
             .collect()
     };
-    let t0 = Instant::now();
+    let t0 = now();
     let mut q = SnackQueue::new();
     q.show(
         SnackBar::new(
@@ -153,7 +153,7 @@ fn a_floating_snack_bar_fades_as_one_layer() {
 #[test]
 fn a_fixed_snack_bar_slides_up_and_back_down() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Fixed), t0);
     let at = |q: &SnackQueue, t| progress(SnackStyle::Fixed, showing(q), t);
     assert_eq!(at(&q, t0), (1.0, 0.0), "start");
@@ -172,7 +172,7 @@ fn a_fixed_snack_bar_slides_up_and_back_down() {
 #[test]
 fn the_next_enters_once_the_one_before_has_left() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Fixed), t0);
     q.show(bar("b", false, SnackStyle::Fixed), t0);
     assert_eq!(q.texts().collect::<Vec<_>>(), ["a", "b"], "queued");
@@ -196,7 +196,7 @@ fn the_next_enters_once_the_one_before_has_left() {
 #[test]
 fn a_clearing_snack_bar_sends_the_one_up_away_from_where_it_got() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     q.show(bar("b", false, SnackStyle::Floating), t0);
     // Cleared 100 ms into "a"'s entrance (40 % in): "a" leaves over 40 % of
@@ -220,7 +220,7 @@ fn a_clearing_snack_bar_sends_the_one_up_away_from_where_it_got() {
 
 #[test]
 fn a_snack_bar_withdrawn_leaves_and_does_not_come_up_again() {
-    let t0 = Instant::now();
+    let t0 = now();
     let mut q = SnackQueue::new();
     for text in ["wrong", "also so", "wrong", "last"] {
         q.show(bar(text, false, SnackStyle::Fixed), t0);
@@ -245,7 +245,7 @@ fn a_snack_bar_withdrawn_leaves_and_does_not_come_up_again() {
 #[test]
 fn one_not_yet_in_sight_is_cleared_at_once() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     q.show(bar("b", true, SnackStyle::Floating), t0);
     assert!(q.leaving.is_none(), "nothing to see leave");
@@ -255,7 +255,7 @@ fn one_not_yet_in_sight_is_cleared_at_once() {
 #[test]
 fn a_snack_bar_handed_over_carries_on_from_where_it_got() {
     let mut page = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     page.show(bar("a", false, SnackStyle::Floating), t0);
     page.show(bar("b", false, SnackStyle::Floating), t0);
     // Handed over 100 ms into its entrance.
@@ -294,9 +294,9 @@ fn a_snack_bar_handed_over_carries_on_from_where_it_got() {
 #[test]
 fn the_frames_run_only_while_one_enters_or_leaves() {
     let mut q = SnackQueue::new();
-    assert!(!q.is_animating(Instant::now()));
+    assert!(!q.is_animating(now()));
     assert!(into_recipes(q.subscription()).is_empty(), "nothing at all");
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     assert!(q.is_animating(t0 + 100 * MS));
     assert_eq!(
@@ -317,7 +317,7 @@ fn the_frames_run_only_while_one_enters_or_leaves() {
 #[test]
 fn the_frames_run_on_until_a_frame_reaches_the_end() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     let seq = q.timer().expect("a's timer").seq;
     let out = t0 + TRANSITION + DURATION;
@@ -343,7 +343,7 @@ fn white_bar(_: &str) -> Element<'_, Infallible> {
 fn a_fixed_snack_bar_is_drawn_revealed_from_the_bottom_edge() {
     let mut q = SnackQueue::new();
     let mut window = Frames::new(Size::new(100.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(
         SnackBar::new("a", DURATION, false, SnackStyle::Fixed, white_bar),
         t0,
@@ -370,7 +370,7 @@ fn a_fixed_snack_bar_is_the_rounded_toast_card() {
     use crate::ui::core::widgets::animated::testing::BACKGROUND;
     // The toast card: radius 8, an inset 1 px outline, the raised fill.
     let mut window = Frames::new(Size::new(200.0, 60.0));
-    window.frame(fixed_bar("Saved"), &[], Instant::now());
+    window.frame(fixed_bar("Saved"), &[], now());
     let bar = theme::SNACK_BAR_DEFAULT_BACKGROUND;
     let at = |x: f32, y: f32| window.pixel(Point::new(x, y));
     // The corners' 8 px arcs leave their outermost pixels unpainted...
@@ -397,7 +397,7 @@ fn a_fixed_snack_bar_is_the_rounded_toast_card() {
 #[test]
 fn a_snack_bar_swiped_away_goes_at_once_and_the_next_enters() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Fixed), t0);
     q.show(bar("b", false, SnackStyle::Fixed), t0);
     let a = q.current_seq().expect("a's seq");
@@ -418,7 +418,7 @@ fn a_snack_bar_swiped_away_goes_at_once_and_the_next_enters() {
 #[test]
 fn one_swiped_while_it_leaves_lets_the_next_enter_now() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("a", false, SnackStyle::Floating), t0);
     q.show(bar("b", false, SnackStyle::Floating), t0);
     let a = q.timer().expect("a's timer");
@@ -473,7 +473,7 @@ fn events_at(at: Instant) {
 #[test]
 fn a_floating_snack_bar_is_as_wide_as_its_text_in_the_middle() {
     let size = Size::new(960.0, 200.0);
-    let t0 = Instant::now();
+    let t0 = now();
     // Its card's left and right edges, and its height, along its middle.
     let card = |text: &'static str| -> (f32, f32, f32) {
         let mut q = SnackQueue::new();
@@ -532,7 +532,7 @@ fn a_floating_snack_bar_follows_a_drag_down_on_its_material_and_slides_back() {
     // margin (16 px, 48 below), 104 tall at the bottom (y 28 to 132), the
     // Material at y 44 to 84, x 16 to 184.
     let mut window = Frames::new(Size::new(200.0, 132.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let mut q = shown(SnackStyle::Floating, t0);
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(100.0, y)), iced::Color::WHITE);
     events_at(t0);
@@ -595,7 +595,7 @@ fn a_fixed_snack_bar_dragged_past_40_percent_slides_out_and_is_swiped_away() {
     // The fixed 40 px bar at the window's bottom (y 60 to 100), taking the
     // drag anywhere on it.
     let mut window = Frames::new(Size::new(200.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let mut q = shown(SnackStyle::Fixed, t0);
     let seq = q.current_seq().expect("its seq");
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(5.0, y)), iced::Color::WHITE);
@@ -629,7 +629,7 @@ fn a_fixed_snack_bar_dragged_past_40_percent_slides_out_and_is_swiped_away() {
 #[test]
 fn a_new_snack_bar_in_a_swiped_ones_place_starts_at_rest() {
     let mut window = Frames::new(Size::new(200.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let mut q = shown(SnackStyle::Fixed, t0);
     q.show(
         SnackBar::new("b", DURATION, false, SnackStyle::Fixed, white_material),
@@ -669,7 +669,7 @@ fn a_two_finger_swipe_down_on_it_swipes_it_away_and_its_momentum_moves_nothing()
     // The fixed 40 px bar at the window's bottom (y 60 to 100), the
     // pointer resting on it.
     let mut window = Frames::new(Size::new(200.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let q = shown(SnackStyle::Fixed, t0);
     let seq = q.current_seq().expect("its seq");
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(5.0, y)), iced::Color::WHITE);
@@ -714,7 +714,7 @@ fn a_two_finger_swipe_that_started_off_it_leaves_it_at_rest() {
     use crate::ui::core::widgets::pan_zoom::testing::Trackpad;
 
     let mut window = Frames::new(Size::new(200.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let q = shown(SnackStyle::Fixed, t0);
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(5.0, y)), iced::Color::WHITE);
     let mut pad = Trackpad::new();
@@ -736,7 +736,7 @@ fn a_two_finger_swipe_that_started_off_it_leaves_it_at_rest() {
 #[test]
 fn a_kept_snack_bar_has_its_turn_whatever_clears_the_others() {
     let mut q = SnackQueue::new();
-    let t0 = Instant::now();
+    let t0 = now();
     q.show(bar("showing", false, SnackStyle::Floating), t0);
     q.show(bar("waiting", false, SnackStyle::Floating), t0);
     q.show(bar("lost", false, SnackStyle::Floating).kept(), t0);
@@ -754,7 +754,7 @@ fn another_button_leaves_a_dragged_snack_bar_be() {
     use crate::ui::core::widgets::one_button;
     one_button::let_go();
     let mut window = Frames::new(Size::new(200.0, 100.0));
-    let t0 = Instant::now();
+    let t0 = now();
     let q = shown(SnackStyle::Fixed, t0);
     let view = || track(q.view().expect("drawn"));
     let white = |w: &Frames, y: f32| near(w.pixel(Point::new(5.0, y)), iced::Color::WHITE);

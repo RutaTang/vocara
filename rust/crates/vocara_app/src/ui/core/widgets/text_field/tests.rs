@@ -1127,6 +1127,67 @@ fn the_caret_goes_down_the_rows_of_a_paragraph_read_from_the_right() {
     assert!(rows > 0, "the paragraph takes several rows");
 }
 
+// A row of a Hebrew paragraph with Latin letters or digits alone stands at
+// the right end of the field as the others do: its caret and its marked
+// letters were drawn at the left end.
+#[test]
+fn a_row_of_latin_letters_in_a_hebrew_paragraph_has_its_caret_at_them() {
+    let (mut window, _) = both_ways();
+    let text = |row: &str| format!("שיר יפה {row} {row}");
+    for row in [
+        "communicationsinternational12",
+        "123456789012345678901234567",
+    ] {
+        let text = text(row);
+        let mut content = Content::with_text(&text);
+        let right = BOX - caret::MARGIN;
+        let left = right - width(row);
+        let beside = width("שיר יפה ");
+        assert!((5.0..beside).contains(&left), "{row}: {left} for {beside}");
+        let x = |letters: usize| left + width(&row[..letters]);
+        // Its second and its third row.
+        for (drawn_on, start) in [(1, text.find(row)), (2, text.rfind(row))] {
+            let start = start.expect("the row");
+            for letters in 1..=row.len() {
+                put_caret(&mut window, &mut content, 0, start + letters);
+                let why = (row, letters);
+                let (on, at) = caret_of(&window, &why);
+                assert_eq!(on, drawn_on, "{why:?}");
+                let edge = x(letters) - caret::WIDTH / 2.0;
+                assert!((at - edge).abs() <= 1.6, "{why:?}: {at} for {edge}");
+            }
+            press_each(&mut window, &mut content, &[Named::Home], false);
+            let (on, at) = caret_of(&window, &row);
+            assert_eq!(on, drawn_on, "{row}");
+            assert!((at - left).abs() <= 1.6, "{row}: {at} for {left}");
+            for (from, to) in [(0, row.len()), (3, 9), (0, 5), (20, row.len())] {
+                content.move_to(Cursor {
+                    position: Position {
+                        line: 0,
+                        column: start + from,
+                    },
+                    selection: Some(Position {
+                        line: 0,
+                        column: start + to,
+                    }),
+                });
+                edit_prose(&mut window, &mut content, Point::ORIGIN, &[]);
+                let y = (LINE_TOP + LINE * (drawn_on + 1) as f32) as u32 - 1;
+                let empty = window.pixel(TEXT_X as u32 + 2, y);
+                let drawn = drawn_along(&window, y, |pixel| pixel != empty);
+                let [(first, last)] = drawn[..] else {
+                    panic!("{row} {from} to {to}: {drawn:?}");
+                };
+                let (left, right) = (x(from), x(to));
+                assert!(
+                    (first - left).abs() <= 1.0 && (last - right).abs() <= 1.0,
+                    "{row} {from} to {to}: {drawn:?} for {left} to {right}"
+                );
+            }
+        }
+    }
+}
+
 /// Presses each of `keys` in a field of several lines, ⇧ held or not.
 fn press_each(window: &mut Window, content: &mut Content, keys: &[Named], shift: bool) {
     for named in keys {
@@ -1981,6 +2042,63 @@ fn a_right_click_in_a_multi_line_field_selects_the_word_on_its_line() {
     assert_eq!(window.board.0.as_deref(), Some("word"));
 }
 
+// The breaks of a word processor (U+2029, U+0085) ended no line in a field
+// of several lines and were drawn as nothing; before words read the other
+// way they stopped the app, from the library too.
+#[test]
+fn a_break_of_another_app_ends_a_line_in_a_field_of_several_lines() {
+    let breaks = [
+        "\u{2029}", "\u{85}", "\u{1c}", "\u{2028}", "\u{c}", "\r\n", "\r",
+    ];
+    let (chorus, hebrew) = ("Chorus", "שיר יפה");
+    let end = Point::new(TEXT_X + 1.0, LINE_TOP + 7.0);
+    for (first, second) in [(chorus, hebrew), (hebrew, chorus)] {
+        for br in breaks {
+            let copied = format!("{first}{br}{second}");
+            let lines = format!("{first}\n{second}");
+            let commit =
+                Event::InputMethod(iced::advanced::input_method::Event::Commit(copied.clone()));
+            // ⌘V, the menu's Paste, and what an input method hands over.
+            for way in 0..3 {
+                let (mut window, _) = both_ways();
+                window.board = Board(Some(copied.clone()));
+                let mut content = Content::new();
+                edit_prose(&mut window, &mut content, end, &click());
+                match way {
+                    0 => edit_prose(&mut window, &mut content, end, &command_letter("v")),
+                    1 => {
+                        edit_prose(&mut window, &mut content, end, &right_click());
+                        let paste = item_point(end, 1, 0, window.size);
+                        edit_prose(&mut window, &mut content, paste, &click());
+                    }
+                    _ => edit_prose(
+                        &mut window,
+                        &mut content,
+                        end,
+                        std::slice::from_ref(&commit),
+                    ),
+                }
+                assert_eq!(content.text(), lines, "{copied:?}, way {way}");
+            }
+            // One the library holds is shown, and gone through, as it is.
+            let (mut window, _) = both_ways();
+            let mut content = Content::with_text(&copied);
+            put_caret(&mut window, &mut content, 0, 0);
+            for _ in 0..copied.chars().count() {
+                let keys = [Named::ArrowRight, Named::ArrowDown];
+                press_each(&mut window, &mut content, &keys, false);
+            }
+            press_each(
+                &mut window,
+                &mut content,
+                &[Named::ArrowUp, Named::Home],
+                true,
+            );
+            assert_eq!(content.text(), copied);
+        }
+    }
+}
+
 /// A double click at a word's start in a multi-line field selects that
 /// word alone, as the single-line field's does: iced's editor took the word
 /// before it too ("alpha beta" for a click on the "b" of "beta"), on any
@@ -2191,7 +2309,7 @@ fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
     let mut window = window();
     let at = Point::new(TEXT_X + 1.0, MIDDLE);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -2199,7 +2317,7 @@ fn a_keyboard_selection_reveals_the_line_its_moving_end_is_on() {
         }
         // The frame that lays out what the owner did, after which the
         // field asks.
-        window.run(prose(content, false), at, &[], Instant::now());
+        window.run(prose(content, false), at, &[], tick());
     };
     // The top of what the field asks to show at once.
     let jumped = |window: &mut Window, content: &Content| -> f32 {
@@ -2710,7 +2828,7 @@ fn command_z_undoes_and_shift_command_z_redoes_in_a_multi_line_field() {
     let mut content = Content::new();
     let at = Point::new(TEXT_X + 1.0, MIDDLE);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -3188,7 +3306,7 @@ fn up_and_down_past_a_multi_line_fields_first_and_last_lines_go_to_its_ends() {
     // At the start of the second line.
     let at = Point::new(TEXT_X + 1.0, LINE_TOP + LINE + 7.0);
     let run = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
@@ -3309,6 +3427,49 @@ fn control_a_and_control_e_move_the_caret_on_macos() {
         t0 + 400 * MS,
     );
     assert_eq!(input_of(messages), Some(format!("{text}Y")));
+}
+
+/// ⌃P and ⌃N go to the ends of a one-line field as ↑ and ↓ do, ⌃B and ⌃F a
+/// letter back and on, and with ⇧ held each marks the text it passes, as in
+/// a field of several lines: with ⇧ none of them did anything.
+#[cfg(target_os = "macos")]
+#[test]
+fn control_and_a_letter_mark_the_text_with_shift_on_macos() {
+    let mut window = window();
+    let at = Point::new(TEXT_X + width("hel"), MIDDLE);
+    // What a letter typed after each leaves of "hel|lo", ⇧ held or not.
+    for (letter, moved, marked) in [
+        ("a", "Xhello", "Xlo"),
+        ("p", "Xhello", "Xlo"),
+        ("e", "helloX", "helX"),
+        ("n", "helloX", "helX"),
+        ("b", "heXllo", "heXlo"),
+        ("f", "hellXo", "helXo"),
+    ] {
+        for (shift, left) in [(false, moved), (true, marked)] {
+            for _ in 0..9 {
+                tick();
+            }
+            window.run(field("hello"), at, &click(), tick());
+            let mut held = keyboard::Modifiers::CTRL;
+            held.set(keyboard::Modifiers::SHIFT, shift);
+            let character = char::from(letter.as_bytes()[0] - b'a' + 1);
+            let mut pressed = control_typed(letter, &character.to_string());
+            if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut pressed {
+                *modifiers = held;
+            }
+            let hold = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+            let events = [
+                hold(held),
+                pressed,
+                hold(keyboard::Modifiers::empty()),
+                typed("X"),
+            ];
+            let (messages, _) = window.run(field("hello"), at, &events, tick());
+            let why = format!("⌃{letter}, ⇧ {shift}");
+            assert_eq!(input_of(messages), Some(left.to_string()), "{why}");
+        }
+    }
 }
 
 /// In a field of several lines too, where ⌃A and ⌃E go to the ends of the
@@ -3473,9 +3634,31 @@ fn control_and_a_letter_are_the_keys_of_a_macos_text_view() {
             assert_eq!(goes(held), None, "{key} with {held:?}");
         }
     }
+    // In a field of one line, the keys whose work they do.
+    for (key, named, marks) in [
+        ("a", Some(Named::Home), true),
+        ("e", Some(Named::End), true),
+        ("b", Some(Named::ArrowLeft), true),
+        ("f", Some(Named::ArrowRight), true),
+        ("p", Some(Named::ArrowUp), true),
+        ("n", Some(Named::ArrowDown), true),
+        ("h", Some(Named::Backspace), false),
+        ("d", Some(Named::Delete), false),
+        ("z", None, false),
+    ] {
+        let does = |held| input::convert_macos_shortcut(&letter(key), held);
+        let named = named.map(keyboard::Key::Named);
+        assert_eq!(does(control), named, "⌃{key} in one line");
+        let marked = named.filter(|_| marks);
+        assert_eq!(does(control | shift), marked, "⌃⇧{key} in one line");
+        for held in others {
+            assert_eq!(does(held), None, "{key} with {held:?} in one line");
+        }
+    }
     let named = keyboard::Key::Named(Named::ArrowUp);
     assert_eq!(emacs_binding::<Msg>(&named, control, false), None);
     assert_eq!(paragraph_key(&named, control), None);
+    assert_eq!(input::convert_macos_shortcut(&named, control), None);
 }
 
 /// ⌃A and ⌃E go to the ends of the paragraph over the rows it takes, from
@@ -3844,13 +4027,13 @@ fn a_click_in_a_scrolled_fields_padding_goes_to_the_nearest_line_in_view() {
     let mut window = window();
     let x = TEXT_X + 60.0;
     let run = |window: &mut Window, content: &mut Content, at: Point, events: &[Event]| {
-        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, Instant::now());
+        let (messages, _) = window.run(prose_lines(content, 6.0), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);
             }
         }
-        window.run(prose_lines(content, 6.0), at, &[], Instant::now());
+        window.run(prose_lines(content, 6.0), at, &[], tick());
     };
     // Focused, then each click from one view: nine lines down from the
     // top, lines hidden above and below.
@@ -5106,7 +5289,7 @@ fn a_key_in_every_frame_still_reveals_the_caret() {
     // One frame: its events, its redraw, then the owner performs what the
     // field published.
     let frame = |window: &mut Window, content: &mut Content, events: &[Event]| {
-        let (messages, _) = window.run(prose(content, false), at, events, Instant::now());
+        let (messages, _) = window.run(prose(content, false), at, events, tick());
         for message in messages {
             if let Msg::Edit(action) = message {
                 content.perform(action);

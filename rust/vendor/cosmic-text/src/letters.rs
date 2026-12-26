@@ -16,9 +16,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Affinity, Cursor, LayoutGlyph, LayoutLine};
 
-/// Whether some of the `glyphs` of a line are read from the right.
-pub fn turns(glyphs: &[LayoutGlyph]) -> bool {
-    glyphs.iter().any(|glyph| glyph.level.is_rtl())
+/// Whether the letters of a row of `glyphs` do not just follow each other
+/// from the left end of its room: some are read from the right, or their
+/// line is (`rtl`), whose rows stand at the right, one of Latin letters
+/// alone too.
+pub fn turns(rtl: bool, glyphs: &[LayoutGlyph]) -> bool {
+    rtl || glyphs.iter().any(|glyph| glyph.level.is_rtl())
 }
 
 /// The bytes of their line that `glyphs` stand for. The first and the last

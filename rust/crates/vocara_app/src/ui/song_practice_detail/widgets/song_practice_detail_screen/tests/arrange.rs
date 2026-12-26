@@ -2496,6 +2496,43 @@ fn an_imported_take_scrolls_into_view() {
     assert_eq!(in_view(&mut ui, &h, "Take 1"), (true, false));
 }
 
+// The takes of a drop scroll into view once for all of them, and a take the
+// user added while they came in counted as one: it stayed below the others.
+#[test]
+fn a_take_added_while_files_are_imported_scrolls_into_view() {
+    let names = ["one", "two", "three", "four", "five", "six", "seven"];
+    let files = names.map(|n| PathBuf::from(format!("/x/{n}.wav")));
+    let landed = |h: &Harness| h.practice().vocal_tracks.len() - 20;
+    // Before the first of them is in, and after.
+    for so_far in [0, 1] {
+        let mut h = twenty_takes(Setup::default());
+        let mut ui = LiveUi::new(h.size);
+        let import = Message::Drop {
+            zone: DropZone::NewTake,
+            paths: files.to_vec(),
+        };
+        send_in(&mut ui, &mut h, import);
+        pump_in(&mut ui, &mut h, |h| landed(h) == so_far);
+        scroll_back(&mut ui, &h);
+        send_in(&mut ui, &mut h, Message::NewTake);
+        let added = h
+            .vm()
+            .selected_track_id()
+            .expect("the new take")
+            .to_string();
+        let added = h.track(&added).display_name.clone();
+        assert_eq!(in_view(&mut ui, &h, &added), (true, true), "{so_far}");
+
+        // And the drop's first, if it came after.
+        scroll_back(&mut ui, &h);
+        pump_in(&mut ui, &mut h, |h| h.in_flight == 0);
+        assert_eq!(landed(&h), 8, "{so_far}");
+        let lane_in_view = |ui: &mut LiveUi, name| in_view(ui, &h, name).0;
+        assert_eq!(lane_in_view(&mut ui, "one"), so_far == 0, "{so_far}");
+        assert!(!lane_in_view(&mut ui, "seven"), "{so_far}");
+    }
+}
+
 // The first file dropped on an empty backing lane is the backing, and the
 // rest are takes: that they came of the same drop hid the first of them.
 #[test]

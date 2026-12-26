@@ -236,7 +236,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   it) scrolled the editor to a wrapped line's first row while the caret
   was at its end; and a cursor inside a glyph of several letters (the Arabic
   "لا") on the row that shows it, where upstream put it at the line's
-  start. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
+  start. A click (`Buffer::hit`, `src/buffer.rs`) in such a glyph finds the
+  first of its letters at its right end, where they are read from the right:
+  upstream takes them from the left, the two of that "لا" the other way
+  round. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
   cursor moved, so the editor scrolls to the caret it leaves in place.
   A family of the fallback lists is taken at its face nearest the weight
   asked for (`src/font/fallback/mod.rs`): upstream passed over a family
@@ -252,6 +255,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   where its run reads the other way than its paragraph and has a word before
   it (a link in a Hebrew note, after its first word): upstream leaves out
   its first line's worth of letters (`src/shape.rs`, marked).
+  A line with a character that ends a paragraph but no line here (U+2029,
+  U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
+  row of a number nested as deep as Unicode lets it is laid out: upstream
+  panics on both (`src/shape.rs`, marked).
 
 Moving to a new cosmic-text release: carry the marked lines over (or drop
 the patch if upstream comes to take a face's variation coordinates and to
