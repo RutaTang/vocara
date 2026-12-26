@@ -736,3 +736,46 @@ fn return_with_shift_on_cancel_is_not_the_default_buttons() {
     user.settles();
     assert_eq!(left(), before, "nothing created");
 }
+
+/// The keys a card's menu names are the card's: pressed while the menu is open,
+/// and after Escape has closed it. They did nothing in either place unless an
+/// arrow key had chosen the card.
+#[test]
+fn the_keys_a_cards_menu_names_do_what_it_says() {
+    for Cards {
+        open,
+        name,
+        renames_in_a_dialog,
+    } in PAGES
+    {
+        for escaped in [false, true] {
+            let menu_of = |n: usize| {
+                let mut user = User::of(open().app);
+                focus_ring::set_navigates(false);
+                user.settles();
+                let card = user.screen.all(&name(n))[0];
+                let at = user.later();
+                (user.screen).click_with(mouse::Button::Right, card.center(), at);
+                assert!(!user.screen.all("\u{232B}").is_empty(), "its menu");
+                if escaped {
+                    user.tap(Named::Escape);
+                    assert!(user.screen.all("\u{232B}").is_empty(), "closed");
+                    assert!(user.is_on(&name(n)), "chosen");
+                }
+                user
+            };
+            let mut user = menu_of(5);
+            user.holds(Named::Backspace);
+            assert_eq!(user.dialogs(), 1, "asks to delete, {escaped}");
+            assert!(user.screen.all("\u{232B}").is_empty(), "and closes");
+            user.tap(Named::Escape);
+            assert!(user.is_on(&name(5)));
+
+            let mut user = menu_of(5);
+            user.tap(Named::F2);
+            let renames = (user.dialogs(), user.routes());
+            let asked = if renames_in_a_dialog { (1, 1) } else { (0, 2) };
+            assert_eq!(renames, asked, "renames, {escaped}");
+        }
+    }
+}

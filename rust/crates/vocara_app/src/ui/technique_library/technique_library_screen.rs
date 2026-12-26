@@ -78,7 +78,7 @@ use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
 use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
-use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener};
+use crate::ui::core::widgets::focus_ring::{opened_by_key, Opener, DELETE_KEYS};
 use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
@@ -91,7 +91,7 @@ use crate::ui::core::widgets::studio_text::{line_width, studio_text};
 use crate::ui::core::widgets::text_field::text_input;
 use crate::ui::core::widgets::toolbar;
 use crate::ui::home::widgets::practice_project_card::{
-    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, DELETE_KEYS, FILL_HOVERED, RENAME_KEY,
+    card_id, card_look, with_card_menu, DELETE, DELETE_KEY, FILL_HOVERED, RENAME_KEY,
 };
 use crate::ui::snack::{self, fixed_bar, SnackEvent, SnackQueue, SnackStyle};
 use crate::ui::song_practice_detail::widgets::mixer_shared::current_row;
@@ -1166,6 +1166,7 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
     .width(Length::Fill)
     .align_x(Horizontal::Right);
     with_card_menu(
+        &t.id,
         hover(card, trash),
         vec![
             StudioMenuItem::new(OPEN, Message::Open(t.id.clone()))
@@ -1179,6 +1180,7 @@ fn card<'a>(t: &'a Technique, vm: &'a TechniqueLibraryViewModel) -> Element<'a, 
                 .key(DELETE_KEY)
                 .danger(true),
         ],
+        vec![Named::Enter, Named::F2],
     )
 }
 

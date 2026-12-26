@@ -39,6 +39,7 @@ use crate::ui::core::theme::{alpha, bare_button, boxed, font, radius, type_scale
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::controls::{icon_button, IconButtonSize};
+use crate::ui::core::widgets::focus_ring::DELETE_KEYS;
 use crate::ui::core::widgets::material_tooltip::name_tooltip;
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_text::studio_text;
@@ -175,10 +176,6 @@ pub const DELETE: &str = "Delete\u{2026}";
 pub const RENAME_KEY: &str = "F2";
 pub const DELETE_KEY: &str = "\u{232B}";
 
-/// The keys that delete the card with the ring: ⌫, and ⌦ on a keyboard that
-/// has it.
-pub const DELETE_KEYS: [Named; 2] = [Named::Backspace, Named::Delete];
-
 /// What a card of the library's goes by when it is given the ring: the
 /// practice's or the technique's id.
 pub fn card_id(id: &str) -> iced::widget::Id {
@@ -272,6 +269,7 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .align_x(Horizontal::Right);
     with_card_menu(
+        &practice.id,
         hover(card, trash),
         vec![
             StudioMenuItem::new(RENAME, on_rename)
@@ -282,17 +280,25 @@ pub fn practice_project_card<'a, M: Clone + 'a>(
                 .key(DELETE_KEY)
                 .danger(true),
         ],
+        vec![Named::F2],
     )
 }
 
-/// A library card's `face` with its menu of `items`, which a right click
-/// anywhere on the card opens at the click (a practice's, a technique's).
+/// The `face` of a library's card, that of the practice or the technique `id`,
+/// with its menu of `items`, which a right click anywhere on the card opens at
+/// the click. The `keys` they name, ⌫ among them, are the card's from then on
+/// ([`PopupMenu::of_card`]).
 pub fn with_card_menu<'a, M: Clone + 'a>(
+    id: &str,
     face: impl Into<Element<'a, M>>,
     items: Vec<StudioMenuItem<M>>,
+    mut keys: Vec<Named>,
 ) -> Element<'a, M> {
     let menu = studio_menu(items, STUDIO_MENU_WIDTH);
-    PopupMenu::with_menu(face, menu, |m| m, Opens::AtSecondaryPress).into()
+    keys.extend(DELETE_KEYS);
+    PopupMenu::with_menu(face, menu, |m| m, Opens::AtSecondaryPress)
+        .of_card(card_id(id), keys)
+        .into()
 }
 
 /// What lies over the waveform, on a badge: a take that is loud, or runs to
