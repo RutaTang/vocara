@@ -14,8 +14,9 @@ use unicode_segmentation::UnicodeSegmentation;
 #[cfg(feature = "swash")]
 use crate::Color;
 use crate::{
-    Action, Attrs, AttrsList, BorrowedWithFontSystem, BufferLine, BufferRef, Change, ChangeItem,
-    Cursor, Drawn, Edit, FontSystem, LayoutRun, LineEnding, LineIter, Selection, Shaping,
+    letters, Action, Attrs, AttrsList, BorrowedWithFontSystem, BufferLine, BufferRef, Change,
+    ChangeItem, Cursor, Drawn, Edit, FontSystem, LayoutRun, LineEnding, LineIter, Selection,
+    Shaping,
 };
 
 /// A wrapper of [`Buffer`] for easy editing
@@ -117,6 +118,20 @@ impl<'buffer> Editor<'buffer> {
         self.pressed = other.pressed;
         self.cursor_moved = true;
         self.with_buffer_mut(|buffer| buffer.set_redraw(true));
+    }
+
+    /// vocara: draws the caret at another of its places ([`Drawn`]).
+    pub fn draw_caret(&mut self, drawn: Drawn) {
+        self.cursor.drawn = self.drawn_in_its_line(self.cursor, drawn);
+        self.with_buffer_mut(|buffer| buffer.set_redraw(true));
+    }
+
+    /// vocara: [`letters::drawn_in`] the line of `cursor`.
+    fn drawn_in_its_line(&self, cursor: Cursor, drawn: Drawn) -> Drawn {
+        self.with_buffer(|buffer| {
+            let line = buffer.lines.get(cursor.line);
+            line.map_or(drawn, |line| letters::drawn_in(line.text(), drawn))
+        })
     }
 
     /// vocara: the drags that follow go on as from a press at `cursor`,
@@ -426,9 +441,6 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             return cursor;
         }
 
-        // vocara: the place after what is put in.
-        cursor.drawn = Drawn::AsItsLine;
-
         let change_item = self.with_buffer_mut(|buffer| {
             // Save cursor for change tracking
             let start = cursor;
@@ -541,6 +553,8 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             change.items.push(change_item);
         }
 
+        // vocara: beside the last letter put in.
+        cursor.drawn = self.drawn_in_its_line(cursor, Drawn::LetterBefore);
         cursor
     }
 
@@ -655,6 +669,16 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             })
         };
         let before = place_and_text(self);
+        // vocara: beside the letter an edit leaves the caret after; or, for a
+        // letter deleted in front of it, where it was drawn.
+        let mut beside = Drawn::LetterBefore;
+        if action == Action::Delete && self.selection == Selection::None {
+            let cursor = self.cursor;
+            beside = self.with_buffer_mut(|buffer| {
+                buffer.line_layout(font_system, cursor.line);
+                buffer.drawn_at(cursor)
+            });
+        }
 
         match action {
             Action::Motion(motion) => {
@@ -958,10 +982,8 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             }
         }
 
-        // vocara: no longer where a click had it drawn, in what was another
-        // text.
         if edits && before != place_and_text(self) {
-            self.cursor.drawn = Drawn::AsItsLine;
+            self.cursor.drawn = self.drawn_in_its_line(self.cursor, beside);
         }
 
         if old_cursor != self.cursor {

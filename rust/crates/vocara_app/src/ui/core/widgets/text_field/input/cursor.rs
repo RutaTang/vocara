@@ -2,14 +2,15 @@
 //! are crate-private there), and where its caret is drawn.
 
 use iced::advanced::graphics::text::cosmic_text::Drawn;
+use iced::advanced::graphics::text::letters;
 use iced::widget::text_input::Value;
 
 /// The cursor of a [`TextInput`](super::TextInput).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Cursor {
     state: State,
-    /// Where a caret is drawn: a click names it, in a name with words of
-    /// both directions ([`Drawn`]).
+    /// Where a caret is drawn: a click or an edit names it, in a name with
+    /// words of both directions ([`Drawn`]).
     drawn: Drawn,
 }
 
@@ -70,6 +71,15 @@ impl Cursor {
     pub(super) fn put(&mut self, position: usize, drawn: Drawn) {
         self.state = State::Index(position);
         self.drawn = drawn;
+    }
+
+    /// Draws a caret beside the letter before it, as an edit that left `value`
+    /// leaves it: where that one ends, also in a word that reads the other way
+    /// than the text, whose end is not where the text goes on.
+    pub(super) fn follow(&mut self, value: &Value) {
+        if matches!(self.state, State::Index(_)) {
+            self.drawn = letters::drawn_in(&value.to_string(), Drawn::LetterBefore);
+        }
     }
 
     /// An arrow's move to `position`, which leaves the caret drawn where it

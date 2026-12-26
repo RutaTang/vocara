@@ -33,8 +33,9 @@ impl Cursor {
 /// reads the other way than its row, one place of the text is in several
 /// of what is seen: in "Hello" with a Hebrew word after it, the place
 /// between the two is after the space and at the far end of the Hebrew
-/// word. A click names the one it was made at; whatever else moves the caret
-/// leaves the first.
+/// word. A click names the one it was made at, and an edit the one of the
+/// letter it left the caret after; whatever else moves the caret leaves the
+/// first.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Drawn {
     /// Beside the letter that reads the way its line does, and where its row
@@ -43,9 +44,10 @@ pub enum Drawn {
     /// one place of the row, whatever took the caret to it.
     #[default]
     AsItsLine,
-    /// Where the letter before it ends, or its row's first starts.
+    /// Where the letter before it ends, the last one typed after an edit; or
+    /// where its row starts.
     LetterBefore,
-    /// Where the letter after it starts.
+    /// Where the letter after it starts, or its row ends.
     LetterAfter,
     /// Where its row starts or ends, for a place that is one of the two.
     RowEnd,

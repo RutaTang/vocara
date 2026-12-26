@@ -1386,8 +1386,9 @@ pub struct State {
     /// The text before the edits published since the field last saw its
     /// text change, while it waits for its owner to perform them.
     pending: Option<String>,
-    /// An undo's or a redo's caret, put back once the owner has its text in.
-    restore: Option<Snapshot<Cursor>>,
+    /// An undo's or a redo's caret, put back once the owner has its text in,
+    /// and which of its places it is drawn at.
+    restore: Option<(Snapshot<Cursor>, Drawn)>,
     /// What it published that its owner has yet to perform, and the text
     /// and caret the owner held when it published the first
     /// ([`State::ahead`]); forgotten at each frame, which comes once the
@@ -1479,12 +1480,14 @@ impl State {
     fn sync(&mut self, content: &Content) -> bool {
         let text = content.text();
         let mut restored = false;
-        if let Some(restore) = self.restore.take() {
+        if let Some((restore, drawn)) = self.restore.take() {
             if restore.text == text {
-                content.0.borrow_mut().editor.move_to(restore.cursor);
+                let editor = &mut content.0.borrow_mut().editor;
+                editor.move_to(restore.cursor);
+                editor.draw_caret(drawn);
                 restored = true;
             } else if self.pending.is_some() {
-                self.restore = Some(restore);
+                self.restore = Some((restore, drawn));
             }
         }
         match self.pending.take() {
@@ -1516,7 +1519,7 @@ impl State {
     /// outside, so it forgot every step.
     fn current(&self, content: &Content, lay_out: &dyn Fn(&Content)) -> Snapshot<Cursor> {
         match &self.restore {
-            Some(waiting) => waiting.clone(),
+            Some((waiting, _)) => waiting.clone(),
             None => self.ahead(content, lay_out),
         }
     }
@@ -1589,9 +1592,10 @@ impl State {
     /// The text and caret an undo or a redo puts back, while its owner has
     /// yet to put them in ([`State::current`]), as a content to act on.
     fn waiting(&self) -> Option<Content> {
-        self.restore.as_ref().map(|waiting| {
+        self.restore.as_ref().map(|(waiting, drawn)| {
             let mut scratch = Content::with_text(&waiting.text);
             scratch.move_to(waiting.cursor);
+            scratch.0.get_mut().editor.draw_caret(*drawn);
             scratch
         })
     }
@@ -1632,8 +1636,9 @@ impl State {
         };
         lay_out(&scratch);
         scratch.perform(action);
-        if let Some(waiting) = &mut self.restore {
+        if let Some((waiting, drawn)) = &mut self.restore {
             waiting.cursor = scratch.cursor();
+            *drawn = scratch.0.get_mut().editor.caret().drawn;
         }
         self.history.end_run();
         shell.request_redraw();
@@ -1674,7 +1679,7 @@ impl State {
             Action::Edit(Edit::Paste(Arc::new(after.text.clone()))),
             shell,
         );
-        self.restore = Some(after);
+        self.restore = Some((after, scratch.0.get_mut().editor.caret().drawn));
         // What was in hand before is in the text put back.
         self.unperformed = None;
     }
@@ -2350,7 +2355,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                                 Action::Edit(Edit::Paste(Arc::new(step.text.clone()))),
                                 shell,
                             );
-                            state.restore = Some(step);
+                            // Beside the letter before it, as an edit
+                            // leaves it.
+                            state.restore = Some((step, Drawn::LetterBefore));
                             // What was in hand is under the text put back.
                             state.unperformed = None;
                             state.schedule(true);
@@ -2385,6 +2392,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TextEditor<'_, Message> {
                         shell.request_redraw();
                     }
                     Ime::Preedit { content, selection } => {
+                        // What is composed is shown at the caret: beside the
+                        // letter before it, as it is once it is in.
+                        if !content.is_empty() && self.content.cursor().selection.is_none() {
+                            let editor = &mut self.content.0.borrow_mut().editor;
+                            editor.draw_caret(Drawn::LetterBefore);
+                        }
                         state.preedit = Some(input_method::Preedit {
                             content,
                             selection,

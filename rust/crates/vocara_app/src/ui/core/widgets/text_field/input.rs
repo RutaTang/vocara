@@ -531,7 +531,7 @@ impl<Message> toolbar::Field<Message> for Menu<'_, Message> {
                     );
                     let before = snapshot(self.value, state.cursor);
                     let mut editor = Editor::new(self.value, &mut state.cursor);
-                    editor.delete();
+                    editor.backspace();
                     shell.publish(on_input(editor.contents()));
                     edited(
                         &mut state.history,
@@ -745,7 +745,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             // read from the right ends.
                             let at = text_point(state, text_layout.bounds(), target);
                             let pressed = if state.keyboard_modifiers.shift() {
-                                let pressed = caret_of(state, &self.value);
+                                let pressed = caret_of(state.cursor, &self.value);
                                 drag_to(state, &self.value, pressed, at);
                                 pressed
                             } else {
@@ -847,7 +847,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             let pressed = if left == state.cursor {
                                 pressed
                             } else {
-                                caret_of(state, &value)
+                                caret_of(state.cursor, &value)
                             };
                             drag_to(state, &value, pressed, at);
                             state.is_dragging = Some(Drag::Select {
@@ -915,6 +915,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             if let Some(step) = step {
                                 self.value = Value::new(&step.text);
                                 state.cursor = step.cursor;
+                                state.cursor.follow(&self.value);
                                 shell.publish(on_input(step.text));
 
                                 focus.updated_at = caret::blink_from();
@@ -959,7 +960,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
 
                             let before = snapshot(&self.value, state.cursor);
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
-                            editor.delete();
+                            editor.backspace();
 
                             let message = (on_input)(editor.contents());
                             shell.publish(message);
@@ -1156,8 +1157,9 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                             }
 
                             let before = (self.value.to_string(), state.cursor);
+                            let beside = drawn_at(&state.value, state.cursor, &self.value);
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
-                            editor.delete();
+                            editor.delete(beside);
 
                             let message = (on_input)(editor.contents());
                             shell.publish(message);
@@ -1402,6 +1404,11 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer> for TextInput<'a,
                     let state = state(tree);
 
                     if state.is_focused.is_some() {
+                        // What is composed is shown at the caret: beside the
+                        // letter before it, as it is once it is in.
+                        if !content.is_empty() {
+                            state.cursor.follow(&self.value);
+                        }
                         state.preedit = Some(input_method::Preedit {
                             content: content.to_owned(),
                             selection: selection.clone(),
@@ -1978,13 +1985,19 @@ fn pointed_x(state: &State, value: &Value, at: Point) -> f32 {
 }
 
 /// The caret as the text's layout has it; `None` while letters are marked.
-fn caret_of(state: &State, value: &Value) -> Option<cosmic_text::Cursor> {
-    let cursor::State::Index(index) = state.cursor.state(value) else {
+fn caret_of(cursor: Cursor, value: &Value) -> Option<cosmic_text::Cursor> {
+    let cursor::State::Index(index) = cursor.state(value) else {
         return None;
     };
     let mut caret = cosmic_text::Cursor::new(0, byte_of(&value.to_string(), index));
-    caret.drawn = state.cursor.drawn();
+    caret.drawn = cursor.drawn();
     Some(caret)
+}
+
+/// Which of its places the caret of `cursor` is drawn at in the laid out
+/// `text`.
+fn drawn_at(text: &paragraph::Plain<Paragraph>, cursor: Cursor, value: &Value) -> Drawn {
+    caret_of(cursor, value).map_or(cursor.drawn(), |caret| text.raw().buffer().drawn_at(caret))
 }
 
 /// Marks what a drag to `at`, a point of the text, does that was `pressed`
