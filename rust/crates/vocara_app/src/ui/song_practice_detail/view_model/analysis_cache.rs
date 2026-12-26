@@ -72,6 +72,7 @@ use super::song_practice_detail_view_model::clip_heard_at;
 mod finished;
 mod job;
 
+use finished::file_at;
 pub use finished::FinishedAnalyses;
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
@@ -2229,7 +2230,7 @@ impl AnalysisCache {
             return;
         }
         let signal = self.signal();
-        let generation = self.generation_of(path);
+        let generation = self.about_to_read(path);
         match half {
             Half::Spectrogram => {
                 self.spectrogram_in_flight.insert(path.to_string(), signal);
@@ -2295,7 +2296,7 @@ impl AnalysisCache {
         // half a later caller asks for, it joins this work instead of starting
         // its own or giving up.
         let signal = self.signal();
-        let generation = self.generation_of(path);
+        let generation = self.about_to_read(path);
         self.spectrogram_in_flight.insert(path.to_string(), signal);
         self.metrics_in_flight.insert(path.to_string(), signal);
         self.spectrogram_loading.insert(path.to_string());
@@ -2367,7 +2368,7 @@ impl AnalysisCache {
         {
             return;
         }
-        let generation = self.generation_of(path);
+        let generation = self.about_to_read(path);
         self.eq_spectro_loading.insert(path.to_string());
         self.start_compute(
             JobKind::EqSpectrogram,
@@ -2431,13 +2432,12 @@ impl AnalysisCache {
             self.wait(done, Waiter { join: None, then });
             return;
         }
+        for clip in &track.clips {
+            self.about_to_read(&clip.audio_file_path);
+        }
         self.agg_in_flight.insert(track.id.clone(), key.clone());
         self.agg_loading.insert(key.clone());
         self.notify();
-        for clip in &track.clips {
-            let path = &clip.audio_file_path;
-            self.finished.analyzing(path, &self.practice_id);
-        }
         let run = self.id();
         self.agg_runs.insert(
             run,
@@ -3247,13 +3247,26 @@ impl AnalysisCache {
         self.generation_cell(path).fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Notes the file at `path` as it is before it is read, for the analyses
+    /// kept of it, and tells its generation. One that changed since it was
+    /// noted last, with nobody to say so (a sync while the page is open), is
+    /// as good as re-analyzed: what an analysis still in flight read is the
+    /// old one's, and landed as the new one's for good.
+    fn about_to_read(&mut self, path: &str) -> u64 {
+        let file = file_at(path);
+        if self.finished.is_of_another(path, file) {
+            self.evict_analysis(path, true);
+        }
+        self.finished.analyzing(path, file, &self.practice_id);
+        self.generation_of(path)
+    }
+
     /// Starts a clip compute on a worker: Dart's call into the service, whose
     /// `wanted` asks — once the gate admits it, and as it reads — whether
     /// this cache is still open, the file unchanged and still shown, so a
     /// song left with several lanes open, or a take left for another, doesn't
     /// have its analysis run for no one.
     fn start_compute(&mut self, kind: JobKind, path: &str, params: AnalysisParams, c: Compute) {
-        self.finished.analyzing(path, &self.practice_id);
         let shown_in = match kind {
             JobKind::EqSpectrogram => ShownIn::Eq(path.to_string()),
             _ => ShownIn::Clip(path.to_string()),

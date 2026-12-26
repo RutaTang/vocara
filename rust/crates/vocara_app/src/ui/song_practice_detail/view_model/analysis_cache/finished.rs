@@ -24,19 +24,22 @@ use vocara_model::util::lru_bytes_cache::{LruBytesBudget, LruBytesCache};
 
 use super::{agg_bytes, lock, metrics_bytes, spec_bytes, AnalysisCache, Derived, TakeAnalysis};
 
+/// What tells that a file is another than before: its length and when it was
+/// written. `None` with no file there.
+pub(super) type FileStamp = Option<(u64, SystemTime)>;
+
 /// A file that was analyzed.
 struct Analyzed {
     /// The practices whose pages analyzed it, or merged it into a lane.
     practices: Vec<String>,
     /// What the file was then.
-    file: Option<(u64, SystemTime)>,
+    file: FileStamp,
     /// Whether it gave less than an analysis: its lanes have a hole for it.
     failed: bool,
 }
 
-/// What tells that the file at `path` is another than before: its length and
-/// when it was written. `None` with no file there.
-fn file_at(path: &str) -> Option<(u64, SystemTime)> {
+/// The [`FileStamp`] of the file at `path`.
+pub(super) fn file_at(path: &str) -> FileStamp {
     let of = std::fs::metadata(path).ok()?;
     Some((of.len(), of.modified().ok()?))
 }
@@ -104,15 +107,18 @@ impl FinishedAnalyses {
             + self.eq_spectrograms.bytes()
     }
 
-    /// Notes that `practice`'s page is about to analyze the file at `path`, or
-    /// to merge it into a lane: before it is read, so that a change of the
-    /// file meanwhile shows. What is kept of another file there goes.
-    pub(super) fn analyzing(&self, path: &str, practice: &str) {
-        let file = file_at(path);
-        let noted = lock(&self.files).get(path).map(|of| of.file);
-        if noted.is_some_and(|noted| noted != file) {
-            self.forget(path);
-        }
+    /// Whether what is kept of the file at `path` is of another than `file`,
+    /// which is there now.
+    pub(super) fn is_of_another(&self, path: &str, file: FileStamp) -> bool {
+        lock(&self.files)
+            .get(path)
+            .is_some_and(|of| of.file != file)
+    }
+
+    /// Notes that `practice`'s page is about to analyze the `file` at `path`,
+    /// or to merge it into a lane: before it is read, so that a change of the
+    /// file meanwhile shows.
+    pub(super) fn analyzing(&self, path: &str, file: FileStamp, practice: &str) {
         let mut files = lock(&self.files);
         let of = files.entry(path.to_string()).or_insert_with(|| Analyzed {
             practices: Vec::new(),
