@@ -96,7 +96,7 @@ struct Ring {
 }
 
 thread_local! {
-    static RING: RefCell<Ring> = RefCell::new(Ring {
+    static RING: RefCell<Ring> = const { RefCell::new(Ring {
         at: At::Nothing,
         numbers: 0,
         taken: Vec::new(),
@@ -107,7 +107,7 @@ thread_local! {
         unheard: false,
         closes: false,
         navigates: true,
-    });
+    }) };
 }
 
 fn number() -> u64 {
@@ -414,6 +414,9 @@ fn toward(key: &keyboard::Key, far: bool) -> Option<Step> {
     }
 }
 
+/// What a step sends: from the values of all the [`Steps`]' axes.
+type OnChange<'a, M> = Box<dyn Fn(&[f64]) -> M + 'a>;
+
 /// A value that keys move: what a slider, a fader or a knob does with them
 /// while it has the ring. Each step is sent as a drag's moves are, and the run
 /// of them ends as a drag does, once ([`RUN_END`]).
@@ -421,7 +424,7 @@ pub struct Steps<'a, M> {
     /// The value, or the three of a handle that moves in a plane
     /// ([`Steps::plane`]).
     axes: Vec<Axis<'a>>,
-    on_change: Box<dyn Fn(&[f64]) -> M + 'a>,
+    on_change: OnChange<'a, M>,
     on_end: Option<M>,
 }
 

@@ -81,13 +81,16 @@ pub fn typed_value<'a, M: 'a>(
     })
 }
 
+/// The value a typed text is, if it is one.
+type Read<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
+
 struct TypedValue<'a, M> {
     face: Element<'a, M>,
     /// The field over it, while it is up: made of [`State`]'s text as it is
     /// laid out, which is after each view and each edit.
     field: Option<Element<'a, Edit>>,
     reading: String,
-    read: Box<dyn Fn(&str) -> Option<f64> + 'a>,
+    read: Read<'a>,
     set: Box<dyn Fn(f64) -> Vec<M> + 'a>,
     ask: Ask,
 }

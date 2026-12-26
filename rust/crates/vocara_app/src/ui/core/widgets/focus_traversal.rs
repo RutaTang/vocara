@@ -497,7 +497,7 @@ impl Located {
                 height: 0.0,
                 ..bounds
             });
-            moved = moved + view.translation;
+            moved += view.translation;
         }
         Shown {
             around: self.bounds - moved,
