@@ -174,6 +174,7 @@ pub(super) struct MemRepo {
 struct RepoState {
     stored: Option<SongPractice>,
     saves: usize,
+    loads: usize,
     /// When set, saves park on it.
     save_gate: Option<Arc<Gate>>,
     /// Every save fails.
@@ -228,7 +229,8 @@ impl SongPracticeRepository for MemRepo {
     }
 
     fn load_practice(&self, _id: &str) -> vocara_store::Result<Loaded<SongPractice>> {
-        let s = self.s();
+        let mut s = self.s();
+        s.loads += 1;
         if s.unreadable {
             return Err(store_error("unreadable"));
         }
@@ -666,6 +668,7 @@ struct GraphBindings {
 struct GraphState {
     buses: i32,
     staging: usize,
+    syncs: usize,
     /// The device events waiting to be claimed.
     events: u32,
     /// What the takes' compressors are said to take off (dB).
@@ -777,7 +780,9 @@ impl EngineBindings for GraphBindings {
     }
 
     fn tracks_begin(&self) -> Result<(), EngineError> {
-        guard(&self.s).staging = 0;
+        let mut s = guard(&self.s);
+        s.staging = 0;
+        s.syncs += 1;
         Ok(())
     }
 
@@ -5984,6 +5989,88 @@ fn a_take_says_once_that_the_backing_it_is_sung_to_has_no_audio_file() {
     sing(&mut h);
     h.send(Message::DeviceWatchTick);
     assert_eq!(h.screen.snack(), None);
+}
+
+/// A page whose backing has a file, which `change` does something to just
+/// before REC starts a take over it.
+fn sung_to_a_file(change: impl FnOnce(&std::path::Path)) -> (Harness, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("backing.wav");
+    std::fs::write(&file, "audio").expect("the backing's file");
+    let mut backing = backing();
+    backing.clips[0].audio_file_path = file.to_string_lossy().into_owned();
+    let analyze = Arc::new(|_: &str| {
+        Ok(WaveformResult {
+            peaks: vec![0.5; 4],
+            duration_ms: 1000,
+        })
+    });
+    let (mut setup, mic) = take_flow_setup(None, analyze);
+    setup.practice.accompaniment = Some(Arc::new(backing));
+    let mut h = Harness::open(setup);
+    mic.wire_quit(h.vm().recording().quit_hook());
+    h.settle();
+    change(&file);
+    sing(&mut h);
+    (h, dir)
+}
+
+/// How often the song was read, and what plays built: as often over a file
+/// that nobody touched, if nothing was done to the take.
+fn reads_and_syncs(h: &Harness) -> (usize, usize) {
+    (h.repo.s().loads, guard(&h.graph.s).syncs)
+}
+
+// Moved away just before REC: it was said once the take had landed, sung to
+// silence.
+#[test]
+fn a_take_says_that_the_backing_it_is_sung_to_has_gone() {
+    let (mut h, _dir) = sung_to_a_file(|file| std::fs::remove_file(file).expect("removed"));
+    let before = reads_and_syncs(&sung_to_a_file(|_| {}).0);
+    let shown = h.vm().practice().cloned();
+    h.send(Message::DeviceWatchTick);
+    let said = "The audio file of the backing track is missing.";
+    assert_eq!(h.screen.snack(), Some(said));
+    h.send(Message::DeviceWatchTick);
+    h.settle();
+    // The song is read again for it after the take, and not under it.
+    assert!(h.vm().is_recording(), "the take goes on");
+    assert_eq!(reads_and_syncs(&h), before);
+    assert_eq!(h.vm().practice().cloned(), shown);
+
+    next_snack(&mut h);
+    let stop = detail_transport_bar::Message::StopRecording;
+    h.send(Message::Transport(stop));
+    h.settle();
+    assert_eq!(reads_and_syncs(&h).0, before.0 + 1);
+    assert_eq!(h.vm().practice().expect("it").vocal_tracks.len(), 2);
+    assert_eq!(h.screen.snack(), None, "and not said again");
+}
+
+// What a take is sung to is not built anew under it.
+#[test]
+fn a_backing_replaced_as_a_take_starts_is_taken_in_after_it() {
+    let other = |file: &std::path::Path| std::fs::write(file, "another").expect("written");
+    let (mut h, _dir) = sung_to_a_file(other);
+    let before = reads_and_syncs(&sung_to_a_file(|_| {}).0);
+    let drawn = |h: &Harness| {
+        let backing = h.vm().practice().and_then(|p| p.accompaniment.clone());
+        !backing.expect("the backing").clips[0]
+            .waveform_peaks
+            .is_empty()
+    };
+    for _ in 0..2 {
+        h.send(Message::DeviceWatchTick);
+        h.send(Message::LookAtFiles);
+        h.settle();
+    }
+    assert!(h.vm().is_recording());
+    assert_eq!(h.screen.snack(), None, "nothing is missing");
+    assert_eq!((reads_and_syncs(&h), drawn(&h)), (before, false));
+    let stop = detail_transport_bar::Message::StopRecording;
+    h.send(Message::Transport(stop));
+    h.settle();
+    assert!(drawn(&h), "as it is now");
 }
 
 #[test]

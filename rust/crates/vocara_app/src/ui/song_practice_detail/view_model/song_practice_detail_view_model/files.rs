@@ -41,6 +41,8 @@ const STILL_WRITTEN: Duration = Duration::from_secs(1);
 pub(in super::super) struct SongFiles {
     /// Each as it was last there; `None` for one that never was.
     seen: HashMap<String, FileStamp>,
+    /// Those the last look found gone, while the song still names them.
+    gone: HashSet<String>,
     /// Those that are gone, and that reading the song again made nothing
     /// else of: not read again for.
     given_up: HashSet<String>,
@@ -55,6 +57,12 @@ pub(in super::super) struct SongFiles {
 }
 
 impl SongFiles {
+    /// Whether there is no file at a clip's `path`: the store had none to
+    /// name, or it is gone since.
+    pub(super) fn is_missing(&self, path: &str) -> bool {
+        AssetStore::asset_id_of(path).is_some() || self.gone.contains(path)
+    }
+
     /// Has the files looked at again once the song is at rest.
     pub(super) fn look_again(&mut self) {
         self.due = true;
@@ -252,6 +260,11 @@ impl SongPracticeDetailViewModel {
         let mut changed = Vec::new();
         let mut to_check = Vec::new();
         for (path, file) in files {
+            if file.is_some() {
+                known.gone.remove(&path);
+            } else if matches!(known.seen.get(&path), Some(Some(_))) {
+                known.gone.insert(path.clone());
+            }
             match (known.seen.get(&path), file) {
                 (None, _) => {
                     if perhaps_altered.contains(&path) {
@@ -275,9 +288,14 @@ impl SongPracticeDetailViewModel {
             return;
         }
         // Nothing of it is taken in while the song is being edited, saved or
-        // recorded into: looked at again then.
+        // recorded into: looked at again then. What can't be heard is said
+        // now, and what a take is sung to by the take
+        // ([`SongPracticeDetailViewModel::device_watch_tick`]).
         if !self.is_at_rest() {
             self.files.due = true;
+            if !take_in_flight(&self.recording) {
+                self.tell_missing_as_it_plays();
+            }
             return;
         }
         if !changed.is_empty() {

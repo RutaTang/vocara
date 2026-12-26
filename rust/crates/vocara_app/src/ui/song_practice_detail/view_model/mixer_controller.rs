@@ -57,7 +57,6 @@ use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
 use vocara_services::playback_engine::{BusPlayback, PlaybackEngine, TrackPlayback};
-use vocara_store::db::AssetStore;
 
 /// Whether a track is heard given its mute/solo and whether any track is
 /// soloed. Mute *always* silences a track; solo only isolates which tracks
@@ -2147,12 +2146,13 @@ impl MixerController {
     }
 
     /// The lanes the mix lets be heard past [from_ms] that lack an audio
-    /// file, each with the clips heard of it that do: the engine leaves those
-    /// out, and plays the rest.
+    /// file ([is_missing] says it of a clip's path), each with the clips heard
+    /// of it that do: the engine leaves those out, and plays the rest.
     pub fn lanes_without_audio(
         &self,
         host: &dyn MixerHost,
         from_ms: i64,
+        is_missing: impl Fn(&str) -> bool,
     ) -> Vec<(Arc<AudioTrack>, usize)> {
         let solo = self.resolve_solo(host);
         let mut lanes = Vec::new();
@@ -2165,9 +2165,8 @@ impl MixerController {
                 .into_iter()
                 .filter(|(p, _)| p.duration_ms <= 0 || p.start_ms + p.duration_ms > from_ms)
                 .map(|(_, clip)| clip);
-            // What a clip whose file isn't there has for its path.
-            let missing = heard.filter(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some());
-            let files: HashSet<&str> = missing.map(|c| c.audio_file_path.as_str()).collect();
+            let paths = heard.map(|c| c.audio_file_path.as_str());
+            let files: HashSet<&str> = paths.filter(|path| is_missing(path)).collect();
             let files = files.len();
             if files > 0 {
                 lanes.push((t, files));

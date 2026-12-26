@@ -391,6 +391,25 @@ fn a_change_found_during_an_edit_is_taken_in_after_it() {
     );
 }
 
+// It was said once the fader was let go.
+#[test]
+fn a_file_gone_during_an_edit_is_said_to_be_as_it_plays() {
+    let (o, mut s) = Open::new();
+    let take = o.take.clone();
+    s.act(|vm| vm.toggle_play());
+    s.act(|vm| vm.mixer_do(|m, h| m.set_track_volume_live(h, &take, 0.5)));
+    std::fs::remove_file(&o.backing).expect("removed");
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    let gone = ["The audio file of the backing track is missing."];
+    assert_eq!(s.toasts, gone);
+    s.act(|vm| vm.mixer_do(|m, _| m.commit_track_volume()));
+    s.settle();
+    s.act(|vm| vm.toggle_play());
+    s.act(|vm| vm.toggle_play());
+    assert_eq!(s.toasts, gone, "once");
+}
+
 // The song deleted on another device meanwhile can't be read for its files:
 // it is not asked for again and again.
 #[test]
