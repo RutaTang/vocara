@@ -558,9 +558,109 @@ def frameCountsJson : String :=
   jarr (sizes.flatMap fun n => [(2048, 512), (1024, 256), (4096, 512)].map fun (fft, hop) =>
     jnats [n, fft, hop, frameCount fft hop n])
 
+/-! ## Mixer -/
+
+section Mixes
+open Vocara.Mixer
+
+def jout (o : Option Nat) : String := toString ((o.map Int.ofNat).getD (-1))
+def jsends (l : List Send) : String := jarr (l.map fun s => jints [s.to, s.level])
+def jbus (b : Bus) : String := jarr [toString b.id, jbool b.soloed, jout b.output, jsends b.sends]
+def jtrack (t : Track) : String :=
+  jarr [toString t.id, jbool t.soloed, jout t.output, jsends t.sends]
+
+/-- An output and sends to buses `0..n-1`, one of them not there, some sends
+off or a decibel above it. -/
+def routing (h n : Nat) : Option Nat × List Send :=
+  (if h % 5 < 2 then none else some (h / 5 % (n + 1)),
+   (draws h (h / 60 % 3)).map fun y =>
+     ⟨y % (n + 1), [0, -6, -119, -120].getD (y / 11 % 4) 0⟩)
+
+/-- Mixes of up to six buses, some with loops, some with an id twice; about
+one source in eight soloed. -/
+def mixes : List (List Track × List Bus) :=
+  [([], []), ([⟨0, true, none, []⟩], []), ([⟨0, false, none, []⟩], [⟨0, true, none, []⟩]),
+   ([⟨0, false, some 0, []⟩, ⟨1, false, none, []⟩], [⟨0, true, some 0, [⟨0, 0⟩]⟩]),
+   ([⟨0, true, some 0, []⟩, ⟨1, false, some 1, []⟩],
+     [⟨0, false, some 1, []⟩, ⟨1, false, none, [⟨0, 0⟩]⟩])] ++
+  (nums 113 300).map fun x =>
+    let h := x / 2 ^ 33
+    let n := h % 7
+    let source := fun (i y : Nat) =>
+      let r := routing (y / 8) n
+      (i, y % 8 == 0, r.1, r.2)
+    let of := fun (seed count : Nat) => (List.range count).zip (draws seed count)
+    ((of (x + 1) (h / 7 % 5)).map fun (i, y) =>
+        let (i, s, o, l) := source i y; ⟨i, s, o, l⟩,
+     (of (x + 2) n).map fun (i, y) =>
+        let (i, s, o, l) := source i y
+        -- Now and then the id of the bus before.
+        ⟨if y / 3 % 40 = 0 then i - 1 else i, s, o, l⟩)
+
+def soloJson : String :=
+  jarr (mixes.map fun (tracks, buses) =>
+    let solo := resolveSolo tracks buses
+    let ids := List.range 8
+    jobj [("tracks", jarr (tracks.map jtrack)), ("buses", jarr (buses.map jbus)),
+      ("any", jbool solo.anySolo), ("tracks_in", jnats (ids.filter solo.trackIn)),
+      ("buses_in", jnats (ids.filter solo.busIn)),
+      ("loops", jarr (ids.map fun a => jnats (ids.filter (wouldCycle buses a))))])
+
+/-- An edit of the buses there are, mostly: `fresh` is a new one's id. -/
+def editOf (buses : List Bus) (fresh h : Nat) : Edit :=
+  let pick := fun (y : Nat) => ((buses.map (·.id))[y % (buses.length + 1)]?).getD 99
+  let bus := pick (h / 16)
+  let to := pick (h / 160)
+  -- Of the buses with sends, one, and mostly a send it has.
+  let sending := buses.filter (!·.sends.isEmpty)
+  let from' := sending[h / 16 % (sending.length + 1)]?
+  let slot := h / 1600 % ((from'.map (·.sends.length)).getD 0 + 1)
+  let sender := (from'.map (·.id)).getD bus
+  match h % 16 with
+  | 0 | 1 => .create fresh
+  | 2 => .duplicate bus fresh
+  | 3 => .delete bus
+  | 4 => .output bus none
+  | 5 | 6 | 7 | 8 => .output bus (some to)
+  | 9 => .removeSend sender slot
+  | 10 | 11 => .retarget sender slot to
+  | _ => .addSend bus to
+
+def jedit : Edit → String
+  | .output bus to => jarr [jstr "output", toString bus, jout to]
+  | .addSend bus to => jarr [jstr "add_send", toString bus, toString to]
+  | .retarget bus slot to => jarr [jstr "retarget", toString bus, toString slot, toString to]
+  | .removeSend bus slot => jarr [jstr "remove_send", toString bus, toString slot]
+  | .create new => jarr [jstr "create", toString new]
+  | .duplicate bus copy => jarr [jstr "duplicate", toString bus, toString copy]
+  | .delete bus => jarr [jstr "delete", toString bus]
+
+/-- Edits one after another from no bus on: each edit, whether it is made, and
+the buses after it. -/
+def session (edits : List (List Bus → Nat → Edit)) : String :=
+  let steps := edits.foldl (init := (([] : List Bus), 0, ([] : List String)))
+    fun (buses, fresh, out) edit =>
+      let e := edit buses fresh
+      let next := e.run buses
+      let after := next.getD buses
+      (after, fresh + 1, jarr [jedit e, jbool next.isSome, jarr (after.map jbus)] :: out)
+  jarr steps.2.2.reverse
+
+def editsJson : String :=
+  -- As many sends as a bus takes, one more, and the way back.
+  let full := ([0, 1, 2, 3, 4, 5].map .create) ++ ([1, 2, 3, 4, 5].map (.addSend 0)) ++
+    [.output 0 (some 5), .retarget 0 3 5, .output 5 (some 0), .addSend 4 0, .removeSend 0 3,
+     .output 4 (some 0), .output 0 (some 2), .output 3 (some 3), .addSend 0 5]
+  jarr (session (full.map fun e _ _ => e) ::
+    (nums 127 36).map fun x => session ((draws x 40).map fun h buses fresh =>
+      if fresh < 3 then .create fresh else editOf buses fresh h))
+
+end Mixes
+
 def files : List (String × String) :=
   [("lanes.json", lanesJson), ("lanes_merged.json", mergedJson),
-   ("lanes_frame_counts.json", frameCountsJson)]
+   ("lanes_frame_counts.json", frameCountsJson), ("mixer_solo.json", soloJson),
+   ("mixer_edits.json", editsJson)]
 
 end Heard
 

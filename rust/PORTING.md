@@ -519,6 +519,9 @@ the proofs are about the code that ships, not a lookalike. Targets:
 - What a lane plays: at every moment the topmost of its clips there, from
   where it lies in its file, faded only where it is cut; and its merged
   analysis shows that clip.
+- The mixer's routing: a solo leaves the soloed sources, what feeds a soloed
+  bus and the whole way of both to the master, and no routing edit makes a
+  bus feed itself.
 
 `verification/README.md` lists each module, its theorems and its replay.
 
