@@ -347,19 +347,21 @@ fn tab_bar<'a>(open: bool, tab: DockTab, shows_live: bool, live: bool) -> Elemen
     .align_y(Vertical::Center)
     .padding(Padding::from([0, 8]))
     .height(TAB_BAR_HEIGHT);
-    if shows_live {
-        bar = bar
-            .push(voiceprint::source_toggle(live).map(Message::Voiceprint))
-            .push(
-                container(
-                    container(Space::new())
-                        .width(1)
-                        .height(14)
-                        .style(fill(Studio::BORDER_STRONG)),
-                )
-                .padding(Padding::from([0, 8])),
-            );
-    }
+    // Nothing in its place on the other tabs, so that Mixer and the chevron
+    // keep theirs in the row: the ring stays on them as a key switches the tab.
+    let live: Element<'a, Message> = if shows_live {
+        let toggle = voiceprint::source_toggle(live).map(Message::Voiceprint);
+        let divider = container(Space::new())
+            .width(1)
+            .height(14)
+            .style(fill(Studio::BORDER_STRONG));
+        row![toggle, container(divider).padding(Padding::from([0, 8]))]
+            .align_y(Vertical::Center)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    bar = bar.push(live);
     // Right: Mixer, apart from the analysis tabs, then the chevron. The
     // Mixer tab shows the mixer, or hides it while it is the open tab, and
     // says which, as the chevron does: it read "Show mixer" over the mixer
