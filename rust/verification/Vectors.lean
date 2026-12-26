@@ -657,10 +657,132 @@ def editsJson : String :=
 
 end Mixes
 
+/-! ## Split -/
+
+section Splits
+open Vocara.Split
+
+/-- Frames told apart: of file `k`, from its first. -/
+def frame (file i : Nat) : Nat := file * 100000 + i
+
+/-- Frames in runs `[file, its first frame here, frames]`. -/
+def runs (frames : List Nat) : List (Nat × Nat) :=
+  (frames.foldl (init := ([] : List (Nat × Nat))) fun acc f =>
+    match acc with
+    | (first, n) :: rest => if f = first + n then (first, n + 1) :: rest else (f, 1) :: acc
+    | [] => [(f, 1)]).reverse
+
+def jclips (lane : List (Clip Nat)) : String :=
+  jarr (lane.map fun c => jarr [toString c.start, toString c.dur,
+    jarr ((runs c.frames).map fun (f, n) => jnats [f / 100000, f % 100000, n])])
+
+def jmarks (marks : List Mark) : String :=
+  jarr (marks.map fun m => jints [m.id, m.pos, m.stop.getD (-1)])
+
+/-- A lane of clips `(start_ms, frames)` of files numbered from `file` on. -/
+def laneOf (q file : Nat) (clips : List (Nat × Nat)) : List (Clip Nat) :=
+  ((List.range clips.length).zip clips).map fun (i, start, n) =>
+    ⟨file + i, start, measure q n, (List.range n).map (frame (file + i))⟩
+
+/-- Clips on a grid of 25 ms, so that many begin or end as others do; some a
+few milliseconds beside it, and most not a whole number of milliseconds long. -/
+def clipsOf (seed count longest : Nat) : List (Nat × Nat) :=
+  (draws seed count).map fun h =>
+    let beside := fun (y : Nat) => [0, 0, 0, 1, 7, 12].getD (y % 6) 0
+    (h % 30 * 25 + beside (h / 30),
+      4 * ((h / 180 % longest + 1) * 25 + beside (h / 180 / longest)) + h / 97 % 4 - 2)
+
+/-- Lanes, where the playhead stands, and marks: four frames a millisecond. -/
+def splitCases : List (List (Nat × Nat) × Nat × List Mark) :=
+  let whole := (0, 1600)
+  [([], 100, []), ([whole], 0, []), ([whole], 150, []), ([whole], 151, []), ([whole], 249, []),
+   ([whole], 250, []), ([whole], 400, []), ([whole, (200, 200)], 200, []),
+   ([whole, (200, 200)], 193, []), ([whole, (200, 200)], 192, []), ([whole, (200, 200)], 250, []),
+   ([(0, 400), (200, 400)], 150, [⟨0, 90, some 250⟩, ⟨1, 150, none⟩, ⟨2, 149, some 400⟩]),
+   ([(0, 800), (200, 800)], 200, []), ([(0, 800), (200, 800), (10, 1500)], 200, []),
+   ([whole, whole, whole], 200, []), ([(100, 400), (0, 4000)], 105, [])] ++
+  (nums 131 220).map fun x =>
+    let h := x / 2 ^ 33
+    let long := 500 + h / 2100 % 500
+    let clips := (h / 7 % 300, 4 * long) :: clipsOf (x + 1) (h % 5) 20
+    -- Near where a clip begins or ends, or well inside the first.
+    let edges := clips.flatMap fun (start, n) => [start, start + n / 4]
+    let near := edges.getD (h / 5 % edges.length) 0 + h / 50 % 17 - 8
+    let playhead := if h / 3 % 3 = 0 then near else h / 7 % 300 + 160 + h / 11 % (long - 320)
+    let marks := (draws (x + 2) (h % 4)).map fun y =>
+      let pos := if y % 2 = 0 then playhead + y / 2 % 41 - 20 else y / 2 % 1000
+      (pos, if y / 97 % 2 = 0 then none else some (Int.ofNat (pos + 120 + y / 194 % 500)))
+    (clips, playhead, ((List.range marks.length).zip marks).map fun (i, pos, stop) =>
+      ⟨i, pos, stop⟩)
+
+def splitJson : String :=
+  jarr (splitCases.map fun (clips, playhead, marks) =>
+    let lane := laneOf 4 0 clips
+    let given := [("clips", jarr (clips.map fun (s, n) => jnats [s, n])),
+      ("playhead", toString playhead), ("marks", jmarks marks)]
+    match splitAt lane playhead, splitLane 4 lane playhead with
+    | some at', some (first, second) =>
+      let (firstMarks, secondMarks) := splitMarks at' marks
+      jobj (given ++ [("at", toString at'), ("first", jclips first), ("second", jclips second),
+        ("first_marks", jmarks firstMarks), ("second_marks", jmarks secondMarks),
+        ("merged", jclips ((mergeLanes 4 first second).getD [])),
+        ("merged_marks", jmarks (mergeMarks firstMarks secondMarks))])
+    | _, _ => jobj (given ++ [("at", "null")]))
+
+/-- Two takes, one over the other, of clips that touch, abut a little apart or
+overlap; `merged` is null where the merge is refused. -/
+def mergeJson : String :=
+  let made := (nums 137 260).map fun x =>
+    let h := x / 2 ^ 33
+    -- Clips one after another, each dealt to one of the takes.
+    let clips := (draws x (h % 5 + 2)).foldl (init := (h / 5 % 60, ([] : List (Nat × Nat × Bool))))
+      fun (at', acc) y =>
+        let n := 4 * (y % 200 + 1) + [0, 0, 1, 2, 3].getD (y / 200 % 5) 0
+        let apart := [0, 0, 0, 0, 0, 1, 20, 21, 300].getD (y / 1000 % 9) 0
+        (at' + n / 4 + apart - (if y / 9000 % 25 = 0 then 1 else 0),
+          (at', n, y / 90000 % 2 == 0) :: acc)
+    let upper := clips.2.filterMap fun (s, n, up) => if up then some (s, n) else none
+    let lower := clips.2.filterMap fun (s, n, up) => if up then none else some (s, n)
+    -- Either, or both, stacked the other way.
+    (if h / 300 % 2 = 0 then upper else upper.reverse,
+     if h / 600 % 3 = 0 then lower else lower.reverse)
+  let edges := [([], [(0, 400)]), ([(0, 400)], []), ([(0, 400)], [(100, 400)]),
+    ([(0, 400)], [(99, 400)]), ([(0, 400), (0, 400)], [(100, 400), (100, 800)]),
+    ([(0, 400), (0, 400)], [(100, 400)]), ([(100, 400)], [(0, 400)]),
+    ([(100, 400), (0, 402)], [(101, 40), (200, 400)]),
+    -- Two that touch, stacked the one way above and the other below.
+    ([(0, 400), (300, 400)], [(400, 400), (100, 400)])]
+  jarr ((edges ++ made).map fun (upper, lower) =>
+    let (u, l) := (laneOf 4 0 upper, laneOf 4 10 lower)
+    jobj [("upper", jarr (upper.map fun (s, n) => jnats [s, n])),
+      ("lower", jarr (lower.map fun (s, n) => jnats [s, n])),
+      ("merged", ((mergeLanes 4 u l).map jclips).getD "null")])
+
+/-- `[frames a millisecond, frames, ms, the first half's, the second's, those
+left with the head trimmed, whether a second file `ms` later splices]`; a file
+too short to split has halves of -1. -/
+def wavJson : String :=
+  let edges := [1, 8, 48].flatMap fun q =>
+    [0, 1, 2, 3, 4, q, 2 * q, 5 * q + 1, 100 * q].flatMap fun n =>
+      [-5, 0, 1, 2, 3, 5, 99, 100, 101, 3600000].map fun ms => (q, n, ms)
+  let made := (nums 139 120).map fun x =>
+    let h := x / 2 ^ 33
+    let q := [1, 8, 48].getD (h % 3) 1
+    let n := h / 3 % 4000
+    (q, n, Int.ofNat (h / 12000 % (n / q + 3)))
+  jarr ((edges ++ made).map fun (q, n, ms) =>
+    let file := List.range n
+    let (a, b) := ((splitFrames q file ms).map fun (a, b) =>
+      (Int.ofNat a.length, Int.ofNat b.length)).getD (-1, -1)
+    jints [q, n, ms, a, b, (trimHead q file ms).length, if splices q file ms then 1 else 0])
+
+end Splits
+
 def files : List (String × String) :=
   [("lanes.json", lanesJson), ("lanes_merged.json", mergedJson),
    ("lanes_frame_counts.json", frameCountsJson), ("mixer_solo.json", soloJson),
-   ("mixer_edits.json", editsJson)]
+   ("mixer_edits.json", editsJson), ("split.json", splitJson), ("split_merge.json", mergeJson),
+   ("split_wav.json", wavJson)]
 
 end Heard
 

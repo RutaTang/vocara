@@ -522,6 +522,8 @@ the proofs are about the code that ships, not a lookalike. Targets:
 - The mixer's routing: a solo leaves the soloed sources, what feeds a soloed
   bus and the whole way of both to the master, and no routing edit makes a
   bus feed itself.
+- A take split and merged: nothing heard changes, no frame, note or marker is
+  lost or doubled.
 
 `verification/README.md` lists each module, its theorems and its replay.
 

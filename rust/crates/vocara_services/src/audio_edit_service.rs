@@ -1009,6 +1009,23 @@ impl AudioEdits for AudioEditService {
 mod tests {
     use super::*;
 
+    /// The Lean model of a split and a trim counts in whole numbers
+    /// (`verification/VocaraVerify/Split.lean`): at a rate of whole frames a
+    /// millisecond this is `frames_at` exactly, and at another a nearest
+    /// frame, at every millisecond of the longest take there is.
+    #[test]
+    fn frames_at_is_the_whole_number_the_verified_model_counts() {
+        for ms in 0..=3_600_000 {
+            for per_ms in [8, 16, 32, 48, 96] {
+                assert_eq!(frames_at(ms, per_ms * 1000), per_ms * ms, "{ms} ms");
+            }
+            for rate in [22_050, 44_100, 88_200] {
+                let off = 1000 * frames_at(ms, rate) - rate * ms;
+                assert!(off.abs() <= 500, "{ms} ms at {rate}");
+            }
+        }
+    }
+
     #[test]
     fn a_fmt_u16_out_of_range_reads_minus_one() {
         assert_eq!(fmt_u16(&[1, 2], 0), 0x0201);
