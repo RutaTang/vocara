@@ -80,6 +80,7 @@ use crate::ui::core::theme::{alpha, boxed, faded, fill, font, type_scale, Studio
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{tab, tab_strip, view_toggle, TabSize};
 use crate::ui::core::widgets::fading_scrollbar::{self, scrollable};
+use crate::ui::core::widgets::focus_ring::control;
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon, Glyph};
 use crate::ui::core::widgets::material_tooltip::material_tooltip;
@@ -246,7 +247,9 @@ pub enum MarkerBox {
 
 /// `_marker`: the box of a marker from `start_ms` (to `end_ms` for a
 /// range) on a lane `width` wide, or `None` when it lies wholly outside the
-/// view (beyond a 20 px margin).
+/// view: ended 20 px before it (a pill has a width of its own), or begins
+/// where it ends (placed there, it showed nothing, and yet the keyboard's
+/// ring went to it, and Space opened it).
 pub fn marker_box(
     start_ms: i64,
     end_ms: Option<i64>,
@@ -258,7 +261,7 @@ pub fn marker_box(
         Some(end) if end > start_ms => {
             let xs = lane_x_of(start_ms, dur, view_start, width);
             let xe = lane_x_of(end, dur, view_start, width);
-            if xe < -20.0 || xs > width + 20.0 {
+            if xe < -20.0 || xs >= width {
                 return None;
             }
             let left = clamp_f64(xs, 0.0, width.max(0.0));
@@ -269,7 +272,7 @@ pub fn marker_box(
         }
         _ => {
             let x = lane_x_of(start_ms, dur, view_start, width);
-            if x < -20.0 || x > width + 20.0 {
+            if x < -20.0 || x > width {
                 return None;
             }
             Some(MarkerBox::Point { left: x })
@@ -2187,6 +2190,16 @@ impl Lane {
         }
     }
 
+    /// What the chip of the marker `id` is called (`focus_ring::Stop::named`),
+    /// a cluster's by its first: another one's has its place in the lane once
+    /// it has left the view, and the keyboard's ring went on to that.
+    fn chip(self, id: &str) -> String {
+        match self {
+            Lane::Notes => format!("note chip {id}"),
+            Lane::Technique => format!("technique chip {id}"),
+        }
+    }
+
     /// A tap on a cluster of `ids`.
     fn cluster(self, ids: Vec<String>) -> Message {
         match self {
@@ -2498,7 +2511,7 @@ fn marker_lane<'a>(
                 left,
                 whole,
                 bar: None,
-                label,
+                label: control(label).named(lane.chip(&first.id)).into(),
                 tip,
             });
         }
@@ -2511,11 +2524,13 @@ fn marker_lane<'a>(
             }
             let style = styled(it);
             let (label, tip) = tipped(it, range_label(style, &it.label, it.reports()));
+            let name = lane.chip(&it.id);
+            let bar = control(range_bar(style, it.reports())).named(format!("{name}'s bar"));
             chips.push(Chip {
                 left,
                 whole: false,
-                bar: Some((width, range_bar(style, it.reports()))),
-                label,
+                bar: Some((width, bar.into())),
+                label: control(label).named(name).into(),
                 tip,
             });
         }
