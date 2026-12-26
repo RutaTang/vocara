@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
-use crate::self_update::files::clear_finished_swaps;
+use crate::self_update::{ensure_upgrade, files::clear_finished_swaps};
 
 fn identity(identifier: &str, team: &str) -> SigningIdentity {
     SigningIdentity {
@@ -1257,4 +1257,238 @@ fn a_swap_called_off_ends_its_helper_and_leaves_nothing() {
     assert_eq!((fx.beside(), fx.noted()), (vec![], false));
     assert!(!fx.staging.exists());
     assert_eq!((fx.failure(), fx.opened()), (None, String::new()));
+}
+
+/// The vectors of an update that the Lean model computed
+/// (`verification/vectors/replace_app.json`, theorems in
+/// `verification/VocaraVerify/Replace.lean`).
+fn lean_vectors(what: &str) -> Vec<serde_json::Value> {
+    let path = format!(
+        "{}/../../verification/vectors/replace_app.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    all[what].as_array().unwrap().clone()
+}
+
+/// The folder that the app is installed in and the one of the updates, as
+/// the model has them.
+struct Folder {
+    dir: tempfile::TempDir,
+    updates: PathBuf,
+    places: SwapPlaces,
+}
+
+impl Folder {
+    /// [code] is how the model writes it: the app, the new version and the
+    /// previous one beside it, the note, the staged one.
+    fn new(code: &str) -> Folder {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path().join("updates");
+        let target = dir.path().join("Applications/vocara.app");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&updates).unwrap();
+        let folder = Folder {
+            places: SwapPlaces::of(&updates, "1-0", target),
+            updates,
+            dir,
+        };
+        for (path, body) in folder.bodies().into_iter().zip(code.chars()) {
+            if body == '-' {
+                continue;
+            }
+            std::fs::create_dir_all(path.join("Contents")).unwrap();
+            let version = match body {
+                'o' => "old",
+                'n' => "new",
+                _ => continue,
+            };
+            std::fs::write(path.join("Contents/version"), version).unwrap();
+        }
+        if &code[3..4] == "+" {
+            let target = folder.places.target.as_os_str().as_bytes();
+            std::fs::write(folder.updates.join("swap-1-0"), target).unwrap();
+        }
+        if &code[4..] == "+" {
+            std::fs::create_dir(folder.staging()).unwrap();
+        }
+        assert_eq!(folder.code(), code);
+        folder
+    }
+
+    fn bodies(&self) -> [&Path; 3] {
+        [&self.places.target, &self.places.new, &self.places.previous]
+    }
+
+    fn staging(&self) -> PathBuf {
+        self.updates.join("stage-1-0")
+    }
+
+    fn code(&self) -> String {
+        let body = |path: &Path| match version_of(path).as_deref() {
+            Some("old") => 'o',
+            Some("new") => 'n',
+            None if path.exists() => 'h',
+            None => '-',
+            other => panic!("{other:?}"),
+        };
+        let there = |path: PathBuf| if path.exists() { '+' } else { '-' };
+        let mut code: String = self.bodies().map(body).iter().collect();
+        code.push(there(self.updates.join("swap-1-0")));
+        code.push(there(self.staging()));
+        code
+    }
+
+    fn clear(&self, flushes: bool) {
+        let drive = Drive {
+            fails_entries: !flushes,
+            ..Drive::default()
+        };
+        clear_finished_swaps(&self.updates, &drive);
+    }
+}
+
+/// Stand-ins for `mv`, `rm` and the installed app's binary that do the
+/// same, count what was done, and end the helper after as many steps as the
+/// file `end-after` says. They run in the folder of the case.
+struct Tools {
+    dir: tempfile::TempDir,
+}
+
+impl Tools {
+    fn new() -> Tools {
+        let tools = Tools {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let step = "echo done >> steps\n\
+                    [ \"$(grep -c done steps)\" -ne \"$(cat end-after)\" ] || kill -9 $PPID\n";
+        write_script(
+            &tools.path("mv"),
+            &format!(
+                "case \"$1 $2\" in *' '*.bak-1-0) step=aside;; *.bak-1-0' '*) step=back;; \
+                 *) step=in;; esac\n\
+                 [ ! -e \"no-$step\" ] && /bin/mv \"$1\" \"$2\" || exit 1\n{step}"
+            ),
+        );
+        write_script(
+            &tools.path("rm"),
+            &format!("/bin/rm \"$@\" || exit 1\n{step}"),
+        );
+        write_script(
+            &tools.path("binary"),
+            &format!(
+                "[ \"$1\" = --exchange-with ] || exit 9\n\
+                 if [ -e exchanges ]; then\n\
+                 /bin/mv \"${{2%.new-1-0}}\" \"$2.x\" && /bin/mv \"$2\" \"${{2%.new-1-0}}\" && \
+                 /bin/mv \"$2.x\" \"$2\" || exit 9\n{step}fi\n\
+                 exit \"$(cat status)\""
+            ),
+        );
+        tools
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The helper's script on [folder], which goes as [case] says, ended
+    /// after [end_after] of its steps.
+    fn run(&self, folder: &Folder, case: &serde_json::Value, end_after: usize) {
+        let root = folder.dir.path();
+        std::fs::write(root.join("end-after"), end_after.to_string()).unwrap();
+        std::fs::write(root.join("status"), case["status"].to_string()).unwrap();
+        for (file, there) in [
+            ("exchanges", case["exchanged"] == true),
+            ("no-aside", case["aside"] == false),
+            ("no-in", case["in"] == false),
+            ("no-back", case["back"] == false),
+        ] {
+            if there {
+                std::fs::write(root.join(file), "").unwrap();
+            }
+        }
+        let quits = case["quits"] == true;
+        let script = swap_script(&SwapPlan {
+            pid: if quits { exited() } else { std::process::id() },
+            staging: &folder.staging(),
+            places: &folder.places,
+            exe: &self.path("binary"),
+            log: &folder.updates.join(INSTALL_LOG),
+            failed_marker: &folder.updates.join(INSTALL_FAILED_MARKER),
+            opener: Path::new("/usr/bin/true"),
+            wait_ticks: if quits { 100 } else { 1 },
+        });
+        let mut script = script.into_string().unwrap();
+        for tool in ["mv", "rm"] {
+            let real = format!("/bin/{tool} ");
+            assert!(script.contains(&real));
+            script = script.replace(&real, &format!("{} ", self.path(tool).display()));
+        }
+        let helper = Command::new("/bin/bash")
+            .args(["-c", &script])
+            .current_dir(root)
+            .spawn()
+            .unwrap();
+        ended(helper);
+    }
+}
+
+/// The helper's real script, ended after each of its steps, leaves what the
+/// proved model says; the launch after it clears away what that says, and
+/// nothing while the staged app is there or the drive fails to flush.
+#[test]
+fn the_swap_script_goes_as_the_lean_model_says_wherever_it_ends() {
+    let tools = Tools::new();
+    for case in lean_vectors("scripts") {
+        let states = case["states"].as_array().unwrap();
+        for (i, state) in states.iter().enumerate() {
+            let folder = Folder::new("on-++");
+            tools.run(&folder, &case, i + 1);
+            assert_eq!(folder.code(), *state, "after step {}: {case}", i + 1);
+
+            folder.clear(true);
+            if folder.staging().exists() {
+                assert_eq!(folder.code(), *state, "the staged app is there: {case}");
+                std::fs::remove_dir(folder.staging()).unwrap();
+            }
+            let folder = Folder::new(&folder.code());
+            folder.clear(false);
+            folder.clear(true);
+            assert_eq!(folder.code(), case["cleared"][i], "{case}");
+        }
+        // And by itself.
+        let folder = Folder::new("on-++");
+        tools.run(&folder, &case, 0);
+        assert_eq!(folder.code(), *states.last().unwrap(), "{case}");
+    }
+}
+
+#[test]
+fn what_an_update_left_is_cleared_away_as_the_lean_model_says() {
+    let cases = lean_vectors("clearings");
+    assert_eq!(cases.len(), 3 * 4 * 4 * 2 * 2 * 2);
+    for case in cases {
+        let folder = Folder::new(case[0].as_str().unwrap());
+        folder.clear(case[1] == true);
+        assert_eq!(folder.code(), case[2], "{case}");
+    }
+}
+
+#[test]
+fn an_update_is_accepted_and_exchanged_as_the_lean_model_says() {
+    for case in lean_vectors("upgrades") {
+        let accepted = ensure_upgrade(case[0].as_str().unwrap(), case[1].as_str().unwrap());
+        assert_eq!(accepted.ok().as_deref(), case[2].as_str(), "{case}");
+    }
+    for case in lean_vectors("exchanges") {
+        let folder = Folder::new("on-++");
+        let exe = folder.places.target.join("Contents/MacOS/vocara");
+        let made = exchange_with(&exe, &folder.places.new, &|_, _| {
+            (case[0] == true).then_some(()).ok_or("no".to_string())
+        });
+        let after = if case[1] == true { "no-++" } else { "on-++" };
+        assert_eq!(folder.code(), after, "{case}");
+        assert_eq!(made.is_ok(), case[2] == 0, "{case}");
+    }
 }

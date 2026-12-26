@@ -14,3 +14,6 @@ import VocaraVerify.Lanes
 import VocaraVerify.Mixer
 import VocaraVerify.Split
 import VocaraVerify.Shares
+import VocaraVerify.Sweep
+import VocaraVerify.Replace
+import VocaraVerify.Recording

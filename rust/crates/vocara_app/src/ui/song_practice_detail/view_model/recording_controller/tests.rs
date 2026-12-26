@@ -43,6 +43,8 @@ use vocara_services::waveform_service::WaveformResult;
 use super::*;
 use crate::util::busy_gate::BusyGate;
 
+mod lean_vectors;
+
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
@@ -1414,6 +1416,84 @@ fn exception_path_aba_take_a_throwing_after_a_stop_and_b_arm_must_not_stop_take_
     s.complete_resync(1, Ok(()));
     s.await_start(b);
     s.stop_and_wait();
+}
+
+/// Take A parked on its resync across its own stop, resumed while take B,
+/// which REC made a new take for, opens the microphone.
+fn parked_across_a_stop_into_the_next_arm() -> (Screen, Option<RecordingOp>, Arc<Gate>) {
+    let f = finalizer();
+    let ready = Gate::new();
+    ready.open();
+    let mic = FakeMic::arming(&f, &ready);
+    let mut s = Screen::flow(Opts::new(&f).mic(&mic), true);
+    s.auto_resync = false;
+    s.host.selected = Some("take1".to_string());
+    let a = s.start();
+    assert!(s.pump_until(|s| s.parked_resyncs() == 1));
+    s.stop_and_wait();
+
+    *guard(&ready.open) = false;
+    s.host.selected = Some("acc".to_string());
+    let b = s.start();
+    assert!(s.pump_until(|s| s.c.holds_start_position()));
+    s.complete_resync(0, Ok(()));
+    s.await_start(a);
+    (s, b, ready)
+}
+
+#[test]
+fn a_take_parked_across_a_stop_leaves_the_new_take_of_the_next_one_alone() {
+    // A's continuation, on finding its take stopped, dropped "the" empty take
+    // there was: B's by then, which recorded into a lane that was gone.
+    let (mut s, b, ready) = parked_across_a_stop_into_the_next_arm();
+    assert!(s.discarded.is_empty(), "{:?}", s.discarded);
+    assert!(!s.c.is_cancelling_start());
+    ready.open();
+    assert!(s.pump_until(|s| s.parked_resyncs() == 2));
+    s.complete_resync(1, Ok(()));
+    s.await_start(b);
+    s.stop_and_wait();
+    assert_eq!(
+        Host::clips_of(&s.host.stored, "fresh"),
+        1,
+        "in its own take"
+    );
+}
+
+#[test]
+fn a_quit_waits_for_a_start_that_a_take_parked_across_a_stop_resumed_in() {
+    // A's end said for B, too, that there was nothing to wait for: the quit
+    // went on, and B's empty "Take 2" stayed in the song.
+    let (mut s, b, ready) = parked_across_a_stop_into_the_next_arm();
+    let quit = s.quit();
+    assert!(s.pump_until(|s| s.c.is_cancelling_start()));
+    s.pump_for(ms(50));
+    assert!(!quit.load(Ordering::SeqCst), "it left the empty take there");
+    ready.open();
+    s.await_start(b);
+    assert_eq!(s.discarded, ["fresh"]);
+    assert!(s.pump_until(|_| quit.load(Ordering::SeqCst)));
+}
+
+#[test]
+fn rec_does_nothing_while_a_back_waits_for_the_last_take_to_end() {
+    // The take had landed, but its start still waited for the players: REC
+    // began another, and the page then left over it.
+    let f = finalizer();
+    let mic = FakeMic::new(&f);
+    let mut s = Screen::new(Opts::new(&f).mic(&mic));
+    let _ = s.start();
+    assert!(s.pump_until(|s| s.parked_resyncs() == 1));
+    let effects = s.c.stop_before_leaving();
+    s.run(effects);
+    assert!(s.pump_until(|s| !s.c.is_stopping()));
+    assert!(s.c.is_leaving(), "it waits for the start");
+
+    assert!(s.start().is_none());
+    s.pump_for(ms(20));
+    assert!(!s.c.is_recording());
+    s.complete_resync(0, Ok(()));
+    assert_eq!(s.leaves, 1);
 }
 
 #[test]

@@ -810,6 +810,464 @@ def files : List (String × String) :=
    ("split_wav.json", wavJson), ("shares.json", sharesJson)]
 
 end Heard
+/-! # Nothing is lost: recordings and files -/
+
+/-- The [i]th draw of a case, from the high bits of its number. -/
+def draw (seed i below : Nat) : Nat :=
+  ((List.range (i + 1)).foldl (fun s _ => lcg s) (seed + i)) / 2 ^ 33 % below
+
+def pick (l : List α) (n : Nat) (or : α) : α := l.getD (n % l.length) or
+
+def jbool (b : Bool) : String := if b then "true" else "false"
+def jint (o : Option Int) : String := match o with | some i => toString i | none => "null"
+def jnats (l : List Nat) : String := jarr (l.map toString)
+
+/-! ## The sweep -/
+
+namespace SweepVectors
+open Vocara.Sweep
+
+def hour : Int := 3600000
+def minute : Int := 60000
+
+/-- How long ago things were made, about the grace window of a day and the
+slack that a clock set ahead gets. The present is 0. -/
+def ages : List Int := [-40 * day 1, -25 * hour, -day 1 - 10 * minute, -day 1 + 10 * minute,
+  -minute, 23 * hour, 25 * hour, day 10]
+
+def deletedFor (created : Int) (n : Nat) : Option Int :=
+  pick [none, none, none, none, none, none, none, some created, some (created + 1),
+    some (created - 1), some (created - 1)] n none
+
+def assetOf (x i : Nat) : Asset :=
+  let created := if draw x (20 * i + 1) 4 ≠ 0 then -40 * day 1
+    else pick ages (draw x (20 * i + 2) 97) 0
+  { id := i + 1
+    content := 1 + draw x (20 * i + 3) 3
+    created := created
+    updated := if draw x (20 * i + 4) 6 = 0 then max created (-25 * hour) else created
+    deleted := deletedFor created (draw x (20 * i + 5) 97)
+    recordSynced := draw x (20 * i + 6) 15 = 0
+    bytesSynced := draw x (20 * i + 7) 15 = 0
+    pending := draw x (20 * i + 8) 2 = 0 }
+
+def rowOf (x n i : Nat) : Sweep.Row :=
+  let created := -30 * day 1
+  { names := if i < n ∧ draw x (20 * i + 11) 3 ≠ 0 then i + 1 else 1 + draw x (20 * i + 9) n
+    created := created
+    deleted := pick [none, some (created - 1), some created, some (created + 1),
+      some (created + 9000), some (created + 9000), some (created + 9000), some (created + 9000)]
+      (draw x (20 * i + 10) 97) none }
+
+/-- What another writer does between the look and the deletion. -/
+def write (x : Nat) (lib : Library) (k : Nat) : Library :=
+  let i := draw x (300 + 3 * k) (max 1 lib.assets.length)
+  let on (f : Asset → Asset) : Library := { lib with assets := lib.assets.modify i f }
+  match draw x (301 + 3 * k) 9 with
+  | 0 => { lib with transport := true }
+  | 1 => on fun a => { a with recordSynced := true }
+  | 2 => on fun a => { a with bytesSynced := true }
+  | 3 => on fun a => { a with pending := true }
+  | 4 => on fun a => { a with deleted := some (a.created + 2) }
+  | 5 => { lib with rows := lib.rows.modify (i % max 1 lib.rows.length) fun r =>
+      { r with deleted := none } }
+  | 6 => { lib with rows := lib.rows ++ [⟨i + 1, -minute, none⟩] }
+  | 7 => { lib with rows := lib.rows ++ [⟨i + 1, -minute, some (-minute - 1)⟩] }
+  | _ => { lib with parked := lib.parked ++ [i + 1] }
+
+/-- The files of the content [c]: `<hash>.wav`, `<hash>.mp3`, and the mark of
+an import of one that is not done. -/
+def filesOf (x c : Nat) : List File :=
+  let some' (k : Nat) := draw x (400 + 10 * c + k)
+  let wav := some' 1 10
+  let mp3 := some' 2 4
+  let cut := some' 3 6 = 0
+  (if wav < 9 then [⟨10 * c, some c, cut, false⟩] else []) ++
+  (if mp3 = 0 then [⟨10 * c + 1, some c, false, false⟩] else []) ++
+  (if cut then [⟨1000 + 10 * c, none, false, true⟩] else [])
+
+structure Case where
+  scan : Library
+  meanwhile : Library
+  asked : Bool
+  minAge : Int
+  files : List File
+  /-- Bit [n] is whether the [n]th file was moved before the sweep was cut. -/
+  done : Nat
+
+def caseOf (x : Nat) : Case :=
+  let n := if draw x 212 20 = 0 then 0 else 1 + draw x 200 4
+  let rows := if n = 0 then 0 else draw x 201 (n + 3)
+  -- Now and then a row names an asset there isn't.
+  let lost := if draw x 202 12 = 0 then [⟨n + 1, -30 * day 1, none⟩] else []
+  let scan : Library := {
+    assets := (List.range n).map (assetOf x)
+    rows := (List.range rows).map (rowOf x n) ++ lost
+    parked := if n ≠ 0 ∧ draw x 203 5 = 0 then [1 + draw x 204 n] else []
+    transport := draw x 205 3 = 0 }
+  { scan := scan
+    meanwhile := (List.range (if draw x 206 2 = 0 then 0 else 1 + draw x 207 3)).foldl
+      (write x) scan
+    asked := draw x 208 4 = 0
+    minAge := pick [day 1, day 1, 0, hour] (draw x 209 97) 0
+    files := (List.range 4).flatMap (fun c => filesOf x (c + 1)) ++
+      (if draw x 210 6 = 0 then [⟨2000, none, false, false⟩] else [])
+    done := draw x 211 256 }
+
+/-- [lib] of the module's examples, as of the day [d]. -/
+def asOf (d : Int) (lib : Library) : Library :=
+  { lib with
+    assets := lib.assets.map fun a => { a with
+      created := a.created - day d, updated := a.updated - day d
+      deleted := a.deleted.map (· - day d) }
+    rows := lib.rows.map fun r => { r with
+      created := r.created - day d, deleted := r.deleted.map (· - day d) } }
+
+def cases : List Case :=
+  let of (d : Int) (scan meanwhile : Library) (asked := false) : Case :=
+    ⟨asOf d scan, asOf d meanwhile, asked, day 1,
+      [⟨10 * 7, some 7, false, false⟩, ⟨10 * 8, some 8, false, false⟩], 0⟩
+  [of 10 twoSongs twoSongs, of 13 bothDeleted bothDeleted, of 10 oneDeleted oneDeleted,
+   of 10 twiceImported twiceImported, of 10 twiceImported twiceImported true,
+   of 10 oneDeleted undone, of 10 oneDeleted pushing, of 10 ⟨[], [], [], false⟩ ⟨[], [], [], false⟩] ++
+  (nums 41 320).map caseOf
+
+/-- The clock's part of a record's stamp: as it was made, but for the one of
+[ages] that no clock ever told. -/
+def wall (a : Asset) : Int := if a.created > day 5 then 0 else a.created
+
+def libJson (lib : Library) : String :=
+  jobj [("assets", jarr (lib.assets.map fun a =>
+      jarr [toString a.id, toString a.content, toString a.created, toString a.updated,
+        jint a.deleted, jbool a.recordSynced, jbool a.bytesSynced, jbool a.pending,
+        toString (wall a)])),
+    ("rows", jarr (lib.rows.map fun r =>
+      jarr [toString r.names, toString r.created, jint r.deleted])),
+    ("parked", jnats lib.parked), ("transport", jbool lib.transport)]
+
+def names (l : List File) : String := jnats (l.map (·.name))
+def count (n : Option Nat) : String := match n with | some n => toString n | none => "null"
+
+def json : String :=
+  jarr (cases.map fun c =>
+    let d : Disk := ⟨c.meanwhile, c.files, []⟩
+    let stamp (id : Nat) : Int :=
+      ((c.meanwhile.assets.find? (·.id = id)).map fun a => max 0 (wall a)).getD 0
+    let (after, swept) := sweep c.scan d 0 c.minAge c.asked stamp
+    let (last, orphans) := orphanSweep after c.asked
+    let moved (f : File) : Bool :=
+      ((c.files.findIdx? (· = f)).map fun i => c.done.testBit i).getD false
+    let cut := (sweepUpTo moved c.scan d 0 c.minAge c.asked stamp).1
+    jobj [("scan", libJson c.scan),
+      ("meanwhile", if c.meanwhile = c.scan then "null" else libJson c.meanwhile),
+      ("asked", jbool c.asked), ("min_age", toString c.minAge),
+      ("files", jarr (c.files.map fun f =>
+        jarr [toString f.name, jint (f.content.map Int.ofNat), jbool f.mark])),
+      ("swept", count swept),
+      ("deleted", jnats (after.lib.assets.filterMap fun a =>
+        if a.deleted.isSome then some a.id else none)),
+      ("pool", names after.pool), ("orphans", count orphans), ("last", names last.pool),
+      ("cut", names cut.pool), ("after_cut", names (orphanSweep cut c.asked).1.pool)])
+
+end SweepVectors
+
+/-! ## Replacing the library -/
+
+namespace LibraryVectors
+open Vocara.Replace.Library
+
+/-- A folder in four letters: the library, the copy, the .bak, the marker. -/
+def body : Option Body → String
+  | none => "-" | some .older => "p" | some .old => "o" | some .new | some .wip => "n"
+  | some .torn => "t"
+
+def mark : Option Mark → String
+  | none => "-" | some .copying => "c" | some .migrating => "m" | some .failed => "f"
+  | some .swapping => "s" | some .done => "d" | some .torn => "t"
+
+def code (d : Dir) : String := body d.live ++ body d.copy ++ body d.bak ++ mark d.marker
+
+/-- The calls that a program makes of `DurableFs`, each with the folder as it
+is then, and the folder at the end. -/
+def calls (flushes : Bool) (steps : List Step) (d : Dir) : List (String × Dir) × Dir :=
+  let (cs, d, _) := steps.foldl (fun (cs, d, sure) s =>
+    if s.ifSure ∧ !sure then (cs, d, sure) else
+      let d' := s.op.run d
+      match s.op with
+      | .mark _ => (cs ++ [("marker", d')], d', sure)
+      | .sync _ => (cs ++ [("folder", d)], d', sure)
+      | .trySync => (cs ++ [("try", d)], d', flushes)
+      | .flushCopy => (cs ++ [("copy", d)], d', sure)
+      | .liveToBak | .copyToLive | .bakToLive => (cs ++ [("rename", d)], d', sure)
+      | _ => (cs, d', sure)) (([] : List (String × Dir)), d, false)
+  (cs, d)
+
+def callsJson (cs : List (String × Dir)) : String :=
+  jarr (cs.map fun (c, d) => jstr (c ++ " " ++ code d))
+
+def marks : List (Option Mark) := [none, some .copying, some .migrating, some .failed,
+  some .swapping, some .done, some .torn]
+
+def dirs (copies : List (Option Body)) : List Dir :=
+  [some .old, some .new, none].flatMap fun live => copies.flatMap fun copy =>
+    [none, some .older, some .old].flatMap fun bak => marks.map fun m => ⟨live, copy, bak, m⟩
+
+/-- Every folder through `recover_if_needed` and `discard_backup`. -/
+def recoveries : String :=
+  jarr ((dirs [none, some .new, some .torn]).flatMap fun d => [true, false].map fun flushes =>
+    let (cs, last) := calls flushes (recover d) d
+    jobj [("folder", jstr (code d)), ("flushes", jbool flushes), ("calls", callsJson cs),
+      ("recovered", jstr (code last)), ("discarded", jstr (code (Op.discard.run last))),
+      ("again", jarr (cs.map fun (_, d) => jstr (code (seenAfter (recover d) d))))])
+
+/-- Whether a launch can come to begin with [d]. -/
+def canBegin (d : Dir) : Bool :=
+  d.live.isSome || (d.marker = some .swapping &&
+    (d.copy = some .new || (d.copy = none && d.bak = some .old)))
+
+/-- Whole launches, and for each call that they make the launch after one that
+ended there. -/
+def launches : String :=
+  jarr (((dirs [none, some .new, some .torn]).filter canBegin).zipIdx.flatMap fun (d, i) =>
+    [true, false].map fun works =>
+      let flushes := (i + if works then 0 else 1) % 3 ≠ 0
+      let (cs, last) := calls flushes (launch works d) d
+      jobj [("folder", jstr (code d)), ("works", jbool works), ("flushes", jbool flushes),
+        ("calls", callsJson cs), ("end", jstr (code last)),
+        ("next", jarr (cs.map fun (_, d) => jstr (code (seenAfter (launch true d) d))))])
+
+def json : String := jobj [("recoveries", recoveries), ("launches", launches)]
+
+end LibraryVectors
+
+/-! ## Replacing the app -/
+
+namespace AppVectors
+open Vocara.Replace.App
+
+/-- A folder in five letters: the app, the new one and the previous one beside
+it, whether they are noted, and whether the staged one is there. -/
+def body : Option Body → String
+  | none => "-" | some .old => "o" | some .new => "n" | some .half => "h"
+
+def code (d : Dir) : String :=
+  body d.target ++ body d.new ++ body d.previous ++ (if d.note then "+" else "-") ++
+    if d.staging then "+" else "-"
+
+/-- The folder after each step of the helper's, but for a deletion halfway. -/
+def states (ops : List Vocara.Replace.App.Op) (d : Dir) : List Dir :=
+  (ops.foldl (fun (ds, d) op =>
+    let d' := op.run d
+    (if op = .tearNew ∨ op = .tearPrevious then ds else ds ++ [d'], d')) ([], d)).1
+
+def courses : List Course :=
+  [{ quits := false }] ++
+  ([0, 1, 3, 137].flatMap fun status => [{ status }, { status, putsAside := false }]) ++
+  ([0, 1, 137].map fun status => { exchanged := false, status }) ++
+  ([({} : Course), { putsAside := false }, { putsIn := false },
+    { putsIn := false, putsBack := false }].map fun c =>
+      { c with exchanged := false, status := renameInstead })
+
+/-- What the launch after leaves, once the staged app is gone. -/
+def cleared (d : Dir) : Dir :=
+  let d := { d with staging := false }
+  seenAfter (clearing true d) d
+
+/-- The helper's script, and the launch after it, or after it was ended at each
+of its steps. -/
+def scripts : String :=
+  jarr (courses.map fun c =>
+    let start := seenAfter [.writeNote, .beginCopy, .endCopy] installed
+    let ds := states (script c) start
+    jobj [("quits", jbool c.quits), ("exchanged", jbool c.exchanged),
+      ("status", toString c.status), ("aside", jbool c.putsAside), ("in", jbool c.putsIn),
+      ("back", jbool c.putsBack), ("states", jarr (ds.map fun d => jstr (code d))),
+      ("cleared", jarr (ds.map fun d => jstr (code (cleared d))))])
+
+/-- Every folder through `clear_finished_swaps`. -/
+def clearings : String :=
+  let beside : List (Option Body) := [none, some .old, some .new, some .half]
+  jarr ([none, some .old, some .new].flatMap fun target => beside.flatMap fun new =>
+    beside.flatMap fun previous => [true, false].flatMap fun note =>
+      [true, false].flatMap fun staging => [true, false].map fun flushes =>
+        let d : Dir := ⟨target, new, previous, note, staging⟩
+        jarr [jstr (code d), jbool flushes, jstr (code (seenAfter (clearing flushes d) d))])
+
+def versionTexts : List (List Char) := List.map String.toList
+  ["0.3.0", "0.3.1", "0.4", "0.4.0", "v0.4.0", " 0.4.0\n", "0.4.0+7", "0.4.0-rc.1", "0.10.0",
+   "V1.0", "1.0.0", "1.0.0 +7", "vv1.0", "v 1.0", "1..0", "", "nightly", "1.0-beta+2", "2"]
+
+def upgrades : String :=
+  jarr (versionTexts.flatMap fun running => versionTexts.map fun candidate =>
+    jarr [jtext running, jtext candidate,
+      match ensureUpgrade running candidate with
+      | some v => jtext v
+      | none => "null"])
+
+def json : String :=
+  let exchange (accepted : Bool) :=
+    let (made, status) := exchangeWith accepted true
+    jarr [jbool accepted, jbool made, toString status]
+  jobj [("scripts", scripts), ("clearings", clearings), ("upgrades", upgrades),
+    ("exchanges", jarr [exchange true, exchange false])]
+
+end AppVectors
+
+/-! ## A take, from REC until it is in the song -/
+
+namespace RecordingVectors
+open Vocara.Recording
+
+def lane : Lane → String
+  | .had n => s!"t{n}" | .made op => s!"made{op}"
+
+def laneOr (l : Option Lane) (none : String) : String := (l.map lane).getD none
+
+def sign (b : Bool) : String := if b then "+" else "-"
+
+def event : Event → String
+  | .record => "rec" | .stop => "stop" | .back => "back" | .lost => "lost" | .dispose => "gone"
+  | .quitCancel => "quit start" | .quitStop => "quit take"
+  | .edit on => "edit " ++ sign on
+  | .granted yes => "mic " ++ sign yes
+  | .setUp selected => "setup " ++ laneOr selected "-"
+  | .created ok => "lane " ++ sign ok
+  | .sounds yes => "sound " ++ sign yes
+  | .started => "started"
+  | .discarded op => s!"discarded {op}"
+  | .resynced op ok => s!"synced {op} " ++ sign ok
+  | .placed => "placed" | .retry => "retry"
+  | .read r there => "read " ++ (match r with
+      | .clean => "clean" | .partly => "partly" | .unreadable => "unreadable" | .held => "held"
+      | .threw => "threw") ++ " " ++ sign there
+  | .saved ok kept there => "saved " ++ sign ok ++ sign kept ++ sign there
+
+def startText (x : Start) : String :=
+  toString x.op ++ (match x.stage with
+    | .arming => "a" | .resyncing => "y" | .discarding => "d") ++
+  (if x.awaitingMic then "w" else "") ++ (if x.creating then "c" else "") ++
+  (if x.setUp then "s" else "") ++ (if x.created.isSome then "l" else "")
+
+def stopText (x : Stop) : String :=
+  s!"{x.op}:{x.take}" ++ (match x.stage with
+    | .placing => "p" | .awaitingGate => "g" | .reading => "r" | .saving .first => "1"
+    | .saving .retry => "2" | .saving .last => "3" | .resyncing => "y") ++
+  " " ++ laneOr x.target "-" ++ "/" ++ laneOr x.staged "-"
+
+def waiterText : Waiter → String
+  | .leave .. => "b" | .quitCancel .. => "c" | .quitStop _ => "q"
+
+/-- What became of take [t]: it records, it lands, it is in the song (and in
+which lane), its file is left, or was deleted. -/
+def whereText (s : State) (t : Nat) : String :=
+  toString t ++
+    (if s.records = some t then "r" else if s.landing = some t then "l"
+      else match s.song.find? (·.1 = t) with
+        | some (_, l) => "@" ++ laneOr l "new"
+        | none => if s.left.contains t then "f" else if s.dropped.contains t then "x" else "?")
+
+/-- The state in a line: the flags (starting, cancelling, stopping, leaving, the
+start position held), the lane and generation of the last setup, the starts,
+the stop, who waits, how often the page left, the lanes taken back, and every
+take. -/
+def digest (s : State) : String :=
+  let flag (b : Bool) (c : String) := if b then c else ""
+  "|".intercalate [
+    flag s.starting "s" ++ flag (s.cancelling || s.starts.any (·.stage = .discarding)) "c" ++
+      flag s.stopping "p" ++ flag s.leaving "l" ++ flag s.held "h",
+    laneOr s.target "-" ++ s!" {s.generation}",
+    " ".intercalate (s.starts.map startText),
+    (s.stop.map stopText).getD "",
+    String.join (s.waiters.map waiterText) ++ s!" {s.leaves}",
+    " ".intercalate (s.discarded.reverse.map fun (_, l) => lane l),
+    " ".intercalate (s.recorded.reverse.map (whereText s))]
+
+/-- The answers that [s] waits for, each with something to say from [x]. -/
+def awaited (s : State) (x : Nat) : List Event :=
+  let yes k := decide (draw x k 8 ≠ 0)
+  let lanes : List (Option Lane) :=
+    [some (.had 1), some (.had 1), some (.had 2), none, none, none] ++ s.song.map (·.2)
+  let read : Read := pick [.clean, .clean, .clean, .clean, .partly, .unreadable, .held, .threw]
+    (draw x 21 97) .clean
+  let answers : List Event := [.granted (yes 22), .setUp (pick lanes (draw x 23 97) none),
+    .created (yes 24), .sounds (yes 25), .started, .placed, .retry, .read read (yes 26),
+    .saved (draw x 27 4 ≠ 0) (draw x 28 4 ≠ 0) (draw x 29 4 ≠ 0)]
+  (answers ++ (List.range s.nextOp).flatMap fun op =>
+    [Event.discarded op, .resynced op (yes (30 + op))]).filter (owes s)
+
+/-- A press, an answer, or now and then an answer that nobody waits for. -/
+def next (s : State) (x : Nat) : Event :=
+  let owed := awaited s x
+  let kind := draw x 1 100
+  let op := draw x 2 (s.nextOp + 1)
+  if kind < 68 ∧ owed ≠ [] then pick owed (draw x 3 97) .record
+  else if 68 ≤ kind ∧ kind < 76 then
+    pick [.discarded op, .resynced op true, .resynced op false, .placed, .retry, .started,
+      .created true, .created false, .saved true true true, .granted true, .sounds true,
+      .setUp (some (.had 2))] (draw x 4 97) .record
+  else pick [.record, .record, .record, .record, .record, .record, .stop, .stop, .stop, .back,
+    .quitCancel, .quitStop, .lost, .edit true, .edit false,
+    if draw x 5 3 = 0 then .dispose else .record] (draw x 6 97) .record
+
+/-- Answers until nothing is awaited. -/
+def finish : Nat → Nat → State → List Event
+  | 0, _, _ => []
+  | n + 1, x, s =>
+    match awaited s (x + 7919 * n) with
+    | [] => []
+    | e :: es =>
+      let e := pick (e :: es) (draw (x + 7919 * n) 7 97) e
+      e :: finish n x (step s e)
+
+def course (x : Nat) : List Event :=
+  let (es, s) := (List.range 24).foldl (fun (es, s) n =>
+    let e := next s (x + 104729 * (n + 1))
+    (es ++ [e], step s e)) (([] : List Event), fresh)
+  es ++ Event.edit false :: finish 40 x (step s (.edit false))
+
+/-- The courses of the module's examples, and each way that a take's end can
+go. -/
+def told : List (List Event) :=
+  let one := [Event.record, .granted true, .setUp (some (.had 1)), .sounds true, .started]
+  [armed 1 ++ [.stop] ++ landed,
+    [.record, .granted true, .setUp (some (.had 1)), .setUp (some (.had 2)), .sounds true, .started,
+      .stop, .setUp (some (.had 2))] ++ landed,
+    [.record, .granted true, .setUp none, .stop, .back, .created true, .sounds true, .started,
+      .discarded 1],
+    armed 1 ++ [.stop, .placed, .read .clean true, .saved false false true, .saved true false true,
+      .saved false false true],
+    armed 1 ++ [.quitStop] ++ landed,
+    armed 1 ++ [.dispose, .quitCancel],
+    one ++ [.stop] ++ landed ++ [.record, .granted true, .setUp none, .created true, .resynced 1 true,
+      .quitCancel, .sounds true, .started, .discarded 3],
+    one ++ [.back] ++ landed ++ [.record, .resynced 1 true, .record],
+    -- An earlier take's players fail to come in step while the next records.
+    one ++ [.stop] ++ landed ++ one ++ [.resynced 1 false, .stop] ++ landed,
+    one ++ [.stop] ++ landed ++ one ++ [.resynced 1 false, .resynced 3 false],
+    -- Back again and again while the first waits.
+    [.record, .back, .back, .granted true, .back, .started, .back],
+    one ++ [.resynced 1 true, .back, .back, .placed, .back, .read .clean true, .back,
+      .saved true true true]] ++
+  ([Read.clean, .partly, .unreadable, .held, .threw].flatMap fun r => [true, false].map fun there =>
+    one ++ [.resynced 1 true, .lost, .edit true, .placed, .retry, .edit false, .retry, .read r there,
+      .saved true true true, .resynced 2 true]) ++
+  ([(true, true), (true, false), (false, true), (false, false)].flatMap fun (ok, kept) =>
+    [true, false].flatMap fun there => [(true, true), (true, false), (false, true),
+      (false, false)].map fun (ok', kept') =>
+      one ++ [.quitStop, .placed, .read .clean true, .saved ok kept there, .saved ok' kept' true,
+        .saved true true true])
+
+/-- Each event with the state after it, where that changed. -/
+def courseJson (es : List Event) : String :=
+  let (out, _) := es.foldl (fun (out, s) e =>
+    let s' := step s e
+    (out ++ [jarr [jstr (event e), jstr (if s' = s then "" else digest s')]], s')) ([], fresh)
+  jarr out
+
+def json : String :=
+  "[" ++ ",\n".intercalate ((told ++ (nums 43 240).map course).map courseJson) ++ "]"
+
+end RecordingVectors
 
 def main (args : List String) : IO Unit := do
   let dir := args.headD "vectors"
@@ -821,7 +1279,9 @@ def main (args : List String) : IO Unit := do
     ("canonical.json", canonicalJson), ("reconcile.json", reconcileJson),
     ("lru.json", lruJson), ("oplog.json", oplogJson),
     ("lrc_roundtrip.json", lrcRoundtripJson), ("lrc_parse.json", lrcParseJson),
-    ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson)]
+    ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson),
+    ("sweep.json", SweepVectors.json), ("replace_library.json", LibraryVectors.json),
+    ("replace_app.json", AppVectors.json), ("recording.json", RecordingVectors.json)]
   for (name, body) in files ++ Heard.files do
     IO.FS.writeFile (dir ++ "/" ++ name) (body ++ "\n")
     IO.println s!"wrote {dir}/{name}"

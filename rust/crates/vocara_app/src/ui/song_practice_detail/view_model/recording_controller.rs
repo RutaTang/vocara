@@ -660,8 +660,18 @@ struct StartFlight {
     /// Whether the mic's start has not come back yet (see
     /// [`RecordingController::is_starting_take`]).
     awaiting_mic: bool,
+    /// Set once it reaches its take setup (which may save an empty take):
+    /// before it, a cancelled start sets up nothing (the mic bails at the
+    /// permission prompt), so a quit has nothing to wait for.
+    set_up: bool,
     /// A take setup parked on the empty take's creation: its answer.
     setup: Option<mpsc::Sender<SetupReply>>,
+    /// The empty take it created to record into, until the take arms. A start
+    /// that never arms (cancelled by Stop, denied the mic, failed to open it or
+    /// its file) left that empty "Take N" lane behind. The start's own, as the
+    /// flag above is: a take before it, resuming only now from its resync, took
+    /// both for its own.
+    created_empty_take: Option<String>,
     /// The take generation the armed take captured; -1 = never armed.
     take_gen: i64,
     /// The armed take's WAV.
@@ -847,11 +857,6 @@ pub struct RecordingController {
     stop: Option<StopFlight>,
     waiters: Vec<Waiter>,
 
-    /// The empty take the start in flight created to record into, until the
-    /// take arms. A start that never arms (cancelled by Stop, denied the mic,
-    /// failed to open it or its file) left that empty "Take N" lane behind.
-    created_empty_take: Option<String>,
-
     /// Whether a start has taken its take's start position
     /// (`recording_start_ms`) and is still arming: the mic, once ready, seeks
     /// the backing back to that position, so a transport move now would be
@@ -860,22 +865,11 @@ pub struct RecordingController {
     /// to set.
     start_position_held: bool,
 
-    /// Set once a start reaches its take setup (which may save an empty
-    /// take), until that start returns: before it, a cancelled start sets up
-    /// nothing (the mic bails at the permission prompt), so a quit has
-    /// nothing to wait for.
-    take_setup_started: bool,
-
     /// Set when Stop cancels a start still arming, until that start returns:
     /// its take setup (the empty take's save) may still be finishing, and a
     /// fast re-arm's setup interleaving with it would bump the take
     /// generation under the new take and move its start position.
     cancelling_start: bool,
-
-    /// Set while a start that never armed drops the empty take it created:
-    /// the drop is a structural edit holding the busy gate, so a REC in that
-    /// moment would be refused without a sign of why.
-    discarding_take: bool,
 
     /// Synchronous Stop latch: set at [`RecordingController::stop_recording`]'s
     /// entry and cleared when the finalize completes. Meanwhile
@@ -1097,11 +1091,8 @@ impl RecordingController {
             latest_start: None,
             stop: None,
             waiters: Vec::new(),
-            created_empty_take: None,
             start_position_held: false,
-            take_setup_started: false,
             cancelling_start: false,
-            discarding_take: false,
             stopping: false,
             leaving: false,
             record_level: 0.0,
@@ -1223,15 +1214,20 @@ impl RecordingController {
     pub fn is_starting_take(&self) -> bool {
         self.mic.is_starting()
             || self.starts.iter().any(|s| s.awaiting_mic)
-            || self.cancelling_start
-            || self.discarding_take
+            || self.is_cancelling_start()
     }
 
     /// Within [`RecordingController::is_starting_take`], the part with
     /// nothing left to stop: a start Stop cancelled, or one that failed,
     /// unwinding (its empty take dropped).
     pub fn is_cancelling_start(&self) -> bool {
-        self.cancelling_start || self.discarding_take
+        // The drop is a structural edit holding the busy gate, so a REC in that
+        // moment would be refused without a sign of why.
+        self.cancelling_start
+            || self
+                .starts
+                .iter()
+                .any(|s| matches!(s.stage, StartStage::Discarding))
     }
 
     /// True from Stop until the stopped take's finalize has committed — the
@@ -1527,8 +1523,10 @@ impl RecordingController {
         // interleave with the still-running finalize's save (lost update +
         // graph thrash). is_starting_take is the synchronous re-entrancy
         // guard for a fast double-tap (and keeps a cancelled start's setup
-        // from interleaving).
-        if self.mic.is_recording() || self.is_starting_take() || self.stopping {
+        // from interleaving). `leaving` covers a Back that still waits for a
+        // landed take's start to resume from its resync: the page would leave
+        // over a take begun now.
+        if self.mic.is_recording() || self.is_starting_take() || self.stopping || self.leaving {
             return self.finish();
         }
         if host.busy_gate().busy() {
@@ -1561,7 +1559,9 @@ impl RecordingController {
             cancel_for_quit,
             stage: StartStage::Arming,
             awaiting_mic: false,
+            set_up: false,
             setup: None,
+            created_empty_take: None,
             take_gen: -1,
             path: None,
         });
@@ -1643,12 +1643,13 @@ impl RecordingController {
         request: TakeSetupRequest,
         host: &mut dyn RecordingHost,
     ) -> Vec<RecordingEffect> {
-        if self.start_flight(request.op).is_none() {
+        let Some(start) = self.start_flight_mut(request.op) else {
             // Not a start in flight (it cannot be: the start waits for this
             // answer).
             let _ = request.reply.send(Err(Box::new(TakeSetupFailed)));
             return self.finish();
-        }
+        };
+        start.set_up = true;
         if self.settings.bluetooth_in_out_conflict_now() {
             host.toast(
                 "Recording from the Bluetooth headset lowers playback quality. \
@@ -1659,7 +1660,6 @@ impl RecordingController {
         // playhead, so the live waveform draws on that lane. If nothing
         // recordable is armed, create an empty take to record into — there's
         // no separate REC lane.
-        self.take_setup_started = true;
         match self.record_target_id(host) {
             Some(target) => self.finish_setup(target, request.reply, host),
             None => {
@@ -1682,7 +1682,10 @@ impl RecordingController {
         created: Option<String>,
         host: &mut dyn RecordingHost,
     ) -> Vec<RecordingEffect> {
-        let Some(reply) = self.start_flight_mut(op).and_then(|s| s.setup.take()) else {
+        let Some(start) = self.start_flight_mut(op) else {
+            return self.finish();
+        };
+        let Some(reply) = start.setup.take() else {
             return self.finish();
         };
         // The id the take was created with, never a re-read of the
@@ -1695,7 +1698,7 @@ impl RecordingController {
                 let _ = reply.send(Err(Box::new(TakeSetupFailed)));
             }
             Some(id) => {
-                self.created_empty_take = Some(id.clone());
+                start.created_empty_take = Some(id.clone());
                 self.finish_setup(id, reply, host);
             }
         }
@@ -1783,9 +1786,6 @@ impl RecordingController {
             self.finally_arm(op);
             return self.finish();
         };
-        // Armed: the take is recording into its lane, which is no longer
-        // empty.
-        self.created_empty_take = None;
         // Its level ticks start now (the recorder armed its timer just before
         // returning, and the first tick lands an interval later).
         self.take_clock = Some((self.now)());
@@ -1799,6 +1799,9 @@ impl RecordingController {
         // the wrong take.
         let take_gen = self.take_generation;
         if let Some(start) = self.start_flight_mut(op) {
+            // Armed: the take is recording into its lane, which is no longer
+            // empty.
+            start.created_empty_take = None;
             start.take_gen = take_gen;
             start.path = Some(path);
             start.stage = StartStage::Resyncing;
@@ -1937,15 +1940,12 @@ impl RecordingController {
     /// after dispose, and skipping it here left the empty "Take N" in the
     /// practice for good.
     fn finally_arm(&mut self, op: RecordingOp) {
-        if self.start_flight(op).is_none() {
+        let Some(start) = self.start_flight_mut(op) else {
             return;
-        }
-        if let Some(created) = self.created_empty_take.take() {
-            self.discarding_take = true;
+        };
+        if let Some(created) = start.created_empty_take.take() {
+            start.stage = StartStage::Discarding;
             self.notify();
-            if let Some(start) = self.start_flight_mut(op) {
-                start.stage = StartStage::Discarding;
-            }
             self.effects
                 .push(RecordingEffect::DiscardEmptyTake(op, created));
             return;
@@ -1962,22 +1962,17 @@ impl RecordingController {
         {
             return self.finish();
         }
-        self.discarding_take = false;
-        if !self.disposed {
-            self.notify();
-        }
+        self.notify();
         self.start_finished(op);
         self.finish()
     }
 
-    /// The start's own `finally`: the setup flag clears and the quit no
-    /// longer waits on it.
+    /// The start's own `finally`: the quit no longer waits on it.
     fn start_finished(&mut self, op: RecordingOp) {
         let Some(at) = self.starts.iter().position(|s| s.op == op) else {
             return;
         };
         let start = self.starts.remove(at);
-        self.take_setup_started = false;
         self.finalizer.unregister(&start.cancel_for_quit);
         self.settle_waiters();
     }
@@ -2634,11 +2629,7 @@ impl RecordingController {
                         // `if (start != null && _takeSetupStarted) await
                         // start`, judged once the stop is done.
                         let wait = *then_start.get_or_insert_with(|| {
-                            if start.is_some() && self.take_setup_started {
-                                *start
-                            } else {
-                                None
-                            }
+                            start.filter(|op| self.start_flight(*op).is_some_and(|s| s.set_up))
                         });
                         let done = !self.start_running(wait);
                         if done {

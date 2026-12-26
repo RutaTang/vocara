@@ -161,31 +161,23 @@ fn sweep_skips_assets_younger_than_the_age_grace_window() {
     assert_eq!(f.resolve(&id), None);
 }
 
-#[test]
-fn sweep_treats_assets_referenced_by_quarantined_payloads_as_reachable() {
-    let _g = shared();
-    // A parked page must not become a tombstone.
-    let f = Fixture::new();
-    let id = f.import_let_go(&f.make_src("parked.wav", &[3, 4, 5]));
-    ack_journal(&f);
-    let clip_id = "CLIPCLIPCLIPCLIPCLIPCLIP01";
-    // A rejected remote clip referencing the asset, parked for review: until
-    // an upgrade or manual review re-applies it, the parked payload may hold
-    // the ONLY pointer at these bytes.
+const PARKED_CLIP: &str = "CLIPCLIPCLIPCLIPCLIPCLIP01";
+
+/// Parks a clip of the asset [id], as a sync does with a row it can't apply.
+fn park_a_clip_of(f: &Fixture, id: &str) {
     let payload = json!({
         "table": "clips",
-        "id": clip_id,
+        "id": PARKED_CLIP,
         "schemaV": 1,
         "hlcPacked": "z",
-        "fields": {"id": clip_id, "asset_id": id},
+        "fields": {"id": PARKED_CLIP, "asset_id": id},
         "fieldClocks": null,
     })
     .to_string();
-    let quarantine = QuarantineStore::new(f.db.clone());
-    quarantine
+    QuarantineStore::new(f.db.clone())
         .put(&QuarantineEntry {
             table: "clips",
-            id: clip_id,
+            id: PARKED_CLIP,
             hlc_packed: "z",
             schema_v: 1,
             payload: &payload,
@@ -193,12 +185,26 @@ fn sweep_treats_assets_referenced_by_quarantined_payloads_as_reachable() {
             quarantined_at: now_ms(),
         })
         .unwrap();
+}
 
+#[test]
+fn sweep_treats_assets_referenced_by_quarantined_payloads_as_reachable() {
+    let _g = shared();
+    // A parked page must not become a tombstone.
+    let f = Fixture::new();
+    let id = f.import_let_go(&f.make_src("parked.wav", &[3, 4, 5]));
+    ack_journal(&f);
+    // A rejected remote clip referencing the asset, parked for review: until
+    // an upgrade or manual review re-applies it, the parked payload may hold
+    // the ONLY pointer at these bytes.
+    park_a_clip_of(&f, &id);
     assert_eq!(f.store.sweep_unreferenced(ZERO).unwrap(), 0);
     assert!(f.resolve(&id).is_some());
 
     // Unparked (re-applied or discarded): the asset is sweepable again.
-    quarantine.delete("clips", clip_id).unwrap();
+    QuarantineStore::new(f.db.clone())
+        .delete("clips", PARKED_CLIP)
+        .unwrap();
     assert_eq!(f.store.sweep_unreferenced(ZERO).unwrap(), 1);
     assert_eq!(f.resolve(&id), None);
 }
@@ -632,6 +638,82 @@ fn the_audio_of_a_live_row_stays_whatever_says_that_its_asset_is_deleted() {
     fs::write(&path, [9, 9]).unwrap();
     prune(&f);
     assert_eq!(fs::read(&path).unwrap(), [9, 9]);
+}
+
+/// Two assets with the same audio, as an import makes once the first reads as
+/// deleted: the second was the practice's that was deleted since.
+fn two_of_the_same_audio(f: &Fixture) -> (String, String, PathBuf) {
+    f.import(&f.make_src("other.wav", &[1]));
+    let src = f.make_src("song.wav", &[2]);
+    let first = f.import(&src);
+    f.tombstone(&first);
+    let second = f.import_let_go(&src);
+    assert_ne!(first, second);
+    let path = PathBuf::from(f.resolve(&second).unwrap());
+    assert_eq!(f.resolve(&first), path.to_str().map(str::to_string));
+    (first, second, path)
+}
+
+#[test]
+fn the_same_audio_let_go_elsewhere_stays_for_the_live_row_that_names_a_deleted_asset() {
+    let _g = shared();
+    let f = Fixture::new();
+    let (first, second, path) = two_of_the_same_audio(&f);
+    f.let_go(&first);
+    f.db.execute(
+        "UPDATE practices SET deleted_at = NULL WHERE separation_asset_id = ?",
+        [&first],
+    )
+    .unwrap();
+    assert_eq!(f.store.sweep_unreferenced(ZERO).unwrap(), 1);
+    assert!(f.asset(&second).deleted_at.is_some());
+    assert!(path.exists());
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(path.exists());
+}
+
+#[test]
+fn the_same_audio_let_go_elsewhere_stays_while_one_of_its_rows_is_in_doubt() {
+    let _g = shared();
+    let f = Fixture::new();
+    let (first, _, path) = two_of_the_same_audio(&f);
+    f.let_go(&first);
+    f.db.execute(
+        "UPDATE practices SET deleted_at = 1 WHERE separation_asset_id = ?",
+        [&first],
+    )
+    .unwrap();
+    assert_eq!(f.store.sweep_unreferenced(ZERO).unwrap(), 1);
+    assert!(path.exists());
+    // Nor does a third import of it, cut short.
+    f.mark_import(&path);
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(path.exists());
+    f.mark_import(&path);
+    // A repair asks first, and then takes it.
+    let folder = f.root().to_path_buf();
+    let repair = LibraryCheck::for_a_repair(&f.db, &folder);
+    let asked_about = f.store.loose_files(&repair, ZERO).unwrap();
+    assert!(asked_about.files.contains(&path));
+    assert_eq!(f.store.sweep_orphan_pool_files_in(&repair).unwrap(), 1);
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_audio_that_a_parked_row_names_stays_whatever_says_that_its_asset_is_deleted() {
+    let _g = shared();
+    let f = Fixture::new();
+    let (first, _, path) = two_of_the_same_audio(&f);
+    park_a_clip_of(&f, &first);
+    assert_eq!(f.store.sweep_unreferenced(ZERO).unwrap(), 1);
+    assert!(path.exists());
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 0);
+    assert!(path.exists());
+    QuarantineStore::new(f.db.clone())
+        .delete("clips", PARKED_CLIP)
+        .unwrap();
+    assert_eq!(f.store.sweep_orphan_pool_files().unwrap(), 1);
+    assert!(!path.exists());
 }
 
 #[test]
