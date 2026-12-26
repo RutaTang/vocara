@@ -57,6 +57,7 @@ use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
 use vocara_services::playback_engine::{BusPlayback, PlaybackEngine, TrackPlayback};
+use vocara_store::db::AssetStore;
 
 /// Whether a track is heard given its mute/solo and whether any track is
 /// soloed. Mute *always* silences a track; solo only isolates which tracks
@@ -2135,6 +2136,28 @@ impl MixerController {
             .into_iter()
             .map(|p| (p, clips[p.clip]))
             .collect()
+    }
+
+    /// The lanes the mix lets be heard that lack an audio file, each with the
+    /// clips heard of it that do: the engine leaves those out, and plays the
+    /// rest.
+    pub fn lanes_without_audio(&self, host: &dyn MixerHost) -> Vec<(Arc<AudioTrack>, usize)> {
+        let solo = self.resolve_solo(host);
+        let mut lanes = Vec::new();
+        for t in host.all_tracks() {
+            if !self.audible_track(host, &t, &solo) {
+                continue;
+            }
+            let heard = Self::heard_pieces(&t).into_iter().map(|(_, clip)| clip);
+            // What a clip whose file isn't there has for its path.
+            let missing = heard.filter(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some());
+            let files: HashSet<&str> = missing.map(|c| c.audio_file_path.as_str()).collect();
+            let files = files.len();
+            if files > 0 {
+                lanes.push((t, files));
+            }
+        }
+        lanes
     }
 
     // --- Engine graph sync ----------------------------------------------------

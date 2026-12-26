@@ -515,7 +515,7 @@ impl SongPracticeDetailScreen {
                 self.vm.seek(std::time::Duration::ZERO);
                 return;
             }
-            transport::Message::TogglePlay => self.vm.playback_do(|p, h| p.toggle_play(h)),
+            transport::Message::TogglePlay => self.vm.toggle_play(),
             transport::Message::Stop => self.vm.playback_do(|p, h| p.stop(h)),
             transport::Message::StopRecording => self.vm.stop_recording(),
             transport::Message::ToggleLoop => self.vm.playback_do(|p, h| p.toggle_loop(h)),
