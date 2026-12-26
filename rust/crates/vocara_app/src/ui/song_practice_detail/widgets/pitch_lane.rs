@@ -1178,9 +1178,10 @@ impl<'a, M: 'a> From<PitchLane> for Element<'a, M> {
 /// which.
 pub const NOTE_AT_PLAYHEAD: &str = "Note median at playhead";
 
-/// The header cell's content: "Pitch"; with an analysis, the score
-/// ("100%" at 18 px semibold, "in tune"), the range and average deviation,
-/// and the note under the playhead.
+/// The header cell's content: "Pitch"; with notes, the score ("100%" at
+/// 18 px semibold, "in tune"), the range and average deviation, and the note
+/// under the playhead. Without any it read "— in tune", beside the lane's own
+/// words for it.
 fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Element<'a, M> {
     let line = |s: String, color: Color| {
         studio_text(s)
@@ -1191,12 +1192,8 @@ fn header<'a, M: 'a>(lane: &PitchLane, notes: &[PitchNote], in_tune: f64) -> Ele
             .wrapping(iced::widget::text::Wrapping::None)
     };
     let mut content = column![line("Pitch".to_string(), Studio::TEXT_SECONDARY)].spacing(4);
-    if let (Some(m), false) = (&lane.metrics, lane.loading) {
-        let score = if in_tune.is_nan() {
-            "—".to_string()
-        } else {
-            format!("{}%", round_to_i64(in_tune))
-        };
+    if let (Some(m), false) = (&lane.metrics, notes.is_empty()) {
+        let score = format!("{}%", round_to_i64(in_tune));
         content = content.push(
             rich_text::<(), M, Theme, Renderer>([
                 span(score)
@@ -1269,7 +1266,7 @@ fn body<'a, M: 'a>(
         ));
     };
     if notes.is_empty() {
-        return hint(super::voiceprint_view::NOTHING_SUNG_HINT);
+        return hint(super::voiceprint_view::nothing_sung_in(m));
     }
     // The notes are their own layers, under the playhead: a playhead tick
     // redraws only the playhead.

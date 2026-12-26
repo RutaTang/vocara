@@ -79,6 +79,7 @@ use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, round_t
 use vocara_services::monitor_service::{MonitorService, MonitorState};
 use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 
+use super::analysis_lanes::{is_silent, SILENT_HINT};
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{
@@ -271,9 +272,23 @@ pub fn nothing_to_show(track: &AudioTrack, why: Option<NoAnalysis>, live: bool) 
 /// range": in front of a recording, an order to sing at it.
 pub const NOTHING_SUNG_HINT: &str = "No singing found in this recording.";
 
-/// [`NOTHING_SUNG_HINT`] on a tab that shows the mic too, and that it does.
-fn nothing_sung() -> String {
-    format!("{NOTHING_SUNG_HINT}\n{LIVE_HINT}")
+/// What every view says of a take with nothing in it to show, whose
+/// analysis is `m`: that it is silent, as its Loudness lane does, or that
+/// there is no singing in it. Said of a silent take, the second left a
+/// singer looking for what was wrong with their singing, not with their
+/// microphone.
+pub fn nothing_sung_in(m: &Arc<VoiceMetrics>) -> &'static str {
+    if is_silent(m) {
+        SILENT_HINT
+    } else {
+        NOTHING_SUNG_HINT
+    }
+}
+
+/// What `said` says of a take ([`nothing_sung_in`]) on a tab that shows the
+/// mic too, and that it does.
+fn or_live(said: &str) -> String {
+    format!("{said}\n{LIVE_HINT}")
 }
 
 /// What the voiceprint tabs ask their host to do.
@@ -506,6 +521,7 @@ pub fn playhead_vibrato(
 // ------------------------------------------------------------- the guards
 
 /// Hint/loading guard for take-based tabs that need the take's spectrogram.
+/// That of a silent take was an empty plot, without a word.
 fn with_spectrogram<'a>(
     src: &dyn AnalysisSource,
     build: impl FnOnce(Arc<Spectrogram>, Option<Arc<VoiceMetrics>>) -> Element<'a, Message>,
@@ -521,7 +537,10 @@ fn with_spectrogram<'a>(
     let Some(spec) = src.selected_spectrogram() else {
         return studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into();
     };
-    build(spec, src.selected_metrics())
+    match src.selected_metrics() {
+        Some(m) if is_silent(&m) => studio_hint(or_live(SILENT_HINT)).into(),
+        metrics => build(spec, metrics),
+    }
 }
 
 /// Hint/loading guard for take-based tabs that need voice metrics.
@@ -540,7 +559,7 @@ fn with_metrics<'a>(
     match src.selected_metrics() {
         // Every tab of a silent take was an empty plot and a row of dashes.
         Some(m) if m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr)) => {
-            studio_hint(nothing_sung()).into()
+            studio_hint(or_live(nothing_sung_in(&m))).into()
         }
         Some(m) if m.frames > 0 => build(m, track),
         _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
@@ -622,18 +641,21 @@ pub fn power_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
             &spec,
             metrics.as_deref(),
         );
-        let strip = SpectrumStrip {
-            column,
-            bin_hz: spec.bin_hz(),
-            max_hz: spec.max_hz,
-            formants,
-            min_ceil_db: None,
+        let legend = spectrum_legend(&formants);
+        // Past the end of the take, or before it: an empty plot too.
+        let body = if column.is_empty() {
+            axis_well_hint(FIND_TAKE_HINT)
+        } else {
+            spectrum_strip(SpectrumStrip {
+                column,
+                bin_hz: spec.bin_hz(),
+                max_hz: spec.max_hz,
+                formants,
+                min_ceil_db: None,
+            })
         };
         padded(
-            column![
-                tab_header("Power spectrum", Some(spectrum_legend(&strip.formants))),
-                spectrum_strip(strip),
-            ],
+            column![tab_header("Power spectrum", Some(legend)), body],
             TAB_PADDING,
         )
     })
@@ -795,7 +817,7 @@ pub fn ltas_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
         }
         match src.selected_ltas() {
             Some(ltas) if ltas.has_data() => ltas_body(&ltas, false),
-            _ => studio_hint(nothing_sung()).into(),
+            _ => studio_hint(or_live(NOTHING_SUNG_HINT)).into(),
         }
     })
 }
@@ -991,7 +1013,7 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     with_metrics(src, |m, _| {
         let reg = match src.selected_register() {
             Some(reg) if reg.has_data() => reg,
-            _ => return studio_hint(nothing_sung()).into(),
+            _ => return studio_hint(or_live(nothing_sung_in(&m))).into(),
         };
         let range = pitch_range_of(&m);
         let span_ms = src.analysis_duration_ms();
@@ -1868,6 +1890,9 @@ fn axis_well_hint<'a>(hint: &'static str) -> Element<'a, Message> {
         .height(Length::Fill)
         .into()
 }
+
+/// The Power tab with the playhead outside the take.
+pub const FIND_TAKE_HINT: &str = "Move the playhead into the take to see its spectrum there.";
 
 /// The live tabs' words while the mic has given them nothing yet.
 pub const POWER_LIVE_HINT: &str = "Sing into the mic to see your power spectrum.";

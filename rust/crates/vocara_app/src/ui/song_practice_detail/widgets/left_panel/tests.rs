@@ -1421,7 +1421,7 @@ fn the_summary_says_why_it_shows_nothing() {
 /// A silent take's summary was "No pitch detected" and six dashes. One with
 /// no pitch but a loudness (a breath) still has cards.
 #[test]
-fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
+fn the_summary_of_a_silent_take_says_that_it_is_silent() {
     let take = vocal("t1");
     let texts_of = |samples: &[f32]| {
         let got = compute_voice_metrics_and_spectrogram(samples, SR, AnalysisParams::default());
@@ -1434,7 +1434,7 @@ fn the_summary_of_a_silent_take_says_that_nothing_was_sung() {
         })
     };
     let silent = texts_of(&vec![0.0; SR as usize * 3]);
-    assert_eq!(silent, [voiceprint_view::NOTHING_SUNG_HINT]);
+    assert_eq!(silent, [super::super::analysis_lanes::SILENT_HINT]);
     // White noise from a fixed seed.
     let mut seed = 1u32;
     let breath: Vec<f32> = (0..SR * 3)

@@ -1610,6 +1610,18 @@ fn the_spectrogram_keys_its_singers_formant_band_as_power_does() {
     }
 }
 
+// An empty plot, with the playhead past the end of the take or before it.
+#[test]
+fn the_power_tab_says_that_the_playhead_is_outside_the_take() {
+    let mut src = analyzed(&sine(SR as usize, 220.0, SR as f64));
+    let state = VoiceprintState::new();
+    for (at_ms, outside) in [(500, false), (1500, true), (0, false)] {
+        src.position = Duration::from_millis(at_ms);
+        let mut ui = simulator(power, &src, &state, DOCK);
+        assert_eq!(ui.find(FIND_TAKE_HINT).is_ok(), outside, "{at_ms} ms");
+    }
+}
+
 #[test]
 fn the_vibrato_tab_says_vibrato_once() {
     // A straight tone read "Vibrato" as the tab's title and again as its
@@ -1629,19 +1641,29 @@ fn the_vibrato_tab_says_vibrato_once() {
 /// LTAS was one block with two readings of 0 dB, and it was a straight tone.
 /// What gives none says that nothing was sung, and not "Sing a passage…": in
 /// front of a recording that was an order to sing at it. Pitch, Timbre and
-/// Vowel said nothing: an empty plot beside a row of dashes.
+/// Vowel said nothing: an empty plot beside a row of dashes. Nor did the
+/// Spectrogram and Power. Each says what the take's Loudness lane does.
 #[test]
 fn a_silent_take_has_no_readings_in_any_tab() {
     let mut src = analyzed(&vec![0.0; SR as usize * 3]);
     src.position = Duration::from_millis(1500);
     let state = VoiceprintState::new();
-    let nothing_sung = "No singing found in this recording.";
-    let or_live = format!("{nothing_sung}\n{LIVE_HINT}");
-    for tab in [ltas as Tab, register, vibrato, pitch, timbre, vowel] {
+    let or_live = format!("This recording is silent.\n{LIVE_HINT}");
+    for tab in [
+        ltas as Tab,
+        register,
+        vibrato,
+        pitch,
+        timbre,
+        vowel,
+        spectrogram,
+        power,
+    ] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
         assert_eq!(shown, [or_live.as_str()]);
     }
     let (spec, m) = (src.spectrogram.unwrap(), src.metrics.unwrap());
+    assert_eq!(nothing_sung_in(&m), SILENT_HINT);
     let (column, formants) = power_readout(src.position, 3000, 0, &spec, Some(&m));
     assert!(!column.is_empty() && formants.iter().all(|hz| hz.is_nan()));
     let drawn = PowerSpectrumPainter::new(column, spec.bin_hz(), spec.max_hz).shape(500.0, 100.0);

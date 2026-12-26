@@ -463,6 +463,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
         let dur = l.timeline_duration_ms;
         let view_start = l.view_start_ms;
         let position = l.position_ms;
+        let silent = l.metrics.as_ref().is_some_and(is_silent);
         let mut parts: Vec<LanePart<'a>> = Vec::new();
         if l.lanes.contains(&AnalysisLane::Pitch) {
             let (header, body) = pitch_lane(
@@ -502,6 +503,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 position,
                 l.spectrogram_loading,
                 l.spectrogram.clone(),
+                silent,
                 l.image,
                 l.no_analysis,
             ));
@@ -513,6 +515,7 @@ impl<'a> From<AnalysisLanes<'a>> for Element<'a, Message> {
                 l.spectrogram_loading,
                 l.spectrogram.as_deref(),
                 l.metrics.as_deref(),
+                silent,
                 l.no_analysis,
             ));
         }
@@ -1292,7 +1295,8 @@ pub const NO_POWER_HINT: &str = "Power spectrum is available for recorded WAV ta
 /// The hint of a loudness lane whose take has no metrics.
 pub const NO_LOUDNESS_HINT: &str = "Loudness is available for recorded WAV takes.";
 
-/// The hint of the loudness lane of a take of nothing but silence.
+/// What every view says of a take of nothing but silence (macOS with the
+/// microphone not allowed).
 pub const SILENT_HINT: &str = "This recording is silent.";
 
 /// A lane's hint while its analysis computes.
@@ -1322,6 +1326,7 @@ pub fn spectrogram_lane<'a>(
         position_ms,
         loading,
         spectrogram,
+        false,
         image,
         None,
     )
@@ -1329,7 +1334,8 @@ pub fn spectrogram_lane<'a>(
 }
 
 /// The spectrogram lane's [`LanePart`] (its header reads the top of its
-/// frequency axis).
+/// frequency axis). One of a `silent` take was an empty plot without a word,
+/// as was its power lane.
 #[allow(clippy::too_many_arguments)]
 fn spectrogram_part<'a>(
     track: &AudioTrack,
@@ -1338,12 +1344,13 @@ fn spectrogram_part<'a>(
     position_ms: i64,
     loading: bool,
     spectrogram: Option<Arc<Spectrogram>>,
+    silent: bool,
     image: Option<&'a LaneImage>,
     why_none: Option<NoAnalysis>,
 ) -> LanePart<'a> {
     let top_khz = spectrogram
         .as_ref()
-        .filter(|_| !loading)
+        .filter(|_| !loading && !silent)
         .map(|spec| format!("Up to {} kHz", round_to_i64(spec.max_hz / 1000.0)));
     let hint =
         |label: &str| hint_with_playhead(label, position_ms, timeline_duration_ms, view_start_ms);
@@ -1351,6 +1358,8 @@ fn spectrogram_part<'a>(
         hint(NO_AUDIO_HINT)
     } else if loading {
         hint(ANALYZING_HINT)
+    } else if silent {
+        hint(SILENT_HINT)
     } else if let Some(spec) = spectrogram {
         let dur = timeline_duration_ms;
         let (track_start, track_dur) = (track.start_ms(), track.duration_ms());
@@ -1443,7 +1452,16 @@ pub fn power_lane<'a>(
     spectrogram: Option<&Spectrogram>,
     metrics: Option<&VoiceMetrics>,
 ) -> Element<'a, Message> {
-    power_part(track, position_ms, loading, spectrogram, metrics, None).row()
+    power_part(
+        track,
+        position_ms,
+        loading,
+        spectrogram,
+        metrics,
+        false,
+        None,
+    )
+    .row()
 }
 
 /// The power lane's [`LanePart`].
@@ -1453,12 +1471,15 @@ fn power_part<'a>(
     loading: bool,
     spectrogram: Option<&Spectrogram>,
     metrics: Option<&VoiceMetrics>,
+    silent: bool,
     why_none: Option<NoAnalysis>,
 ) -> LanePart<'a> {
     let body = if !track.has_clip() {
         well_hint(NO_AUDIO_HINT)
     } else if loading {
         well_hint(ANALYZING_HINT)
+    } else if silent {
+        well_hint(SILENT_HINT)
     } else if let Some(spec) = spectrogram {
         let (column, formants) = playhead_power(
             position_ms,
@@ -1536,7 +1557,7 @@ fn loudness_part<'a>(
     let body = match metrics {
         _ if !track.has_clip() => hint(NO_AUDIO_HINT),
         _ if loading => hint(ANALYZING_HINT),
-        Some(m) if m.frames > 0 && peak.is_none() => hint(SILENT_HINT),
+        Some(m) if is_silent(&m) => hint(SILENT_HINT),
         Some(m) if m.frames > 0 => stack![
             well_fill(),
             TakeLoudness {
@@ -1594,6 +1615,11 @@ pub fn loudness_peak_of(m: &Arc<VoiceMetrics>) -> Option<f64> {
     let peak = loudness_peak(m);
     table.push((Arc::downgrade(m), peak));
     peak
+}
+
+/// Whether `m` is of a recording of nothing but silence.
+pub fn is_silent(m: &Arc<VoiceMetrics>) -> bool {
+    m.frames > 0 && loudness_peak_of(m).is_none()
 }
 
 /// Under this a frame holds no sound: a recording of nothing (the

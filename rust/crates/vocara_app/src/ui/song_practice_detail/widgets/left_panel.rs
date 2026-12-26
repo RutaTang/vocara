@@ -1708,11 +1708,11 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     }
     match (summary.metrics, summary.profile) {
         // A silent take: its cards were "No pitch detected" and six dashes.
-        (Some(_), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
-            return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into()
+        (Some(m), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
+            return studio_hint(voiceprint_view::nothing_sung_in(m)).into()
         }
         (Some(_), Some(_)) => {}
-        (Some(_), None) => return studio_hint(voiceprint_view::NOTHING_SUNG_HINT).into(),
+        (Some(m), None) => return studio_hint(voiceprint_view::nothing_sung_in(m)).into(),
         // The summary does not show the mic.
         (None, _) => {
             let why = summary.no_analysis;
