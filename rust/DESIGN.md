@@ -293,14 +293,19 @@ Line height 16 px for 11–12 px text unless noted.
   comes up as one over a knob or a fader that has none. What only a tooltip
   names (an icon) or reads (a pan) has it once the ring has rested on it for
   half a second. A row or a column of controls that comes many times (a
-  track's header, what lies in its lane, an effect, a package among the
-  licenses) is one Tab stop
-  (`focus_traversal::row_of`, `column_of`): the arrow keys along it go from
-  one control to the next, those across a row to the row over or under it,
-  and a slider in it keeps the other two. In a row, Home and End go to its
-  first and its last control, from a slider in it too, which only ↑ and ↓
-  set; a slider that stands alone, or in an effect, keeps Home and End. F6
-  and Shift+F6 go from panel to panel (the toolbar, the inspector, the
+  track's header, what lies in its lane, an effect, a strip of the mixer, a
+  package among the licenses) is one Tab stop (`focus_traversal::row_of`,
+  `column_of`, `strip_of`): the arrow keys along it go from one control to
+  the next, and a slider in it keeps the other two. From what is no slider
+  they go across it: from a header to the same control of the header over or
+  under it, from a strip to the same of the strip beside it, never on to a
+  slider there, which the next would set. The Master's strip does nothing
+  itself and has the ring as the others do. In a row and in a
+  strip, Home and End go to its first and its last control, from a slider in
+  it too, which only the two arrows set; a slider that stands alone, or in an
+  effect, keeps Home and End. A control with a use for all four arrows, as a
+  band of the equalizer, is a Tab stop of its own wherever it lies. F6 and
+  Shift+F6 go from panel to panel (the toolbar, the inspector, the
   timeline, the side panel, the dock), back to where the ring was in each. A
   new control is made from `controls` and `widgets::button`, or wrapped in
   `focus_ring::stop`.

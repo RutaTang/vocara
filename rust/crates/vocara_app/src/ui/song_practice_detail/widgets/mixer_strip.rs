@@ -92,12 +92,13 @@ use crate::ui::core::theme::{self, alpha, font, radius, type_scale, Studio};
 use crate::ui::core::widgets::animated::{animated_container, Decoration};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::controls::{
-    draw_fader, draw_meter, labelled, msr_button, with_reset_hint, MsrKind, Released, FADER_CAP,
-    FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
+    draw_fader, draw_meter, labelled, msr_button, with_reset_and_keys, MsrKind, Released,
+    FADER_CAP, FADER_METER_GAP, FADER_WIDTH, METER_GAP, METER_WIDTH,
 };
 use crate::ui::core::widgets::each::each;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::focus_ring::{even, stop, Step, Steps};
+use crate::ui::core::widgets::focus_traversal::strip_of;
 use crate::ui::core::widgets::gesture::{drag_from, is_reset, pointer, tap_time};
 use crate::ui::core::widgets::line_icon::{glyphs, line_icon_inherit};
 use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_tooltip};
@@ -418,6 +419,24 @@ impl<'a> MixerStrip<'a> {
 pub(super) fn strip_id(id: &str) -> iced::widget::Id {
     format!("strip {id}").into()
 }
+
+/// `strip`, a stop of the keyboard's, with what lies in it as one stop of Tab's
+/// (`focus_traversal::strip_of`).
+fn by_keys<'a>(strip: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    strip_of(
+        "strips",
+        material_tooltip(strip, STRIP_KEYS, 6.0).for_ring(),
+    )
+}
+
+/// What a strip says of the keys while it has the ring: Tab goes on past what is
+/// in it, and its fader is set across, not along it.
+pub const STRIP_KEYS: &str = "\u{2191} and \u{2193} go through its controls,\n\u{2190} and \
+     \u{2192} change one or go to other strips";
+
+/// How the keys come to set a strip's fader or knob, its tooltip's last line.
+pub const STRIP_SLIDER_KEYS: &str =
+    "Tab to the strip and \u{2193} to this to use \u{2190} and \u{2192}";
 
 /// A strip and the gap after it.
 fn gap_after<'a>(strip: Element<'a, Message>) -> Element<'a, Message> {
@@ -749,7 +768,8 @@ fn fader_meters<'a>(
         let on_changed = input.on_changed.clone();
         let steps = Steps::new(value, input.next, move |level| on_changed(level))
             .on_end(input.on_change_end.clone());
-        (steps, input.types.clone(), with_reset_hint(input.tip))
+        let tip = with_reset_and_keys(input.tip, STRIP_SLIDER_KEYS);
+        (steps, input.types.clone(), tip)
     });
     let fader = each(
         canvas_widget(VerticalFader {
@@ -893,6 +913,7 @@ fn track_channel<'a>(
                     },
                     Message::CommitTrackVolume,
                 )
+                .keys(STRIP_SLIDER_KEYS)
                 .into(),
             ),
             fader_slot(
@@ -904,11 +925,11 @@ fn track_channel<'a>(
         ]
     });
     let frame = strip_frame(body, STRIP_WIDTH, accent, selected);
-    let selectable = tap(
+    let selectable = by_keys(tap(
         frame,
         vec![Message::SelectTrack { id: id.to_string() }],
         None,
-    );
+    ));
     let (current_color_value, auto_color) = colour_menu(t);
     let menu = strip_track_menu(&TrackMenu {
         is_vocal: !t.is_backing(),
@@ -1001,6 +1022,7 @@ fn bus_channel<'a>(
                     },
                     Message::CommitFx,
                 )
+                .keys(STRIP_SLIDER_KEYS)
                 .into(),
             ),
             fader_slot(
@@ -1016,7 +1038,11 @@ fn bus_channel<'a>(
         ]
     });
     let frame = strip_frame(body, STRIP_WIDTH, bus_accent(b), selected);
-    let selectable = tap(frame, vec![Message::SelectBus { id: id.to_string() }], None);
+    let selectable = by_keys(tap(
+        frame,
+        vec![Message::SelectBus { id: id.to_string() }],
+        None,
+    ));
     // The bus lane's menu: its colour, Rename, Duplicate and Delete. The
     // strip offered Rename and Delete alone.
     let menu = bus_context_menu(&BusMenu {
@@ -1135,7 +1161,8 @@ fn master_channel<'a>(value: f64) -> Element<'a, Message> {
             output_row(Some(fixed_output(STEREO_OUT, None))),
         ]
     });
-    strip_frame(body, MASTER_STRIP_WIDTH, Studio::TRACK_MASTER, false)
+    let frame = strip_frame(body, MASTER_STRIP_WIDTH, Studio::TRACK_MASTER, false);
+    by_keys(stop(frame).rests())
 }
 
 /// The master's destination.
@@ -1238,9 +1265,13 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
         let knob: Element<'a, Message> = match monitor_lock_message(&mic) {
             // Material's tooltip prefers below.
             Some(why) => material_tooltip(knob, why, 0.0).max_width(280.0).into(),
-            None => material_tooltip(knob, with_reset_hint(MONITOR_TIP), 0.0)
-                .with_ring(MONITOR_TIP)
-                .into(),
+            None => material_tooltip(
+                knob,
+                with_reset_and_keys(MONITOR_TIP, STRIP_SLIDER_KEYS),
+                0.0,
+            )
+            .with_ring(MONITOR_TIP)
+            .into(),
         };
         vec![
             title("Input", None, false),
@@ -1289,7 +1320,8 @@ fn input_channel<'a>(mic: MicInput) -> Element<'a, Message> {
             output_row(None),
         ]
     });
-    strip_frame(body, INPUT_STRIP_WIDTH, Studio::RECORD, false)
+    let frame = strip_frame(body, INPUT_STRIP_WIDTH, Studio::RECORD, false);
+    by_keys(stop(frame).rests())
 }
 
 // ------------------------------------------------------------- level knob

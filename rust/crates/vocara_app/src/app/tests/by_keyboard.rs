@@ -14,7 +14,7 @@ use vocara_model::models::technique_marker::TechniqueMarker;
 use vocara_model::models::technique_media::{TechniqueMedia, TechniqueMediaKind};
 use vocara_services::audio_dsp::write_wav_mono;
 
-use super::click_runs::{day, home, id, opened, techniques, Opened, Screen, WIDTH};
+use super::click_runs::{day, home, id, opened, practice, techniques, Opened, Screen, WIDTH};
 use super::keyboard_back::User;
 use super::*;
 use crate::ui::core::widgets::animated::testing::MS;
@@ -246,6 +246,11 @@ pub(super) fn song_without_audio() -> Opened {
 /// `full_song`, with these techniques in the library, and what
 /// `song_without_audio` has if `lacks`.
 fn song_with(names: &[&str], lacks: bool) -> Opened {
+    song_of(2, names, lacks)
+}
+
+/// [`song_with`], of so many takes.
+fn song_of(count: i64, names: &[&str], lacks: bool) -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -296,9 +301,10 @@ fn song_with(names: &[&str], lacks: bool) -> Opened {
         created_at: day(),
         updated_at: day(),
     }];
-    let mut takes = vec![Arc::new(take), Arc::new(track(2))];
+    let mut takes = vec![Arc::new(take)];
+    takes.extend((2..=count).map(|n| Arc::new(track(n))));
     if lacks {
-        let mut empty = track(3);
+        let mut empty = track(count + 1);
         empty.clips.clear();
         takes.push(Arc::new(empty));
     }
@@ -490,7 +496,7 @@ impl User {
             };
             let key = match along {
                 Along::Row => Named::ArrowRight,
-                Along::Column => Named::ArrowDown,
+                Along::Column | Along::Strip => Named::ArrowDown,
             };
             loop {
                 let next = self.goes(key);
@@ -1120,4 +1126,57 @@ fn the_ring_that_comes_to_the_licenses_on_their_way_in_stays() {
     assert_eq!(user.on(), "Back", "as they slide in");
     user.settles();
     assert_eq!(user.on(), "Back", "they are in");
+}
+
+/// Five takes, whose mixer took 39 stops of Tab's more than another tab.
+pub(super) fn five_takes() -> Opened {
+    song_of(5, &["Twang"], false)
+}
+
+/// A strip of the mixer is one stop of Tab's, as a header is, and ← and → go
+/// to the same control of the next, but on a knob or a fader, which they set.
+#[test]
+fn a_strip_of_the_mixer_is_one_stop_of_tabs_and_left_and_right_go_to_the_next() {
+    let opened = |clicks| state(five_takes, clicks).user();
+    let pitch = opened(&["Show analysis panel", "Pitch"]).walk().1;
+    let mut user = opened(&["Show analysis panel", "Mixer"]);
+    let mixer = user.walk().1;
+    println!("Tab's stops: {pitch} with Pitch, {mixer} with the mixer");
+    // The takes', the bus's and the Master's; the input's and the tile for
+    // another bus.
+    assert!(mixer <= pitch + 5 + 2 + 2, "{pitch}, then {mixer}");
+
+    let solos = user.screen.all("S");
+    let [.., fourth, fifth, bus] = solos[..] else {
+        panic!("{solos:?}");
+    };
+    user.tabs_into(fourth);
+    for (key, on) in [
+        (Named::ArrowRight, fifth),
+        (Named::ArrowRight, bus),
+        (Named::ArrowLeft, fifth),
+    ] {
+        user.tap(key);
+        let ring = user.ring().expect("a ring");
+        let on_it = ring.contains(on.center()) && ring.width < 30.0;
+        assert!(on_it, "{key:?}: {ring:?}, not round {on:?}");
+    }
+    // Under it the knob, which they turn.
+    let pan = |user: &User| {
+        let song = practice(&user.screen).practice().expect("a song");
+        song.vocal_tracks[4].pan
+    };
+    user.tap(Named::ArrowDown);
+    let knob = user.ring().expect("its knob");
+    user.tap(Named::ArrowRight);
+    assert!(pan(&user) > 0.0);
+    assert_eq!(user.ring(), Some(knob));
+    // From a strip on, to the last, whose level none of them sets.
+    user.tap(Named::Home);
+    for _ in 0..4 {
+        user.tap(Named::ArrowRight);
+    }
+    assert!(user.on().starts_with("Master"), "{}", user.on());
+    let song = practice(&user.screen).practice().expect("a song");
+    assert_eq!(song.master_volume, 1.0);
 }

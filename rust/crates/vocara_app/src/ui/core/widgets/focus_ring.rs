@@ -536,18 +536,23 @@ impl Scope {
 }
 
 /// How controls that are one stop of Tab's lie (`focus_traversal::row_of`,
-/// `focus_traversal::column_of`).
+/// `focus_traversal::column_of`, `focus_traversal::strip_of`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Along {
+    /// Side by side, the next such row under them.
     Row,
+    /// Under one another, the next such column under them.
     Column,
+    /// Under one another, the next such column beside them: a row on its side.
+    Strip,
 }
 
 impl Along {
-    /// `key` is none of a slider's among them. In a row, only ↑ and ↓ are: Home
-    /// and End go to its ends from a slider too, as from what lies beside it.
-    /// (Home, to get back to the start of a take's header, had silenced the take
-    /// from its fader.)
+    /// `key` is none of a slider's among them. The arrow keys along them always
+    /// go on, and the two others are the slider's. In a row and in a strip it has
+    /// no more: Home and End go to the ends from a slider too, as from what lies
+    /// beside it. (Home, to get back to the start of a take's header, had
+    /// silenced the take from its fader.)
     fn goes_on(self, key: &keyboard::Key) -> bool {
         let keyboard::Key::Named(key) = key else {
             return false;
@@ -555,6 +560,7 @@ impl Along {
         match self {
             Self::Row => !matches!(key, Named::ArrowUp | Named::ArrowDown),
             Self::Column => matches!(key, Named::ArrowUp | Named::ArrowDown),
+            Self::Strip => !matches!(key, Named::ArrowLeft | Named::ArrowRight),
         }
     }
 
@@ -930,7 +936,8 @@ pub struct State {
     /// Whether it does anything now: a disabled control is passed over.
     enabled: bool,
     place: Place,
-    /// Whether every arrow key moves its value.
+    /// Whether arrow keys move its value, and whether every one does.
+    slides: bool,
     takes_every_arrow: bool,
     /// Whether it is the one of its group that Tab comes to.
     current: bool,
@@ -954,6 +961,7 @@ impl State {
             leaves: None,
             enabled: false,
             place: Place::Control,
+            slides: false,
             takes_every_arrow: false,
             current: false,
             radius: radius::CONTROL,
@@ -1008,6 +1016,10 @@ impl State {
 
     pub fn place(&self) -> Place {
         self.place
+    }
+
+    pub fn slides(&self) -> bool {
+        self.slides
     }
 
     pub fn takes_every_arrow(&self) -> bool {
@@ -1135,6 +1147,7 @@ pub struct Stop<'a, M> {
     tells: Option<Rc<Cell<bool>>>,
     types: Option<Ask>,
     within: Option<Box<dyn Fn(bool) -> M + 'a>>,
+    rests: bool,
     reads: bool,
 }
 
@@ -1153,6 +1166,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         tells: None,
         types: None,
         within: None,
+        rests: false,
         reads: false,
     }
 }
@@ -1184,6 +1198,14 @@ impl<'a, M> Stop<'a, M> {
     /// stays the page's.
     pub fn steps(mut self, steps: Steps<'a, M>) -> Self {
         self.steps = Some(steps);
+        self
+    }
+
+    /// It has the ring and does nothing with it, as a click on it does not: the
+    /// keys go on from it to what is in it, and to others like it (the Master's
+    /// header, under those that select their track).
+    pub fn rests(mut self) -> Self {
+        self.rests = true;
         self
     }
 
@@ -1254,12 +1276,14 @@ impl<'a, M> Stop<'a, M> {
         state.leaves = said.leaves;
         state.current = said.current;
         state.inside = self.reads;
-        state.enabled = self.on_press.is_some() || self.steps.is_some() || self.reads;
+        let does = self.on_press.is_some() || self.steps.is_some();
+        state.enabled = does || self.rests || self.reads;
         state.place = self.place;
         if let Some(field) = &self.types {
             field.is_of(state.number);
         }
         let steps = self.steps.as_ref();
+        state.slides = steps.is_some();
         state.takes_every_arrow = steps.is_some_and(Steps::takes_every_arrow);
         state.radius = self.radius;
     }

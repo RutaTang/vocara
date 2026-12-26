@@ -38,7 +38,7 @@ use iced::{
 };
 
 use super::animated::{animated_container, Decoration};
-use super::controls::{ring_tip, with_reset_and_keys, with_reset_hint, KEYS_HINT};
+use super::controls::{ring_tip, with_reset_and_keys, KEYS_HINT};
 use super::each::each;
 use super::focus_ring::{even, stop, Step, Steps};
 use super::gesture::{pointer, tap_time, Gesture, PanDoubleTap};
@@ -88,6 +88,7 @@ pub struct StudioPanKnob<'a, M> {
     size: f32,
     show_label: bool,
     accent: Color,
+    keys: &'static str,
 }
 
 /// The knob's default size (`DESIGN.md`: 24 to 26 px).
@@ -106,10 +107,17 @@ pub fn studio_pan_knob<'a, M>(
         size: PAN_KNOB_SIZE,
         show_label: true,
         accent: Studio::TEXT_SECONDARY,
+        keys: KEYS_HINT,
     }
 }
 
 impl<M> StudioPanKnob<'_, M> {
+    /// As [`StudioFader::keys`].
+    pub fn keys(mut self, keys: &'static str) -> Self {
+        self.keys = keys;
+        self
+    }
+
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
@@ -160,7 +168,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
                     .align_x(Horizontal::Center),
             );
         }
-        let value = knob.value;
+        let (value, knob_keys) = (knob.value, knob.keys);
         let on_changed = Rc::new(knob.on_changed);
         let on_commit = knob.on_commit;
         let (typed_change, typed_commit) = (on_changed.clone(), on_commit.clone());
@@ -228,7 +236,7 @@ impl<'a, M: Clone + 'a> From<StudioPanKnob<'a, M>> for Element<'a, M> {
         let reading = pan_label(value);
         let knob = material_tooltip(
             stop(knob).steps(steps).types(typed.clone()),
-            with_reset_hint(PAN_TIP),
+            with_reset_and_keys(PAN_TIP, knob_keys),
             6.0,
         )
         .with_ring(ring_tip(PAN_TIP, &reading));
