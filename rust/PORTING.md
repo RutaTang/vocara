@@ -524,6 +524,7 @@ the proofs are about the code that ships, not a lookalike. Targets:
   bus feed itself.
 - A take split and merged: nothing heard changes, no frame, note or marker is
   lost or doubled.
+- The shares of chest, mix and head voice shown add up to 100.
 
 `verification/README.md` lists each module, its theorems and its replay.
 

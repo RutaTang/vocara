@@ -2137,3 +2137,47 @@ fn a_spectrum_strip_draws_nothing_over_its_khz_labels() {
         }
     }
 }
+
+/// The shares as the Lean model rounds them (`verification/vectors/shares.json`,
+/// theorems in `verification/VocaraVerify/Shares.lean`).
+mod verified {
+    use super::super::whole_shares;
+
+    #[test]
+    fn shares_are_rounded_as_the_verified_model_does_it() {
+        let path = format!(
+            "{}/../../verification/vectors/shares.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let rows: Vec<[i64; 6]> = serde_json::from_str(&text).expect("shares.json");
+        assert!(rows.len() > 400);
+        for row in rows {
+            let [chest, mix, head, shown @ ..] = row;
+            let shares = [chest, mix, head].map(|part| part as f64 / 1024.0);
+            assert_eq!(whole_shares(shares), shown, "{shares:?}");
+        }
+    }
+
+    // The proofs count in whole parts of a percent; the shares of a take are
+    // counts of its frames times a rounded number.
+    #[test]
+    fn the_shares_of_any_count_of_frames_are_as_proved() {
+        for all in 1..=150_i64 {
+            let each = 100.0 / all as f64;
+            for chest in 0..=all {
+                for mix in 0..=all - chest {
+                    let counts = [chest, mix, all - chest - mix];
+                    let shown = whole_shares(counts.map(|n| n as f64 * each));
+                    assert_eq!(shown.iter().sum::<i64>(), 100, "{counts:?}");
+                    for (n, percent) in counts.into_iter().zip(shown) {
+                        let off = percent * all - 100 * n;
+                        assert!(off.abs() < all, "{counts:?} as {shown:?}");
+                        let less = counts.iter().zip(shown).filter(|(m, _)| **m < n);
+                        assert!(less.into_iter().all(|(_, p)| p <= percent), "{counts:?}");
+                    }
+                }
+            }
+        }
+    }
+}

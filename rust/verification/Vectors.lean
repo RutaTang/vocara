@@ -778,11 +778,36 @@ def wavJson : String :=
 
 end Splits
 
+/-! ## Shares -/
+
+section TheShares
+open Vocara.Shares
+
+/-- `[chest, mix, head, as shown…]`, the shares in 1/1024 of a percent. -/
+def sharesJson : String :=
+  let d := 1024
+  let part := [0, 1, 511, 512, 513, 1023]
+  let edges := part.flatMap fun a => part.flatMap fun b => part.map fun c =>
+    [33 * d + a, 33 * d + b, 33 * d + c]
+  let ends := [[0, 0, 0], [100 * d, 0, 0], [0, 100 * d, 0], [0, 0, 100 * d], [50 * d, 50 * d, 0],
+    [100 * d - 1, 1, 0], [0, 100 * d - 1, 0], [100 * d - 512, 0, 0], [100 * d - 513, 0, 0],
+    [1, 1, 100 * d - 2], [50 * d + 512, 0, 50 * d - 512]]
+  -- Three that make a hundred, now and then off by a bit.
+  let made := (nums 149 200).map fun x =>
+    let h := x / 2 ^ 33
+    let a := h % (100 * d + 1)
+    let b := h / 200000 * 7919 % (100 * d - a + 1)
+    [a, b, 100 * d - a - b + (if h / 7 % 5 = 0 then 1 else 0)]
+  jarr ((ends ++ edges ++ made).map fun l =>
+    jnats (l ++ [0, 1, 2].map (whole d (of l))))
+
+end TheShares
+
 def files : List (String × String) :=
   [("lanes.json", lanesJson), ("lanes_merged.json", mergedJson),
    ("lanes_frame_counts.json", frameCountsJson), ("mixer_solo.json", soloJson),
    ("mixer_edits.json", editsJson), ("split.json", splitJson), ("split_merge.json", mergeJson),
-   ("split_wav.json", wavJson)]
+   ("split_wav.json", wavJson), ("shares.json", sharesJson)]
 
 end Heard
 
