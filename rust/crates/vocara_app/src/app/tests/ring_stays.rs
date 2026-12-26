@@ -192,7 +192,7 @@ impl User {
     }
 
     /// What the control with the ring reads or is labelled.
-    fn on(&mut self) -> String {
+    pub(super) fn on(&mut self) -> String {
         let ring = self.ring();
         ring.map(|ring| self.named(&ring)).unwrap_or_default()
     }

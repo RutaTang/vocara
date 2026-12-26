@@ -22,7 +22,7 @@ use crate::ui::core::widgets::focus_ring::{self, testing as keys, Along};
 use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, toward, Stop};
 use crate::ui::core::widgets::slide;
 use crate::ui::home::home_screen;
-use crate::ui::settings::settings_screen;
+use crate::ui::settings::{licenses, settings_screen};
 use crate::ui::song_practice_detail;
 
 impl User {
@@ -920,4 +920,66 @@ fn a_takes_header_is_one_stop_of_tabs_and_f6_goes_past_them_all() {
     user.tap(Named::Tab);
     let header = user.ring().expect("a ring");
     assert!(header.contains(second.center()) && header.width > 150.0);
+}
+
+/// From the search field no key went to what it had found but Tab, past all
+/// that lies between.
+#[test]
+fn down_and_return_go_from_the_search_to_the_first_card() {
+    for key in [Named::ArrowDown, Named::Enter] {
+        let library = || techniques(|_| crate::router::TECHNIQUE_LIBRARY.to_string());
+        let mut user = state(library, &[]).user();
+        let field = |user: &mut User| user.stops().iter().any(|stop| stop.field && stop.focused);
+        while !field(&mut user) {
+            user.goes(Named::Tab);
+        }
+        user.types("Technique 12");
+        user.settles();
+        assert_eq!(user.ring(), None);
+        user.tap(Named::ArrowUp);
+        assert!(field(&mut user), "its own");
+        user.tap(key);
+        assert!(user.is_on("Technique 12"), "{key:?}");
+        user.press(iced::keyboard::Key::Named(Named::Tab), true);
+        user.tap(Named::Escape);
+        user.settles();
+    }
+}
+
+/// Each of the hundreds of packages was a stop of Tab's, and no key scrolled the
+/// text of one.
+#[test]
+fn the_licenses_are_a_list_and_a_text_that_the_keys_go_through() {
+    let mut user = state(settings, &[]).user();
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    user.tap(Named::Space);
+    user.settles();
+    let data = licenses::license_data();
+    // One whose text is longer than the page.
+    let long = |name: &String| {
+        let text = |entry: &&licenses::LicenseEntry| entry.text.len();
+        data.licenses_of(name).iter().map(text).sum::<usize>() > 10_000
+    };
+    let n = data.packages().iter().skip(1).position(long).expect("one") + 1;
+    assert_eq!(user.goes(Named::Tab), 0, "Back");
+    user.goes(Named::Tab);
+    let is_on = |user: &mut User, n: usize| user.on().starts_with(&data.packages()[n]);
+    assert!(is_on(&mut user, 0));
+    for _ in 0..=n {
+        user.goes(Named::ArrowDown);
+    }
+    assert!(is_on(&mut user, n + 1));
+    user.goes(Named::ArrowUp);
+    assert!(is_on(&mut user, n));
+    user.tap(Named::Enter);
+    user.settles();
+    user.goes(Named::Tab);
+    let text = user.ring().expect("the text");
+    assert!(text.width > 500.0 && text.height > 500.0, "{text:?}");
+    let before = user.screen.texts();
+    user.tap(Named::End);
+    assert!(user.screen.texts() != before, "scrolled");
+    // Back to the package that shows, not to the first.
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert!(is_on(&mut user, n), "on {}", user.on());
 }

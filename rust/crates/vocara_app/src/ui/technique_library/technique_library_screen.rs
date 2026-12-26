@@ -902,12 +902,14 @@ pub fn clear_label(searching: bool, filtering: bool) -> &'static str {
 /// well (its outline the accent at 60 % while focused), a 13 px search
 /// glyph in `TEXT_FAINT` inside it at the left, 12 px text. While it holds
 /// a search, a clear button sits inside its right end, and Escape in it
-/// clears it too, as in a macOS search field.
+/// clears it too, as in a macOS search field. ↓ and Return go from it to the
+/// first card.
 fn search_field(query: &str) -> Element<'_, Message> {
     let input = text_input("Search techniques", query)
         .id(SEARCH)
         .on_input(Message::Query)
         .on_escape(Message::Query(String::new()))
+        .leaves_down()
         .size(theme::FIELD_TEXT_SIZE)
         .line_height(iced::Pixels(type_scale::LINE))
         .padding(Padding {

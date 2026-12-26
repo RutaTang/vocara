@@ -905,6 +905,42 @@ mod controls {
         assert_eq!(app.to(key(Named::F6)), None);
     }
 
+    /// A long text had no key that showed the rest of it.
+    #[test]
+    fn a_text_is_scrolled_by_the_keys_while_it_has_the_ring() {
+        use crate::ui::core::widgets::focus_ring::testing::shift;
+        let view = || {
+            let text = scrollable(Space::new().width(50).height(1000));
+            page_scope(column![small(0), read_by_keys(text.height(200))])
+        };
+        let mut app = window(view);
+        let scrolled = |app: &mut Window<_>| {
+            let mut read = Offset::default();
+            app.frames.operate(view(), &mut read);
+            read.0.expect("a view")
+        };
+        app.does(tab(false));
+        app.does(key(Named::ArrowDown));
+        assert_eq!(scrolled(&mut app), 0.0, "the button has the ring");
+        app.does(tab(false));
+        for (event, to) in [
+            (key(Named::ArrowDown), 48.0),
+            (key(Named::PageDown), 48.0 + 168.0),
+            (key(Named::ArrowUp), 168.0),
+            (key(Named::Space), 336.0),
+            (shift(Named::Space), 168.0),
+            (key(Named::PageUp), 0.0),
+            (key(Named::PageUp), 0.0),
+            (key(Named::End), 800.0),
+            (key(Named::ArrowDown), 800.0),
+            (key(Named::Home), 0.0),
+        ] {
+            app.does(event.clone());
+            assert_eq!(scrolled(&mut app), to, "{event:?}");
+        }
+        assert_eq!(app.to(tab(false)), at(0.0, 0.0));
+    }
+
     // --------------------------------------------------------------- menus
 
     #[test]

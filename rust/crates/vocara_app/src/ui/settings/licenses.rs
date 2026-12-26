@@ -140,6 +140,8 @@ use crate::ui::core::theme::{self, font, type_scale, Studio};
 use crate::ui::core::widgets::animated::ink_hover;
 use crate::ui::core::widgets::button::button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
+use crate::ui::core::widgets::focus_ring::control;
+use crate::ui::core::widgets::focus_traversal::{column_of, read_by_keys};
 use crate::ui::core::widgets::on_escape::on_escape_back;
 use crate::ui::core::widgets::opacity_layer::opacity_layer;
 use crate::ui::core::widgets::slide::slide;
@@ -1057,7 +1059,8 @@ fn master(data: &LicenseData, selected: usize) -> Element<'_, Message> {
         let count = data.bindings.get(package).map_or(0, Vec::len);
         list = list.push(package_tile(package, count, index, index == selected));
     }
-    scrollable(list.width(Length::Fill))
+    // One stop of Tab's, on the package that shows: there are hundreds.
+    scrollable(column_of("packages", list.width(Length::Fill)))
         .height(Length::Fill)
         .fading()
         .into()
@@ -1091,6 +1094,7 @@ fn package_tile<'a>(
         .style(theme::bare_button)
         .ring_radius(TILE_RADIUS)
         .on_press(Message::Select(index));
+    let row = control(row).current(selected);
     container(ink_hover(row, TILE_HOVER, TILE_RADIUS))
         .width(Length::Fill)
         .style(move |_: &Theme| container::Style {
@@ -1153,14 +1157,16 @@ fn detail<'a>(package: &str, licenses: &[&LicenseEntry], loaded: usize) -> Eleme
     }
     let content = column![
         header,
-        scrollable(body.padding(Padding {
-            top: 0.0,
-            right: GUTTER,
-            bottom: GUTTER,
-            left: GUTTER,
-        }))
-        .height(Length::Fill)
-        .fading(),
+        read_by_keys(
+            scrollable(body.padding(Padding {
+                top: 0.0,
+                right: GUTTER,
+                bottom: GUTTER,
+                left: GUTTER,
+            }))
+            .height(Length::Fill)
+            .fading()
+        ),
     ];
     stack![
         container(content)

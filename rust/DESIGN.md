@@ -291,7 +291,8 @@ Line height 16 px for 11–12 px text unless noted.
   comes up as one over a knob or a fader that has none. What only a tooltip
   names (an icon) or reads (a pan) has it once the ring has rested on it for
   half a second. A row or a column of controls that comes many times (a
-  track's header, what lies in its lane, an effect) is one Tab stop
+  track's header, what lies in its lane, an effect, a package among the
+  licenses) is one Tab stop
   (`focus_traversal::row_of`, `column_of`): the arrow keys along it go from
   one control to the next, those across a row to the row over or under it,
   and a slider in it keeps the other two. F6 and Shift+F6 go from panel to

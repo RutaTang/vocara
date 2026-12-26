@@ -68,6 +68,7 @@ use iced::{mouse, window, Element, Event, Length, Rectangle, Renderer, Size, The
 use super::focus_ring::{self, Along, Place, Scope, Shown, RING_GAP, RING_WIDTH};
 use super::keyboard_back::LetGo;
 use super::text_field::{editor, input};
+use crate::ui::core::theme;
 
 /// What the traversal can move the focus to: the state of one of the app's
 /// text fields or of a stop (`focus_ring`), as its `operate` hands it over
@@ -129,6 +130,8 @@ enum Kind {
     Group(Group),
     /// A part of a page that F6 goes to.
     Panel(&'static str),
+    /// A text that the keys scroll.
+    Text,
 }
 
 /// Controls that are one stop of Tab's ([`row_of`], [`column_of`]).
@@ -186,7 +189,8 @@ pub fn menu_scope<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, 
 /// one beside it, as they are laid out, and scroll it into view. None has
 /// the ring until the first of those keys, which gives it to the first card
 /// (→ and ↓) or the last (← and ↑). The keys are a text field's while it is
-/// typed in, and any control's that takes them (a slider).
+/// typed in, and any control's that takes them (a slider); a search field's ↓
+/// (`TextInput::leaves_down`) and its Return go to the first card it has found.
 pub fn card_grid<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     scope(content, Kind::Cards)
 }
@@ -241,6 +245,13 @@ fn group_of<'a, M: 'a>(
 /// control.
 pub fn panel<'a, M: 'a>(name: &'static str, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     scope(content, Kind::Panel(name))
+}
+
+/// `content`, a scroll view of text with nothing in it that can be focused: it
+/// is one stop of Tab's, and the arrow keys, Page Up and Page Down, Space, Home
+/// and End scroll it.
+pub fn read_by_keys<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    scope(focus_ring::stop(content).radius(0.0).reads(), Kind::Text)
 }
 
 /// What a panel's button says of [`panel`]'s keys.
@@ -320,6 +331,8 @@ struct Item {
     /// Which of the groups it is reached in: none for a field, which has the
     /// arrow keys itself, nor for a handle that moves by all of them.
     group: Option<usize>,
+    /// Tab comes to it, not to the first of its group.
+    current: bool,
     panel: Option<&'static str>,
     /// A field's text box, or the whole of a control.
     bounds: Rectangle,
@@ -361,6 +374,7 @@ impl Operation for Survey {
         let card = stop.is_some_and(|stop| stop.place() == Place::Card);
         let left = stop.is_some_and(focus_ring::State::was_left);
         let widget = stop.map(focus_ring::State::number);
+        let current = stop.is_some_and(focus_ring::State::is_current);
         let lines_up = stop.is_some_and(|stop| !stop.takes_every_arrow());
         let group = (self.grouped && lines_up).then(|| self.groups.len() - 1);
         if let Some(item) = traversable(state) {
@@ -372,6 +386,7 @@ impl Operation for Survey {
                 card,
                 widget,
                 group,
+                current,
                 panel: self.panel,
                 bounds,
             });
@@ -424,8 +439,7 @@ impl Survey {
         let here = at.and_then(|at| self.items[at].group);
         let open = |i: &usize| {
             let item = &self.items[*i];
-            let first = |group| self.group(group).find(|&i| self.items[i].open);
-            let lands = item.group.is_none_or(|group| first(group) == Some(*i));
+            let lands = item.group.is_none_or(|group| self.entry(group) == Some(*i));
             item.open && (item.field || navigates) && lands
         };
         let beyond = |i: &usize| {
@@ -455,7 +469,7 @@ impl Survey {
 
     /// What of the `n`th group can have the focus, or has it, in the order that
     /// the keys go through it.
-    fn group(&self, n: usize) -> impl Iterator<Item = usize> {
+    fn group(&self, n: usize) -> impl Iterator<Item = usize> + Clone {
         let here = |&i: &usize| {
             let item = &self.items[i];
             item.group == Some(n) && (item.open || item.focused)
@@ -466,6 +480,13 @@ impl Survey {
             all.sort_by(|&a, &b| left(a).total_cmp(&left(b)));
         }
         all.into_iter()
+    }
+
+    /// Which of the `n`th group Tab comes to.
+    fn entry(&self, n: usize) -> Option<usize> {
+        let mut open = self.group(n).filter(|&i| self.items[i].open);
+        let current = open.clone().find(|&i| self.items[i].current);
+        current.or_else(|| open.next())
     }
 
     /// What the arrow key `to` lands on from what has the ring in a group; None
@@ -729,6 +750,8 @@ struct Located {
     index: usize,
     bounds: Rectangle,
     radius: f32,
+    /// Its ring is drawn inside it.
+    inside: bool,
     /// It lies in a scope within this one, which draws its ring.
     nested: bool,
     panel: Option<&'static str>,
@@ -793,6 +816,7 @@ impl Operation for Locate {
         }
         let stop = state.downcast_ref::<focus_ring::State>();
         let radius = stop.map(focus_ring::State::radius);
+        let inside = stop.is_some_and(focus_ring::State::is_inside);
         let widget = stop.map(focus_ring::State::number);
         let Some(item) = traversable(state) else {
             return;
@@ -806,6 +830,7 @@ impl Operation for Locate {
                 index: self.all.len(),
                 bounds,
                 radius: radius.unwrap_or_default(),
+                inside,
                 nested: self.scopes > 0,
                 panel: self.panel,
                 views: self.around.clone(),
@@ -833,6 +858,7 @@ impl Located {
             around: self.bounds - moved,
             clip,
             radius: self.radius,
+            inside: self.inside,
         }
     }
 
@@ -931,6 +957,73 @@ impl Operation for ScrollTo {
     }
 }
 
+/// How far a key scrolls a text.
+#[derive(Debug, Clone, Copy)]
+enum Scroll {
+    /// Three lines of it, up or down.
+    Lines(f32),
+    /// What shows of it, but for two lines that show still.
+    Pages(f32),
+    Start,
+    End,
+}
+
+impl Scroll {
+    fn of(key: Named, shift: bool) -> Option<Self> {
+        Some(match key {
+            Named::Space if shift => Self::Pages(-1.0),
+            Named::Space => Self::Pages(1.0),
+            _ if shift => return None,
+            Named::ArrowUp => Self::Lines(-1.0),
+            Named::ArrowDown => Self::Lines(1.0),
+            Named::PageUp => Self::Pages(-1.0),
+            Named::PageDown => Self::Pages(1.0),
+            Named::Home => Self::Start,
+            Named::End => Self::End,
+            _ => return None,
+        })
+    }
+}
+
+/// Scrolls the first view there by it.
+struct ScrollBy {
+    by: Option<Scroll>,
+}
+
+impl Operation for ScrollBy {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        state: &mut dyn ScrollableState,
+    ) {
+        let Some(by) = self.by.take() else {
+            return;
+        };
+        let line = theme::type_scale::LINE;
+        let most = (content.height - bounds.height).max(0.0);
+        let to = match by {
+            Scroll::Lines(way) => translation.y + way * 3.0 * line,
+            Scroll::Pages(way) => {
+                let page = (bounds.height - 2.0 * line).max(line);
+                translation.y + way * page
+            }
+            Scroll::Start => 0.0,
+            Scroll::End => most,
+        };
+        state.scroll_to(AbsoluteOffset {
+            x: None,
+            y: Some(to.clamp(0.0, most)),
+        });
+    }
+}
+
 /// Whether a text field in `content` (laid out as `layout`) has the focus:
 /// it holds the keyboard, and a screen's shortcuts leave every key to it.
 /// Asked before the field has the key: a multi-line field lets Escape go
@@ -1023,11 +1116,21 @@ impl<M> FocusScope<'_, M> {
         if modifiers.control() || modifiers.alt() || modifiers.logo() {
             return false;
         }
+        if self.kind == Kind::Text {
+            let by = Scroll::of(key, modifiers.shift());
+            let read = by.is_some() && focus_ring::has_ring_on(&tree.children[0]);
+            if read {
+                let (widget, tree) = (self.content.as_widget_mut(), &mut tree.children[0]);
+                widget.operate(tree, layout, renderer, &mut ScrollBy { by });
+            }
+            return read;
+        }
         let arrow = match key {
             Named::ArrowLeft => Some(Arrow::Left),
             Named::ArrowRight => Some(Arrow::Right),
             Named::ArrowUp => Some(Arrow::Up),
             Named::ArrowDown => Some(Arrow::Down),
+            Named::Enter if self.kind == Kind::Cards => Some(Arrow::Down),
             Named::Home if self.kind != Kind::Cards => Some(Arrow::First),
             Named::End if self.kind != Kind::Cards => Some(Arrow::Last),
             _ => None,
@@ -1066,8 +1169,10 @@ impl<M> FocusScope<'_, M> {
             }
             Some(arrow) => {
                 // The arrow keys are a text field's, those too that it has no
-                // use for.
-                if survey.items.iter().any(|item| item.field && item.focused) {
+                // use for, but the one that a search field leaves; and Return is
+                // that field's alone.
+                let field = survey.items.iter().any(|item| item.field && item.focused);
+                if field && arrow != Arrow::Down || !field && key == Named::Enter {
                     return false;
                 }
                 // Those of a page with no card on it are nobody's.
@@ -1182,7 +1287,8 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             // A menu's row fills it from side to side; a swatch among them
             // has the room round it, and could not show a ring in itself.
             let across = shown.around.width > layout.bounds().width / 2.0;
-            shown.draw(renderer, viewport, self.kind == Kind::Menu && across);
+            let inside = shown.inside || self.kind == Kind::Menu && across;
+            shown.draw(renderer, viewport, inside);
         }
     }
 

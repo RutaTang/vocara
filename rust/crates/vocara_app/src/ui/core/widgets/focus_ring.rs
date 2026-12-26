@@ -897,7 +897,11 @@ pub struct State {
     place: Place,
     /// Whether every arrow key moves its value.
     takes_every_arrow: bool,
+    /// Whether it is the one of its group that Tab comes to.
+    current: bool,
     radius: f32,
+    /// Its ring lies along the inside of its edge.
+    inside: bool,
     /// The value its keys have moved to since the last view, which may not
     /// have come round yet: two keys in one frame are two steps.
     reached: Option<Vec<f64>>,
@@ -916,7 +920,9 @@ impl State {
             enabled: false,
             place: Place::Control,
             takes_every_arrow: false,
+            current: false,
             radius: radius::CONTROL,
+            inside: false,
             reached: None,
             run: None,
             within: false,
@@ -971,6 +977,16 @@ impl State {
 
     pub fn takes_every_arrow(&self) -> bool {
         self.takes_every_arrow
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.current
+    }
+
+    /// Whether the ring lies along the inside of its edge, where there is no
+    /// room round it.
+    pub fn is_inside(&self) -> bool {
+        self.inside
     }
 
     /// The corner radius of what the ring goes round.
@@ -1084,6 +1100,7 @@ pub struct Stop<'a, M> {
     tells: Option<Rc<Cell<bool>>>,
     types: Option<Ask>,
     within: Option<Box<dyn Fn(bool) -> M + 'a>>,
+    reads: bool,
 }
 
 /// `content`, a control, as a stop of the keyboard's (see the module docs):
@@ -1101,6 +1118,7 @@ pub fn stop<'a, M>(content: impl Into<Element<'a, M>>) -> Stop<'a, M> {
         tells: None,
         types: None,
         within: None,
+        reads: false,
     }
 }
 
@@ -1131,6 +1149,13 @@ impl<'a, M> Stop<'a, M> {
     /// stays the page's.
     pub fn steps(mut self, steps: Steps<'a, M>) -> Self {
         self.steps = Some(steps);
+        self
+    }
+
+    /// It is read, and does nothing: what it lies in has its keys
+    /// (`focus_traversal::read_by_keys`).
+    pub(super) fn reads(mut self) -> Self {
+        self.reads = true;
         self
     }
 
@@ -1192,7 +1217,9 @@ impl<'a, M> Stop<'a, M> {
         }
         state.names = names;
         state.leaves = said.leaves;
-        state.enabled = self.on_press.is_some() || self.steps.is_some();
+        state.current = said.current;
+        state.inside = self.reads;
+        state.enabled = self.on_press.is_some() || self.steps.is_some() || self.reads;
         state.place = self.place;
         let steps = self.steps.as_ref();
         state.takes_every_arrow = steps.is_some_and(Steps::takes_every_arrow);
@@ -1527,6 +1554,7 @@ enum Leaves {
 struct Said {
     names: Names,
     leaves: Option<Leaves>,
+    current: bool,
 }
 
 thread_local! {
@@ -1540,6 +1568,7 @@ pub struct Control<'a, M> {
     content: Element<'a, M>,
     names: Names,
     leaves: Option<Leaves>,
+    current: bool,
 }
 
 /// `content`, a control (the first stop in it), with what is to be said of it.
@@ -1549,10 +1578,18 @@ pub fn control<'a, M>(content: impl Into<Element<'a, M>>) -> Control<'a, M> {
         content: content.into(),
         names: Names::default(),
         leaves: None,
+        current: false,
     }
 }
 
 impl<M> Control<'_, M> {
+    /// If `current`, it is the one of its group that Tab comes to, not the first
+    /// (`focus_traversal::column_of`): a list's selected row.
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+
     /// Which control it is, one of its scope's alone: the ring goes where the
     /// name does, whatever widget has it in the next view, and leaves the
     /// widget when that has another. For one that can be built another way or
@@ -1588,6 +1625,7 @@ impl<M> Control<'_, M> {
         let said = Said {
             names: self.names.clone(),
             leaves: self.leaves,
+            current: self.current,
         };
         let before = SAID.replace(Some(said));
         let r = f();
@@ -1738,6 +1776,8 @@ pub struct Shown {
     /// The views it is scrolled in, which cut it off.
     pub clip: Rectangle,
     pub radius: f32,
+    /// It lies along the inside of its edge, whatever it lies in.
+    pub inside: bool,
 }
 
 impl Shown {
