@@ -129,6 +129,30 @@ pub struct LooseFiles {
     pub bytes: u64,
 }
 
+/// What a look at every audio file found (see
+/// [`AssetStore::verify_pool_integrity`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PoolCheck {
+    /// The pooled files whose content isn't the one they are named after.
+    pub corrupt: Vec<String>,
+    /// The assets in use with one of those files.
+    pub damaged: HashSet<String>,
+    /// The assets in use whose file isn't there: it was taken away, or has
+    /// not come yet, as a row can cross to another device before its bytes.
+    pub missing: HashSet<String>,
+    /// Why a file could not be looked at, the first of them, if any could
+    /// not.
+    pub unread: Option<String>,
+}
+
+impl PoolCheck {
+    /// Remembers that what is at [path] could not be looked at, and [why].
+    fn not_read(&mut self, path: &Path, why: &dyn std::fmt::Display) {
+        let said = || format!("{}: {why}", path.display());
+        self.unread.get_or_insert_with(said);
+    }
+}
+
 /// A file of the pool.
 struct PoolFile {
     path: PathBuf,
@@ -1558,11 +1582,12 @@ impl AssetStore {
         Ok(())
     }
 
-    /// Re-hashes every pooled file and returns the paths whose CONTENT no
-    /// longer matches the content address they are stored under.
+    /// Re-hashes every pooled file, and tells those whose CONTENT no longer
+    /// matches the content address they are stored under, and the assets in
+    /// use that have no file.
     ///
-    /// Nothing on the import path can find these. `promote_staged` reuses an
-    /// already-present pool file whose LENGTH matches the freshly staged
+    /// Nothing on the import path can find the first. `promote_staged` reuses
+    /// an already-present pool file whose LENGTH matches the freshly staged
     /// bytes, which is the right guard for what import can actually create —
     /// a truncated crash leftover — but it is not a content check, and
     /// paying for one there would re-read the whole pooled file on every
@@ -1576,15 +1601,30 @@ impl AssetStore {
     /// row) on the strength of a checksum would take a take away from them
     /// to fix an accounting problem. The count goes in the repair report and
     /// the paths go to the diagnostics log, and what to do about it stays
-    /// the user's call.
-    pub fn verify_pool_integrity(&self) -> Result<Vec<String>> {
+    /// the user's call. So does a file that isn't there, which can come back.
+    ///
+    /// A file or folder that can't be read stops nothing: the others are
+    /// looked at all the same.
+    pub fn verify_pool_integrity(&self) -> Result<PoolCheck> {
         let pool = self.root.join("assets");
-        if !pool.is_dir() {
-            return Ok(Vec::new());
-        }
-        let mut bad = Vec::new();
-        for e in list_recursive(&pool)? {
-            let e = e?;
+        let mut check = PoolCheck::default();
+        // The files there are, and the corrupt ones, as a row has their path.
+        let (mut there, mut corrupt) = (HashSet::new(), HashSet::new());
+        let away = !pool.is_dir();
+        let listing = match away {
+            true => None,
+            false => list_recursive(&pool)
+                .map_err(|e| check.not_read(&pool, &e))
+                .ok(),
+        };
+        for e in listing.into_iter().flatten() {
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    check.not_read(&pool, &e);
+                    continue;
+                }
+            };
             if e.kind != EntityKind::File {
                 continue;
             }
@@ -1599,16 +1639,80 @@ impl AssetStore {
             if dart::string_length(hash) != 64 {
                 continue; // not a content-addressed pool file
             }
-            // Unreadable right now: that is a different failure (and one the
-            // caller will meet again on playback). Not evidence of wrong
-            // content.
-            if let Ok(actual) = Self::sha256_of_file(&e.path) {
-                if actual != hash {
-                    bad.push(e.path.to_string_lossy().into_owned());
+            let rel = e.path.strip_prefix(&self.root).unwrap_or(&e.path);
+            let rel = rel.to_string_lossy().into_owned();
+            match Self::sha256_of_file(&e.path) {
+                Ok(actual) => {
+                    if actual != hash {
+                        check.corrupt.push(e.path.to_string_lossy().into_owned());
+                        corrupt.insert(rel.clone());
+                    }
+                }
+                // Moved away since it was listed.
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+                // Unreadable right now: that is a different failure (and one
+                // the caller will meet again on playback). Not evidence of
+                // wrong content.
+                Err(why) => check.not_read(&e.path, &why),
+            }
+            there.insert(rel);
+        }
+        // After the files: a take saved meanwhile has a file that was not
+        // listed, which is looked for below, and one deleted meanwhile has no
+        // row in use any more.
+        for (id, rel) in self.paths_in_use()? {
+            let Some(rel) = rel else {
+                check.missing.insert(id);
+                continue;
+            };
+            if corrupt.contains(&rel) {
+                check.damaged.insert(id);
+            } else if !there.contains(&rel) {
+                let path = PathBuf::from(self.join_root(&rel));
+                match self.is_there(&path) {
+                    // Nothing is known of the files of a folder that is away.
+                    Ok(false) if away => check.not_read(&pool, &"the folder is away"),
+                    Ok(false) => {
+                        check.missing.insert(id);
+                    }
+                    Ok(true) => {}
+                    Err(e) => check.not_read(&path, &e),
                 }
             }
         }
-        Ok(bad)
+        Ok(check)
+    }
+
+    /// The assets in use, each with the path its file has under the root on
+    /// this device: none for one that was never here.
+    fn paths_in_use(&self) -> Result<Vec<(String, Option<String>)>> {
+        let named = self.named_by(Rows::InUse)?;
+        let sql = "SELECT id, local_rel_path FROM assets";
+        let mut all = self.db.query(sql, [], |r| {
+            Ok((
+                r.get::<_, String>("id")?,
+                r.get::<_, Option<String>>("local_rel_path")?,
+            ))
+        })?;
+        all.retain(|(id, _)| named.contains(id));
+        Ok(all)
+    }
+
+    /// Whether the file at [path], under the root, is there. Fails when that
+    /// can't be told: it can't be looked at, or a link leads to it or its
+    /// folder, and to a disk that isn't there, say.
+    fn is_there(&self, path: &Path) -> io::Result<bool> {
+        match fs::metadata(path) {
+            Ok(found) => Ok(found.is_file()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut on_the_way = path.ancestors().take_while(|p| p.starts_with(&self.root));
+                match on_the_way.any(|p| p.is_symlink() && !p.exists()) {
+                    true => Err(e),
+                    false => Ok(false),
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Reclaims pool files that this library is done with — by moving them

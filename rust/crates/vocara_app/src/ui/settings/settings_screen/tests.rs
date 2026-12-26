@@ -1320,7 +1320,7 @@ fn repair_library_confirms_runs_the_repair_and_toasts_the_report() {
     };
     assert_eq!(confirm.title, "Repair library?");
     assert!(confirm.body.as_deref().is_some_and(
-        |b| b.contains("whose practice, take or audio is gone is removed. You are asked first")
+        |b| b.contains("whose practice or take is gone is removed. You are asked first")
     ));
     assert_eq!(confirm.confirm_label, "Repair");
     assert!(!confirm.destructive);
@@ -1439,7 +1439,7 @@ fn a_library_that_is_not_to_be_mended_is_said_to_be_unchanged() {
     let asks = library.repair_library(None).expect("asked");
 
     let mut page = Setup::new().mount();
-    page.send(Message::Repaired(Ok(asks)));
+    page.send(Message::Repaired(Ok(Box::new(asks))));
     assert_eq!(told(&page).title, "Mend the library?");
     page.answer(DialogResult::Confirmed(false));
     assert_eq!(page.screen.toast(), Some("Nothing was changed."));
@@ -1452,15 +1452,50 @@ fn a_repair_that_asks_about_audio_files_offers_to_show_them() {
     let mut repairs = Repairs::default();
     repairs.loose.files = vec!["/library/assets/a.wav".into()];
     let mended = None;
-    page.send(Message::Repaired(Ok(RepairOutcome::Asks {
+    page.send(Message::Repaired(Ok(Box::new(RepairOutcome::Asks {
         repairs: repairs.clone(),
         mended,
-    })));
+    }))));
     assert_eq!(told(&page).title, "Move 1 audio file to the trash?");
     assert_eq!(told(&page).files, repairs.loose.files);
     page.answer(DialogResult::Confirmed(false));
     assert!(!page.screen.repairing());
     assert_eq!(page.screen.toast(), Some("Nothing was removed."));
+}
+
+// It said "Everything looks consistent.", in a toast.
+#[test]
+fn a_repair_that_misses_audio_files_names_them_until_it_is_closed() {
+    use vocara_services::persistence::FilesOf;
+    let mut page = Setup::new().mount();
+    let take = "the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}";
+    let of = || FilesOf {
+        files: 1,
+        named: vec![take.to_string()],
+        ..FilesOf::default()
+    };
+    let missing = RepairReport {
+        missing: of(),
+        ..RepairReport::default()
+    };
+    let damaged = RepairReport {
+        corrupt_pool_files: 1,
+        corrupt: of(),
+        ..RepairReport::default()
+    };
+    for report in [missing, damaged] {
+        page.send(Message::Repaired(Ok(Box::new(RepairOutcome::Finished(
+            report,
+        )))));
+        assert_eq!(told(&page).title, "Repair finished");
+        let body = told(&page).body.as_deref().expect("what it found");
+        assert!(body.contains(take), "{body}");
+        assert!(!body.contains("consistent"), "{body}");
+        assert_eq!(told(&page).confirm_label, REVEAL_LIBRARY);
+        assert!(!told(&page).destructive);
+        page.answer(DialogResult::Confirmed(false));
+        assert!(page.screen.toast().is_none());
+    }
 }
 
 // It said "It is safe to try again later.", which nothing had told it, in a
@@ -1764,7 +1799,7 @@ fn export_diagnostics_does_nothing_when_the_save_panel_is_cancelled() {
 fn a_toast_stays_its_time_and_a_new_one_replaces_it() {
     let mut page = Setup::new().mount();
     let nothing_to_do = RepairOutcome::Finished(RepairReport::default());
-    page.send(Message::Repaired(Ok(nothing_to_do)));
+    page.send(Message::Repaired(Ok(Box::new(nothing_to_do))));
     let first = page.screen.toast_seq().expect("a toast");
     page.send(Message::Exported(Exported::Saved));
     assert_eq!(page.screen.toast(), Some(DIAGNOSTICS_SAVED));

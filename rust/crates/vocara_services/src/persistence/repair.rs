@@ -1,6 +1,6 @@
 //! Settings' "Repair library".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use vocara_store::db::backup;
@@ -8,7 +8,7 @@ use vocara_store::db::disagreement::{describe, Changed};
 use vocara_store::db::hold::Mended;
 use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, PracticeRow, TechniqueMediaRow, TrackRow};
-use vocara_store::db::{AssetStore, LooseFiles};
+use vocara_store::db::{AssetStore, LooseFiles, PoolCheck};
 use vocara_store::sync::integrity_checker::{
     IntegrityChecker, IntegrityViolation, Repaired, MISREAD, UNREAD,
 };
@@ -98,6 +98,20 @@ impl Repairs {
     }
 }
 
+/// Audio files that something is wrong with, by the takes, backing tracks and
+/// technique examples they are of.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FilesOf {
+    /// How many files that is.
+    pub files: usize,
+    /// What the first few of those are, for the user.
+    pub named: Vec<String>,
+    /// How many more there are.
+    pub more: usize,
+    /// Whether one of them is a video.
+    pub video: bool,
+}
+
 /// What one [`Persistence::repair_library`] pass found and did.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RepairReport {
@@ -120,6 +134,12 @@ pub struct RepairReport {
     /// stored under (see [`AssetStore::verify_pool_integrity`]). Reported,
     /// never touched: the file is still the user's recording.
     pub corrupt_pool_files: usize,
+    /// What those are of, as far as they are in use.
+    pub corrupt: FilesOf,
+    /// The files that aren't there, of what is in use: taken away, or not
+    /// here yet. Reported, and nothing is done about them: they can come
+    /// back.
+    pub missing: FilesOf,
     /// Whether some of them could not be read to tell.
     pub unverified: bool,
     /// The copy of the library from before the pass changed it, if it did.
@@ -203,8 +223,8 @@ impl Persistence {
     /// the engine never takes the write gate, and nothing holding the gate
     /// waits on a pump.
     ///
-    /// The pool's content check ([`AssetStore::verify_pool_integrity`]) runs
-    /// after both, outside them: it only reads, and inside the gate a
+    /// The check of the pool's files ([`AssetStore::verify_pool_integrity`])
+    /// runs after both, outside them: it only reads, and inside the gate a
     /// re-hash of the whole pool held every save — the one that arms REC
     /// included — for as long as it took, minutes for a large library.
     pub fn repair_library(&self, agreed: Option<&Repairs>) -> Result<RepairOutcome, Error> {
@@ -212,13 +232,14 @@ impl Persistence {
         match &outcome {
             Ok(RepairOutcome::Finished(r)) => log(&format!(
                 "repairLibrary: mended: {}, {}, unrepaired: {}, lyrics unread: {}, \
-                 assetsSwept: {}, corruptPoolFiles: {}",
+                 assetsSwept: {}, corruptPoolFiles: {}, missingFiles: {}",
                 r.mended.is_some(),
                 in_short(&r.repairs),
                 r.unrepaired,
                 r.lyrics_unread.len(),
                 r.assets_swept,
-                r.corrupt_pool_files
+                r.corrupt_pool_files,
+                r.missing.files
             )),
             Ok(RepairOutcome::Asks { repairs, .. }) => {
                 log(&format!("repairLibrary: asks first, {}", in_short(repairs)))
@@ -240,25 +261,111 @@ impl Persistence {
             return Ok(repaired);
         };
         // After the sweeps, so files on their way out are not re-hashed; one
-        // a later sweep takes mid-pass reads as unreadable, not corrupt.
+        // a later sweep takes mid-pass reads as gone, not corrupt.
         // Reports only — see AssetStore::verify_pool_integrity for why
         // nothing is touched.
-        match self.assets.verify_pool_integrity() {
-            Ok(corrupt) => {
-                for path in &corrupt {
-                    log(&format!(
-                        "pooled file does not match its content address: {path}"
-                    ));
-                }
-                report.corrupt_pool_files = corrupt.len();
-            }
+        if let Err(e) = self.verify(&mut report) {
             // The repair is done all the same.
-            Err(e) => {
-                log(&format!("the pool could not be read ({e})"));
-                report.unverified = true;
-            }
+            log(&format!("the audio files could not be checked ({e})"));
+            report.unverified = true;
         }
         Ok(RepairOutcome::Finished(report))
+    }
+
+    /// Has the report say what is wrong with the audio files.
+    fn verify(&self, report: &mut RepairReport) -> Result<(), Error> {
+        let PoolCheck {
+            corrupt,
+            damaged,
+            missing,
+            unread,
+        } = self.assets.verify_pool_integrity()?;
+        for path in &corrupt {
+            log(&format!(
+                "pooled file does not match its content address: {path}"
+            ));
+        }
+        if let Some(why) = unread {
+            log(&format!("the pool could not all be read ({why})"));
+            report.unverified = true;
+        }
+        report.corrupt_pool_files = corrupt.len();
+        report.corrupt = self.files_of(&damaged)?;
+        report.missing = self.files_of(&missing)?;
+        Ok(())
+    }
+
+    /// What the files of [assets] are of: the takes and backing tracks of the
+    /// songs there are, the last changed first, then the techniques'
+    /// examples. The song that a backing was extracted from isn't here: the
+    /// practice keeps it for the Original, which is a track of its own.
+    fn files_of(&self, assets: &HashSet<String>) -> Result<FilesOf, Error> {
+        /// A take or a backing track, or `n` examples of one technique.
+        struct Of {
+            table: &'static str,
+            owner: String,
+            row: String,
+            n: usize,
+        }
+        let mut of = FilesOf::default();
+        if assets.is_empty() {
+            return Ok(of);
+        }
+        let tracks = "SELECT t.id AS owner, t.id AS id, a.id AS asset, a.content_hash AS hash, \
+                      0 AS video FROM clips c \
+                      JOIN tracks t ON t.id = c.track_id AND t.deleted_at IS NULL \
+                      JOIN practices p ON p.id = t.practice_id AND p.deleted_at IS NULL \
+                      JOIN assets a ON a.id = c.asset_id WHERE c.deleted_at IS NULL \
+                      ORDER BY p.updated_at DESC, p.id, t.kind = 'vocal', t.order_index, t.id";
+        let examples = "SELECT t.id AS owner, m.id AS id, a.id AS asset, a.content_hash AS hash, \
+                        m.kind = 'video' AS video FROM technique_media m \
+                        JOIN techniques t ON t.id = m.technique_id AND t.deleted_at IS NULL \
+                        JOIN assets a ON a.id = m.asset_id WHERE m.deleted_at IS NULL \
+                        ORDER BY t.name, t.id, m.order_index, m.id";
+        let (mut files, mut all) = (HashSet::new(), Vec::<Of>::new());
+        for (table, sql) in [("tracks", tracks), ("technique_media", examples)] {
+            let rows = self.db.query(sql, [], |r| {
+                Ok((
+                    r.get::<_, String>("owner")?,
+                    r.get::<_, String>("id")?,
+                    r.get::<_, String>("asset")?,
+                    r.get::<_, String>("hash")?,
+                    r.get::<_, bool>("video")?,
+                ))
+            })?;
+            for (owner, row, asset, hash, video) in rows {
+                if !assets.contains(&asset) {
+                    continue;
+                }
+                files.insert(hash);
+                of.video |= video;
+                match all.last_mut() {
+                    // Another clip of the take, or example of the technique.
+                    Some(last) if last.table == table && last.owner == owner => {
+                        last.n += usize::from(last.row != row);
+                    }
+                    _ => all.push(Of {
+                        table,
+                        owner,
+                        row,
+                        n: 1,
+                    }),
+                }
+            }
+        }
+        of.files = files.len();
+        for one in &all {
+            if of.named.len() == Repairs::NAMED {
+                of.more += one.n;
+                continue;
+            }
+            let said = self.said(one.table, &one.row)?;
+            of.named.push(match one.n {
+                1 => said,
+                n => said.replacen("an example", &format!("{n} examples"), 1),
+            });
+        }
+        Ok(of)
     }
 
     fn repair_pass(&self, agreed: Option<&Repairs>) -> Result<RepairOutcome, Error> {
@@ -394,6 +501,8 @@ impl Persistence {
             unreclaimed,
             still_held,
             corrupt_pool_files: 0,
+            corrupt: FilesOf::default(),
+            missing: FilesOf::default(),
             unverified: false,
             backup: check.backup().or_else(|| {
                 let copy = check.mended()?.copy?;

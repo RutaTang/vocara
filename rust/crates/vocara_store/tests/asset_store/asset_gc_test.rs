@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use vocara_model::util::id::new_id;
 use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, OplogRow, PracticeRow, TrackRow};
 use vocara_store::db::schema::ALL_TABLES;
@@ -1049,23 +1050,129 @@ fn a_referenced_asset_survives_sweep_then_is_collectable_once_unused() {
 
 // Pool content verification.
 
+/// The pooled files whose content changed.
+fn corrupt(f: &Fixture) -> Vec<String> {
+    f.store.verify_pool_integrity().unwrap().corrupt
+}
+
+/// A live practice that names the asset [id].
+fn use_asset(f: &Fixture, id: &str) {
+    let stamp = f.writer.stamp();
+    let practice = PracticeRow {
+        id: new_id(),
+        separation_asset_id: Some(id.to_string()),
+        created_at: stamp.at(),
+        updated_at: stamp.at(),
+        hlc_packed: stamp.hlc.packed(),
+        ..Default::default()
+    };
+    f.db.insert(&practice).unwrap();
+}
+
+// It looked at the files there are alone: a take whose file was taken away
+// was in a library that "looks consistent".
+#[test]
+fn an_asset_in_use_whose_file_is_not_there_is_told() {
+    let _g = shared();
+    let f = Fixture::new();
+    let import = |name: &str, bytes: &[u8]| f.import(&f.make_src(name, bytes));
+    let [kept, gone, never_here, changed] =
+        [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(name, byte)| {
+            let id = import(&format!("{name}.wav"), &[byte, byte]);
+            use_asset(&f, &id);
+            id
+        });
+    let file = |id: &str| PathBuf::from(f.resolve(id).unwrap());
+    // Of nothing in use, and of something deleted.
+    let unused = import("e.wav", &[5, 5]);
+    fs::remove_file(file(&unused)).unwrap();
+    let deleted = f.import_let_go(&f.make_src("f.wav", &[6, 6]));
+    fs::remove_file(file(&deleted)).unwrap();
+    let check = f.store.verify_pool_integrity().unwrap();
+    assert_eq!(check, Default::default(), "all is as it should be");
+
+    // With its folder, or without.
+    fs::remove_dir_all(file(&gone).parent().unwrap()).unwrap();
+    // As a row that came from another device is until its file has.
+    fs::remove_file(file(&never_here)).unwrap();
+    let nowhere = "UPDATE assets SET local_rel_path = NULL WHERE id = ?";
+    f.db.execute(nowhere, [&never_here]).unwrap();
+    fs::write(file(&changed), [4, 5]).unwrap();
+    let check = f.store.verify_pool_integrity().unwrap();
+    assert_eq!(check.missing, HashSet::from([gone, never_here]));
+    assert_eq!(check.damaged, HashSet::from([changed]));
+    assert_eq!(check.corrupt.len(), 1);
+    assert_eq!(check.unread, None);
+    assert!(file(&kept).exists());
+}
+
+// Nobody knows of a file on a disk that isn't there whether it is.
+#[test]
+#[cfg(unix)]
+fn a_file_that_can_not_be_looked_at_is_not_told_as_missing() {
+    use std::os::unix::fs::symlink;
+    let _g = shared();
+    let f = Fixture::new();
+    let [away, gone, changed] = [("a", 1), ("b", 2), ("c", 3)].map(|(name, byte)| {
+        let id = f.import(&f.make_src(&format!("{name}.wav"), &[byte, byte]));
+        use_asset(&f, &id);
+        id
+    });
+    let file = |id: &str| PathBuf::from(f.resolve(id).unwrap());
+    let shard = file(&away).parent().unwrap().to_path_buf();
+    fs::remove_dir_all(&shard).unwrap();
+    symlink(f.root().join("no-such-disk"), &shard).unwrap();
+    fs::remove_file(file(&gone)).unwrap();
+    fs::write(file(&changed), [3, 4]).unwrap();
+    let check = f.store.verify_pool_integrity().unwrap();
+    assert!(check.unread.is_some());
+    // What is known of the others is told all the same.
+    assert_eq!(check.missing, HashSet::from([gone]));
+    assert_eq!(check.damaged, HashSet::from([changed]));
+
+    // The folder of them all.
+    let pool = f.root().join("assets");
+    fs::rename(&pool, f.root().join("elsewhere")).unwrap();
+    let check = f.store.verify_pool_integrity().unwrap();
+    assert!(check.unread.is_some() && check.missing.is_empty());
+}
+
+// Without leave to read it, a file was passed over as if all were well.
+#[test]
+#[cfg(unix)]
+fn a_file_or_folder_that_can_not_be_read_is_told() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = shared();
+    let f = Fixture::new();
+    let id = f.import(&f.make_src("a.wav", &[1, 2]));
+    use_asset(&f, &id);
+    let file = PathBuf::from(f.resolve(&id).unwrap());
+    for shut in [file.as_path(), file.parent().unwrap()] {
+        let before = fs::metadata(shut).unwrap().permissions();
+        fs::set_permissions(shut, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it all the same.
+        let shuts = fs::read(&file).is_err();
+        let check = f.store.verify_pool_integrity().unwrap();
+        fs::set_permissions(shut, before).unwrap();
+        assert_eq!(check.unread.is_some(), shuts);
+        assert!(check.missing.is_empty() && check.corrupt.is_empty());
+    }
+}
+
 #[test]
 fn a_pooled_file_whose_bytes_changed_under_its_content_address_is_reported_and_left_alone() {
     let _g = shared();
     let f = Fixture::new();
     let id = f.import(&f.make_src("take.wav", &[1, 2, 3]));
     let pooled = f.resolve(&id).unwrap();
-    assert!(f.store.verify_pool_integrity().unwrap().is_empty());
+    assert!(corrupt(&f).is_empty());
 
     // Same length, different bytes: exactly what the import path's length
     // check cannot see (and what it would never create — this is rot or an
     // outside edit), so the content check has to be the one that finds it.
     fs::write(&pooled, [1, 2, 4]).unwrap();
 
-    assert_eq!(
-        f.store.verify_pool_integrity().unwrap(),
-        std::slice::from_ref(&pooled)
-    );
+    assert_eq!(corrupt(&f), std::slice::from_ref(&pooled));
     // Reported, never touched: it is still the user's recording.
     assert!(Path::new(&pooled).exists());
     assert_eq!(fs::read(&pooled).unwrap(), [1, 2, 4]);
@@ -1084,7 +1191,7 @@ fn a_truncated_pool_file_is_caught_by_the_import_path_before_verification_is_nee
     // verified bytes (the length guard's actual job).
     assert_eq!(f.import(&src), id);
     assert_eq!(fs::read(&pooled).unwrap(), [1, 2, 3]);
-    assert!(f.store.verify_pool_integrity().unwrap().is_empty());
+    assert!(corrupt(&f).is_empty());
 }
 
 #[test]
@@ -1092,5 +1199,5 @@ fn an_in_flight_part_copy_is_not_mistaken_for_a_damaged_pool_file() {
     let _g = shared();
     let f = Fixture::new();
     f.make_src("assets/.staging/ABC.part", &[9, 9]);
-    assert!(f.store.verify_pool_integrity().unwrap().is_empty());
+    assert!(corrupt(&f).is_empty());
 }

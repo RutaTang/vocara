@@ -15,5 +15,5 @@ pub mod schema;
 pub mod writable;
 pub mod write_gate;
 
-pub use asset_store::{AssetStore, LooseFiles};
+pub use asset_store::{AssetStore, LooseFiles, PoolCheck};
 pub use schema::{AppDatabase, CURRENT_SCHEMA_VERSION};
