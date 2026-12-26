@@ -144,13 +144,19 @@ pub struct RepairReport {
     /// use has its file in it (see [`PoolCheck::folder_missing`]): said for
     /// all of them.
     pub folder_missing: bool,
-    /// Whether some of them could not be read to tell.
+    /// The files, of what is in use, that can't be read, so nobody knows
+    /// whether they are damaged, or there at all.
+    pub unreadable: FilesOf,
+    /// Whether some other file could not be read to tell, or all of this
+    /// could not be looked at.
     pub unverified: bool,
     /// The copy of the library from before the pass changed it, if it did.
     pub backup: Option<PathBuf>,
 }
 
 /// How a [`Persistence::repair_library`] pass ended.
+// Large either way, and there is one per repair.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepairOutcome {
     /// It is done.
@@ -237,7 +243,7 @@ impl Persistence {
             Ok(RepairOutcome::Finished(r)) => log(&format!(
                 "repairLibrary: mended: {}, {}, unrepaired: {}, lyrics unread: {}, \
                  assetsSwept: {}, corruptPoolFiles: {}, missingFiles: {}, \
-                 folderMissing: {}",
+                 folderMissing: {}, unreadableFiles: {}",
                 r.mended.is_some(),
                 in_short(&r.repairs),
                 r.unrepaired,
@@ -245,7 +251,8 @@ impl Persistence {
                 r.assets_swept,
                 r.corrupt_pool_files,
                 r.missing.files,
-                r.folder_missing
+                r.folder_missing,
+                r.unreadable.files
             )),
             Ok(RepairOutcome::Asks { repairs, .. }) => {
                 log(&format!("repairLibrary: asks first, {}", in_short(repairs)))
@@ -285,6 +292,7 @@ impl Persistence {
             damaged,
             missing,
             folder_missing,
+            unreadable,
             unread,
         } = self.assets.verify_pool_integrity()?;
         for path in &corrupt {
@@ -292,23 +300,27 @@ impl Persistence {
                 "pooled file does not match its content address: {path}"
             ));
         }
-        if let Some(why) = unread {
+        if let Some(why) = &unread {
             log(&format!("the pool could not all be read ({why})"));
-            report.unverified = true;
         }
         report.corrupt_pool_files = corrupt.len();
         report.corrupt = self.files_of(&damaged)?;
         report.missing = self.files_of(&missing)?;
         report.folder_missing = folder_missing;
+        report.unreadable = self.files_of(&unreadable)?;
+        // Said of what nothing in use is about: the rest is named.
+        report.unverified = unread.is_some() && report.unreadable.files == 0;
         Ok(())
     }
 
     /// What the files of [assets] are of: the takes and backing tracks of the
-    /// songs there are, the last changed first, then the techniques'
-    /// examples. The song that a backing was extracted from isn't here: the
-    /// practice keeps it for the Original, which is a track of its own.
+    /// songs there are, the last changed first, then the originals that a
+    /// backing was extracted from and the techniques' examples. An original
+    /// has a track of its own as long as the song offers it, and is told as
+    /// that, not twice.
     fn files_of(&self, assets: &HashSet<String>) -> Result<FilesOf, Error> {
-        /// A take or a backing track, or `n` examples of one technique.
+        /// A take or a backing track, the song whose backing was extracted, or
+        /// `n` examples of one technique.
         struct Of {
             table: &'static str,
             owner: String,
@@ -330,8 +342,20 @@ impl Persistence {
                         JOIN techniques t ON t.id = m.technique_id AND t.deleted_at IS NULL \
                         JOIN assets a ON a.id = m.asset_id WHERE m.deleted_at IS NULL \
                         ORDER BY t.name, t.id, m.order_index, m.id";
+        let extracted = "SELECT p.id AS owner, p.id AS id, a.id AS asset, a.content_hash AS hash, \
+                         0 AS video FROM practices p \
+                         JOIN assets a ON a.id = p.separation_asset_id \
+                         WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM clips c \
+                         JOIN tracks t ON t.id = c.track_id AND t.deleted_at IS NULL \
+                         JOIN assets o ON o.id = c.asset_id WHERE c.deleted_at IS NULL \
+                         AND t.practice_id = p.id AND o.content_hash = a.content_hash) \
+                         ORDER BY p.updated_at DESC, p.id";
         let (mut files, mut all) = (HashSet::new(), Vec::<Of>::new());
-        for (table, sql) in [("tracks", tracks), ("technique_media", examples)] {
+        for (table, sql) in [
+            ("tracks", tracks),
+            ("practices", extracted),
+            ("technique_media", examples),
+        ] {
             let rows = self.db.query(sql, [], |r| {
                 Ok((
                     r.get::<_, String>("owner")?,
@@ -369,6 +393,10 @@ impl Persistence {
             }
             let said = self.said(one.table, &one.row)?;
             of.named.push(match one.n {
+                _ if one.table == "practices" => {
+                    let backing = "the original that the backing track of";
+                    said.replacen("the song", backing, 1) + " was extracted from"
+                }
                 1 => said,
                 n => said.replacen("an example", &format!("{n} examples"), 1),
             });
@@ -512,6 +540,7 @@ impl Persistence {
             corrupt: FilesOf::default(),
             missing: FilesOf::default(),
             folder_missing: false,
+            unreadable: FilesOf::default(),
             unverified: false,
             backup: check.backup().or_else(|| {
                 let copy = check.mended()?.copy?;

@@ -1126,6 +1126,11 @@ fn a_file_that_can_not_be_looked_at_is_not_told_as_missing() {
     fs::write(file(&changed), [3, 4]).unwrap();
     let check = f.store.verify_pool_integrity().unwrap();
     assert!(check.unread.is_some());
+    assert_eq!(
+        check.unreadable,
+        HashSet::from([away]),
+        "nor is it kept back"
+    );
     // What is known of the others is told all the same.
     assert_eq!(check.missing, HashSet::from([gone]));
     assert_eq!(check.damaged, HashSet::from([changed]));
@@ -1195,6 +1200,8 @@ fn a_file_or_folder_that_can_not_be_read_is_told() {
         let check = f.store.verify_pool_integrity().unwrap();
         fs::set_permissions(shut, before).unwrap();
         assert_eq!(check.unread.is_some(), shuts);
+        assert_eq!(check.unreadable.contains(&id), shuts);
+        assert_eq!(check.unreadable.len(), usize::from(shuts));
         assert!(check.missing.is_empty() && check.corrupt.is_empty());
     }
 }

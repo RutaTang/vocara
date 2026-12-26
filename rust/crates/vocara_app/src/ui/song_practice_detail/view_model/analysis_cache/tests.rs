@@ -39,6 +39,8 @@ use vocara_tract::anatomy::BodyMix;
 
 use super::*;
 
+mod left_behind;
+
 // --- Fakes ----------------------------------------------------------------------
 
 /// Serves canned per-path analysis, so the cache's compute paths run for real
@@ -412,7 +414,7 @@ impl Driver {
 const HOP: i64 = 100;
 const SR: i64 = 1000;
 
-fn metrics(frames: usize) -> Arc<VoiceMetrics> {
+pub(in super::super) fn metrics(frames: usize) -> Arc<VoiceMetrics> {
     Arc::new(metrics_value(frames))
 }
 
@@ -446,7 +448,7 @@ fn metrics_value(frames: usize) -> VoiceMetrics {
     }
 }
 
-fn spec(frames: usize, bins: usize) -> Arc<Spectrogram> {
+pub(in super::super) fn spec(frames: usize, bins: usize) -> Arc<Spectrogram> {
     Arc::new(Spectrogram {
         frames,
         bins,

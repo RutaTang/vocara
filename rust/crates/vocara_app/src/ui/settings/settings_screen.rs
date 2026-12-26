@@ -849,11 +849,7 @@ impl SettingsScreen {
             }
             Ok(RepairOutcome::Finished(report)) => {
                 let summary = repair_summary(&report);
-                // The names of takes are more than a toast's time to read,
-                // and the folder is where their files are missing, or the
-                // folder of them all.
-                let names = !(report.missing.named.is_empty() && report.corrupt.named.is_empty());
-                if report.backup.is_none() && !names && !report.folder_missing {
+                if !repair_words::is_to_be_read(&report) {
                     self.show_toast(format!("Repair finished. {summary}"));
                     return Update::none();
                 }

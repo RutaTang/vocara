@@ -1108,6 +1108,36 @@ fn rec_an_edit_inside_the_arm_window_is_refused() {
     assert_eq!(clips_of(&w.repo.stored(), "take1"), 2);
 }
 
+// REC looks at the song's files, as Play does. What it finds can't be taken in
+// under the take, which reads and saves the song as it ends.
+#[test]
+fn a_file_that_changed_before_rec_is_taken_in_once_the_take_has_landed() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("backing.wav");
+    std::fs::write(&file, "one").expect("written");
+    let mut practice = seed(false);
+    practice.accompaniment = Some(Arc::new(backing().with_audio(
+        file.to_string_lossy().into_owned(),
+        0,
+        5000,
+        vec![0.5; 4],
+    )));
+    let w = World::new(practice);
+    let mic = FakeMic::new(&w.finalizer);
+    let mut s = w.pump_vm(Open::graph(&Graph::new(), &mic));
+    let drawn = |s: &Screen| s.track("acc").clips[0].waveform_peaks.clone();
+    std::fs::write(&file, "another").expect("written");
+    s.select("take1");
+    s.record();
+    s.pump_until(|s| s.vm.files_were_looked_at());
+    assert!(s.vm.is_recording());
+    assert_eq!(drawn(&s), [0.5; 4], "not under the take");
+    s.stop();
+    s.settle();
+    assert_ne!(drawn(&s), [0.5; 4]);
+    assert_eq!(clips_of(&w.repo.stored(), "take1"), 2, "which landed");
+}
+
 #[test]
 fn an_edit_refused_while_a_stopped_take_saves_says_so_not_to_stop_recording() {
     let w = World::new(seed(false));

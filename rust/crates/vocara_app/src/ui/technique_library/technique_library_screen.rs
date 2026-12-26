@@ -77,7 +77,7 @@ use crate::ui::core::widgets::animated::animated_container;
 use crate::ui::core::widgets::confirm_dialog::ConfirmDialog;
 use crate::ui::core::widgets::controls::{icon_button, popup_button};
 use crate::ui::core::widgets::fading_scrollbar::{fading_scrollbar, scrollable, Fading};
-use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
+use crate::ui::core::widgets::fatal_open_screen::{list_unread, REVEAL_LIBRARY};
 use crate::ui::core::widgets::just_placed::just_placed;
 use crate::ui::core::widgets::keyed::keyed;
 use crate::ui::core::widgets::line_icon::glyphs;
@@ -758,7 +758,7 @@ impl TechniqueLibraryScreen {
         // is cached: with techniques already on screen, a failed refresh
         // shouldn't blank them out.
         if vm.load().error() && vm.all().is_empty() {
-            return ("error", error_state());
+            return ("error", error_state(list_unread(vm.load().failure())));
         }
         if vm.all().is_empty() {
             return ("empty", empty_state());
@@ -1431,11 +1431,11 @@ fn state_message<'a>(
 /// Shown when the technique list fails to load — distinct from the empty
 /// state so a read error is never mistaken for a lost library. Offers a
 /// Retry that re-runs the load, and the library folder, as Home's does.
-fn error_state<'a>() -> Element<'a, Message> {
+fn error_state<'a>(why: &'static str) -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
         "Couldn\u{2019}t load your techniques",
-        LIBRARY_UNREADABLE,
+        why,
         Some(
             row![
                 studio_button(REVEAL_LIBRARY, Message::RevealLibrary),

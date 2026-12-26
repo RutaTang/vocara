@@ -5899,6 +5899,28 @@ fn a_second_back_while_the_take_lands_leaves_the_page_once() {
     assert_eq!(h.repo.stored().vocal_tracks.len(), 2, "the take landed");
 }
 
+// What waits for the page to be quiet: `FinishedAnalyses::set_sounding`.
+#[test]
+fn the_page_sounds_as_a_take_starts_and_until_it_has_landed_and_as_it_plays() {
+    let ready = Gate::new();
+    let (mut h, _mic) = take_flow(Some(&ready), ok_analyze());
+    let press = |h: &mut Harness, button| h.send(Message::Transport(button));
+    assert!(!h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::StartRecording);
+    h.pump_until(|h| h.vm().recording().is_starting_take());
+    assert!(h.screen.sounds(), "the microphone opens");
+    ready.open();
+    h.pump_until(|h| h.vm().is_recording());
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::StopRecording);
+    h.settle();
+    assert!(!h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::TogglePlay);
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::TogglePlay);
+    assert!(!h.screen.sounds());
+}
+
 /// [t], its first clip without its audio file.
 fn without_audio(mut t: AudioTrack) -> Arc<AudioTrack> {
     t.clips[0].audio_file_path = format!("asset://{}", t.id);

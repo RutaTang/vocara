@@ -145,6 +145,7 @@
 
 mod edits;
 pub use edits::MergeQuestion;
+mod files;
 mod hosts;
 mod jobs;
 mod lyrics;
@@ -1726,6 +1727,8 @@ pub struct SongPracticeDetailViewModel {
     /// The lanes whose audio file was said to be missing
     /// ([`SongPracticeDetailViewModel::tell_missing_audio`]).
     missing_told: HashSet<String>,
+    /// What is known of the song's audio files.
+    files: files::SongFiles,
 }
 
 impl fmt::Debug for SongPracticeDetailViewModel {
@@ -1901,6 +1904,7 @@ impl SongPracticeDetailViewModel {
             versions,
             view_kept: None,
             missing_told: HashSet::new(),
+            files: files::SongFiles::default(),
         };
         vm.start_load();
         // Probe the separation engine once so the UI can hide "Separate"
@@ -2096,6 +2100,7 @@ impl SongPracticeDetailViewModel {
     /// ran as a microtask — after the call that queued it, reading the model
     /// as that call left it.
     fn finish(&mut self) -> Vec<Effect> {
+        self.catch_up_on_files();
         while std::mem::take(&mut self.c.save_kick) {
             if self.c.running_save.is_none() {
                 self.start_next_save();
@@ -2300,8 +2305,24 @@ impl SongPracticeDetailViewModel {
         self.playback.toggle_play(&mut host);
         if !played && self.c.engine.transport().is_playing() {
             self.tell_missing_audio(0);
+            self.look();
         }
         self.finish()
+    }
+
+    /// [`SongPracticeDetailViewModel::tell_missing_audio`] of what is heard
+    /// now, if the song is playing: the mix was changed, or its files were
+    /// looked at.
+    fn tell_missing_as_it_plays(&mut self) {
+        if !self.c.engine.transport().is_playing() {
+            return;
+        }
+        // A take plays along from where it began, and once.
+        let from_ms = match self.recording.is_recording() {
+            true => self.recording.recording_start_ms(),
+            false => 0,
+        };
+        self.tell_missing_audio(from_ms);
     }
 
     /// Says which of the lanes heard past [from_ms] are silent as their audio
@@ -2387,6 +2408,8 @@ impl SongPracticeDetailViewModel {
         if save.is_some() {
             self.save(SaveThen::Nothing);
         }
+        // Unmuted, or soloed, a lane can be one that has no file to be heard.
+        self.tell_missing_as_it_plays();
         self.finish()
     }
 
@@ -2434,6 +2457,9 @@ impl SongPracticeDetailViewModel {
         };
         let effects = f(&mut self.analysis, &host);
         self.c.push_analysis(effects);
+        if self.analysis.take_file_change() {
+            self.look();
+        }
     }
 
     /// Runs a recording action (REC, the input monitor toggle, ...).
@@ -2442,7 +2468,11 @@ impl SongPracticeDetailViewModel {
         &mut self,
         f: impl FnOnce(&mut RecordingController, &mut dyn RecordingHost) -> Vec<RecordingEffect>,
     ) -> Vec<Effect> {
+        let took = take_in_flight(&self.recording);
         self.recording_call(f);
+        if !took && take_in_flight(&self.recording) {
+            self.look();
+        }
         self.finish()
     }
 
@@ -2955,6 +2985,7 @@ impl SongPracticeDetailViewModel {
         // The song ends where the backing in use does, and a default loop
         // with it.
         self.ensure_loop_range();
+        self.tell_missing_as_it_plays();
         let shown = self.active_backing().map(|b| b.id.clone());
         // Still where the detour left it (any pick of the user's own ends
         // it).

@@ -172,6 +172,20 @@ impl LruBytesBudget {
         self.lock().bytes
     }
 
+    /// This moment, as the entries' recency counts it.
+    pub fn now(&self) -> u64 {
+        self.lock().clock
+    }
+
+    /// The bytes an insert can take without the budget dropping an entry
+    /// that was read or inserted after `moment`.
+    pub fn room_since(&self, moment: u64) -> usize {
+        let s = self.lock();
+        let entries = s.members.values().flat_map(|m| m.entries.values());
+        let since: usize = entries.filter(|e| e.tick > moment).map(|e| e.bytes).sum();
+        s.max_bytes.saturating_sub(since)
+    }
+
     /// Members currently charging against this budget (tests/diagnostics).
     pub fn member_count(&self) -> usize {
         self.lock().order.len()
@@ -459,6 +473,20 @@ mod tests {
 
     fn shared(budget: &LruBytesBudget) -> LruBytesCache<Vec<u8>> {
         LruBytesCache::shared(budget, |v: &Vec<u8>| v.len())
+    }
+
+    #[test]
+    fn the_room_since_a_moment_leaves_what_was_used_after_it() {
+        let cache = cache(10);
+        cache.insert("a", vec![0; 4]);
+        cache.insert("b", vec![0; 3]);
+        let moment = cache.budget().now();
+        assert_eq!(cache.budget().room_since(moment), 10);
+        let _ = cache.get("a");
+        assert_eq!(cache.budget().room_since(moment), 6);
+        cache.insert("c", vec![0; 6]);
+        assert!(cache.contains_key("a") && !cache.contains_key("b"));
+        assert_eq!(cache.budget().room_since(moment), 0);
     }
 
     #[test]

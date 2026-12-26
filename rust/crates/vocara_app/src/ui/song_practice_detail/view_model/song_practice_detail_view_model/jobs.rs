@@ -24,6 +24,7 @@ use vocara_store::error::Unwritable;
 use vocara_store::repositories::TechniqueName;
 use vocara_store::sync::sync_hashes::Loaded;
 
+use super::files::FilesLook;
 use crate::util::panic_message;
 
 /// What a failed step threw, sorted as Dart's `_friendlyError` sorted it:
@@ -125,6 +126,8 @@ pub enum JobKind {
     Export,
     /// Audio file deletes.
     Delete,
+    /// A look at the song's audio files.
+    Files,
     /// A dropped lyrics file's read.
     ReadLyrics,
     /// The technique library's list, or the names its markers read.
@@ -164,6 +167,9 @@ pub(super) enum Output {
     Separated(Result<SeparationResult, SeparationError>),
     Exported(Exported),
     Deleted(Result<(), Failure>),
+    Files(FilesLook),
+    /// The waveforms of files that changed, by path.
+    FileWaveforms(Vec<(String, WaveformResult)>),
     Lyrics(LyricsRead),
     Techniques(Option<Vec<Technique>>),
     TechniqueNames(Option<HashMap<String, TechniqueName>>),

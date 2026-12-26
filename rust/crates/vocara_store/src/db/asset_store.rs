@@ -145,8 +145,11 @@ pub struct PoolCheck {
     /// link to a disk that isn't there. No file is told as missing then, as
     /// they all are.
     pub folder_missing: bool,
-    /// Why a file could not be looked at, the first of them, if any could
-    /// not.
+    /// The assets in use whose file can't be read, or can't be looked for:
+    /// there is no leave to, or it is on a disk that isn't there.
+    pub unreadable: HashSet<String>,
+    /// Why a file, in use or not, could not be looked at, the first of them,
+    /// if any could not.
     pub unread: Option<String>,
 }
 
@@ -1613,8 +1616,10 @@ impl AssetStore {
     pub fn verify_pool_integrity(&self) -> Result<PoolCheck> {
         let pool = self.root.join("assets");
         let mut check = PoolCheck::default();
-        // The files there are, and the corrupt ones, as a row has their path.
+        // The files there are, and of those the corrupt ones and the ones that
+        // can't be read, as a row has their path.
         let (mut there, mut corrupt) = (HashSet::new(), HashSet::new());
+        let mut unreadable = HashSet::new();
         let not_there = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
         let (listing, no_folder) = match list_recursive(&pool) {
             Ok(listing) => (Some(listing), false),
@@ -1660,7 +1665,10 @@ impl AssetStore {
                 // Unreadable right now: that is a different failure (and one
                 // the caller will meet again on playback). Not evidence of
                 // wrong content.
-                Err(why) => check.not_read(&e.path, &why),
+                Err(why) => {
+                    check.not_read(&e.path, &why);
+                    unreadable.insert(rel.clone());
+                }
             }
             there.insert(rel);
         }
@@ -1676,6 +1684,8 @@ impl AssetStore {
                 check.folder_missing = true;
             } else if corrupt.contains(&rel) {
                 check.damaged.insert(id);
+            } else if unreadable.contains(&rel) {
+                check.unreadable.insert(id);
             } else if !there.contains(&rel) {
                 let path = PathBuf::from(self.join_root(&rel));
                 match self.is_there(&path) {
@@ -1683,7 +1693,10 @@ impl AssetStore {
                         check.missing.insert(id);
                     }
                     Ok(true) => {}
-                    Err(e) => check.not_read(&path, &e),
+                    Err(e) => {
+                        check.not_read(&path, &e);
+                        check.unreadable.insert(id);
+                    }
                 }
             }
         }
