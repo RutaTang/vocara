@@ -19,12 +19,12 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vocara_model::util::analysis_gate::{analysis_gate, AnalysisGate};
 use vocara_services::spectrogram_service::TakeAnalysisBundle;
 
-use super::finished::FileStamp;
+use super::finished::{FileStamp, STILL_WRITTEN};
 use super::job::{JobDone, JobKind, Outcome, WantedProbe};
 use super::{lock, metrics_bytes, spec_bytes, FinishedAnalyses};
 
@@ -152,6 +152,24 @@ impl FinishedAnalyses {
         let _ = run.ended.set(Some(done.clone()));
         drop(runs);
         done
+    }
+
+    /// Gives a file that is being written to [`STILL_WRITTEN`] to be all
+    /// there, unless what is `wanted` of it is not to be made any more.
+    pub(super) fn let_settle(&self, wanted: &WantedProbe) {
+        let begun = Instant::now();
+        let mut runs = lock(&self.running.runs);
+        while !runs.quitting && (wanted.is_wanted() || wanted.is_left()) {
+            let left = STILL_WRITTEN.saturating_sub(begun.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            let waited = self
+                .running
+                .changed
+                .wait_timeout(runs, left.min(LOOK_AGAIN));
+            runs = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     /// Puts a run for `asked` on the list; `Err` with what one left behind

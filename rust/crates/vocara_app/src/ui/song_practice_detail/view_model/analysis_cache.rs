@@ -75,7 +75,7 @@ mod job;
 mod left_behind;
 
 pub use finished::FinishedAnalyses;
-pub(super) use finished::{file_at, FileStamp};
+pub(super) use finished::{file_at, FileStamp, STILL_WRITTEN};
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
 use left_behind::Asked;
@@ -601,6 +601,10 @@ pub struct AnalysisCache {
     /// deleted take, a split or merged-away clip — where redoing it only
     /// re-decoded a dead file into one of the app-wide analysis slots.
     recompute_on_stale: HashSet<String>,
+    /// Paths whose file was written to as it was last analyzed: read again
+    /// after [`STILL_WRITTEN`]. At once, one that is copied there slowly was
+    /// read again and again for as long as that took.
+    still_written: HashSet<String>,
     // Paths whose compute finished but produced nothing (non-WAV imports,
     // missing or truncated files). Latched so a null result is never retried
     // — otherwise the always-on inspector would re-launch the read + compute
@@ -836,6 +840,7 @@ impl AnalysisCache {
             metrics_in_flight: HashMap::new(),
             path_generation: HashMap::new(),
             recompute_on_stale: HashSet::new(),
+            still_written: HashSet::new(),
             spectrogram_unavailable: HashSet::new(),
             metrics_unavailable: HashSet::new(),
             no_analysis: HashMap::new(),
@@ -3245,12 +3250,20 @@ impl AnalysisCache {
         if self.disposed || done.stopped || c.generation != self.generation_of(&c.path) {
             return;
         }
-        self.saw_file_change |= self.file_is_now(&c.path, done.file);
+        if self.file_is_now(&c.path, done.file) {
+            self.saw_file_change = true;
+            self.still_written.insert(c.path.clone());
+        }
         // Gone before it was read. A clip whose file was missing as the song
         // was read has the asset's reference for a path instead.
         if done.file.is_none() && AssetStore::asset_id_of(&c.path).is_none() {
             self.saw_file_change = true;
         }
+    }
+
+    /// Whether the page was left, for a job of its to ask.
+    pub(super) fn left(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.disposed_flag)
     }
 
     /// Whether a file was seen since this was last asked to have changed, or
@@ -3313,6 +3326,7 @@ impl AnalysisCache {
                     wanted,
                 },
                 finished: Arc::clone(&self.finished),
+                still_written: self.still_written.remove(path),
             },
         }));
     }

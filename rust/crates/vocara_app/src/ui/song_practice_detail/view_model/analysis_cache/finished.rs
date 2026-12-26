@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use vocara_model::models::spectrogram::Spectrogram;
 use vocara_model::models::voice_metrics::VoiceMetrics;
@@ -43,6 +43,10 @@ struct Analyzed {
     /// Whether it gave less than an analysis: its lanes have a hole for it.
     failed: bool,
 }
+
+/// How soon a file that was written to as it was read is read again: one that
+/// is copied there goes on changing until it is all there.
+pub(in super::super) const STILL_WRITTEN: Duration = Duration::from_secs(1);
 
 /// The [`FileStamp`] of the file at `path`. For a worker to ask: it waits for
 /// the disk.

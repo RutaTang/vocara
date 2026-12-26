@@ -901,7 +901,12 @@ impl Screen {
                 }
                 // No wait: the timing is the screen's timer's.
                 Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
-                Effect::LookAtFiles { .. } => self.spawn(|| Msg::LookAtFiles),
+                // Its wait is what keeps a file that is written to all the time
+                // from being read all the time.
+                Effect::LookAtFiles { after } => self.spawn(move || {
+                    thread::sleep(after);
+                    Msg::LookAtFiles
+                }),
                 // The screen's to show.
                 Effect::TakeAdded { .. } => {}
                 Effect::Toast(m) | Effect::ToastAfter(m) => self.toasts.push(m),

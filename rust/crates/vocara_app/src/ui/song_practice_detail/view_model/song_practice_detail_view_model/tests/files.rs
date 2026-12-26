@@ -37,6 +37,8 @@ fn wave(n: usize) -> Vec<f64> {
 struct ReadsFiles {
     /// When set, an analysis parks on it once it has read its file.
     read: Mutex<Option<Arc<Gate>>>,
+    /// How long one takes once it has read its file.
+    takes: Mutex<Duration>,
     computes: AtomicUsize,
 }
 
@@ -73,6 +75,8 @@ impl SpectrogramAnalyses for ReadsFiles {
         if let Some(gate) = gate {
             gate.wait();
         }
+        let takes = *guard(&self.takes);
+        std::thread::sleep(takes);
         Ok(read.map(|frames| TakeAnalysisBundle {
             spectrogram: Some(spec(frames, 2)),
             metrics: Some(metrics(frames)),
@@ -851,4 +855,55 @@ fn of_two_waveforms_of_one_file_the_one_of_what_was_there_last_is_drawn() {
     s.act(|vm| vm.look_at_files());
     s.settle();
     assert_eq!(o.backing_drawn(&s), wave(250));
+}
+
+// Each analysis found its file changed and began again at once, and each had
+// what plays built anew: a file still being copied to its place was read
+// without a pause for as long as that took.
+#[test]
+fn a_file_that_is_written_to_all_the_time_is_read_again_at_a_pace() {
+    let (o, mut s) = Open::new();
+    let computes = || o.spectro.computes.load(Ordering::SeqCst);
+    let before = (computes(), o.engine.syncs());
+    *guard(&o.spectro.takes) = Duration::from_millis(50);
+    // Longer with each write, and holding the same.
+    let path = o.voice.clone();
+    let grow = move || {
+        let file = std::fs::File::options().append(true).open(&path);
+        std::io::Write::write_all(&mut file.expect("the file"), b"\n").expect("written");
+    };
+    grow();
+    let writer = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+            grow();
+        }
+    });
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    writer.join().expect("written to its end");
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!(o.shown(&s), Some(20), "as it is in the end");
+    let rounds = (computes() - before.0, o.engine.syncs() - before.1);
+    // Once a second, and as it began and ended.
+    assert!(rounds.0 <= 8 && rounds.1 <= 8, "{rounds:?} in 3 s");
+}
+
+// The files of a song that was left went on being read, each as a whole.
+#[test]
+fn no_more_files_are_read_for_a_page_that_was_left() {
+    let (o, mut s) = Open::new();
+    let gate = Gate::new();
+    *guard(&o.measured) = Some(Arc::clone(&gate));
+    let before = o.measures.load(Ordering::SeqCst);
+    put(&o.voice, 30);
+    put(&o.backing, 40);
+    s.act(|vm| vm.look_at_files());
+    s.pump_until(|_| o.measures.load(Ordering::SeqCst) > before);
+    s.vm.dispose();
+    gate.open();
+    s.settle();
+    assert_eq!(o.measures.load(Ordering::SeqCst), before + 1);
 }

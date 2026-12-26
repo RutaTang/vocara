@@ -203,6 +203,8 @@ pub(super) enum Work {
         asked: Asked,
         /// Where it goes on if its page is left.
         finished: Arc<FinishedAnalyses>,
+        /// Its file was written to as it was last read, and can be still.
+        still_written: bool,
     },
     Merge {
         gate: &'static AnalysisGate,
@@ -293,7 +295,11 @@ impl AnalysisJob {
                 params,
                 asked,
                 finished,
+                still_written,
             } => {
+                if still_written {
+                    finished.let_settle(&asked.wanted);
+                }
                 let (kind, path) = (asked.kind, asked.path.clone());
                 let file = file_at(&path);
                 if !finished.analyzing(&path, file, &asked.practice) {

@@ -19,22 +19,18 @@
 //! opened, by its length and time, and measured again.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::song_practice::SongPractice;
 use vocara_services::waveform_service::{WaveformResult, DEFAULT_TARGET_BUCKETS};
 use vocara_store::db::AssetStore;
 
-use super::super::analysis_cache::{file_at, FileStamp};
+use super::super::analysis_cache::{file_at, FileStamp, STILL_WRITTEN};
 use super::jobs::{self, Output};
 use super::persist::{Pending, ReloadThen, ResyncThen};
 use super::{take_in_flight, Core, Effect, JobKind, SongPracticeDetailViewModel};
-
-/// How soon a file that was written to as it was measured is looked at again:
-/// one that is copied there goes on changing until it is all there.
-const STILL_WRITTEN: Duration = Duration::from_secs(1);
 
 /// What is known of the song's files, by path.
 #[derive(Default)]
@@ -350,9 +346,13 @@ impl SongPracticeDetailViewModel {
     fn measure(&mut self, files: Vec<(String, FileStamp)>, if_altered: bool) {
         let analyze = Arc::clone(&self.c.analyze);
         let repo = Arc::clone(&self.c.repository);
+        let page_left = self.analysis.left();
         self.c
             .job(JobKind::Analyze, Pending::FileWaveforms, move || {
-                let measured = files.into_iter().map(|(path, file)| {
+                // Each is read as a whole, for a page that shows it.
+                let files = files.into_iter();
+                let files = files.take_while(|_| !page_left.load(Ordering::SeqCst));
+                let measured = files.map(|(path, file)| {
                     let of_another = !if_altered || repo.is_altered(&path).unwrap_or(false);
                     // One that can't be read keeps the waveform it had: its
                     // analysis says why there is none.
