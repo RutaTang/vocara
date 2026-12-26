@@ -1006,7 +1006,14 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
             at(start),
             "{name}"
         );
-        for (key, to, letters) in [(Named::End, end, count), (Named::Home, start, 0)] {
+        // Drawn at that end of the line, not by its last letter, which in
+        // "Home שיר" is at its middle.
+        let (starts, ends) = if from_the_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        for (key, to, edge) in [(Named::End, end, ends), (Named::Home, start, starts)] {
             clicked(&mut window, &mut content, middle);
             let from = content.cursor().position;
             let nowhere = Point::ORIGIN;
@@ -1019,7 +1026,7 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
             clicked(&mut window, &mut content, middle);
             edit_prose(&mut window, &mut content, nowhere, &with_shift(key, false));
             assert_eq!(content.cursor(), at(to), "{name}: {key:?}");
-            assert_caret_after(&window, line, letters, "at the end of the line");
+            assert_caret_at(caret_of(&window, &name), (line, edge), name);
         }
         // Below the last line, at its end.
         let mut last = Content::with_text(name);
@@ -1031,7 +1038,7 @@ fn the_ends_of_a_line_with_words_of_both_directions_are_its_first_and_its_last_l
 }
 
 // The same in a field of one line, clicked past the ends of its text, and
-// ↖ and ↘, which were right there.
+// ↑ and ↓, which were right there. (↖ and ↘ only scroll it on a Mac.)
 #[test]
 fn the_ends_of_a_name_with_words_of_both_directions_are_its_first_and_its_last_letter() {
     for (name, from_the_right) in [
@@ -1060,11 +1067,15 @@ fn the_ends_of_a_name_with_words_of_both_directions_are_its_first_and_its_last_l
         assert_eq!(typed_after(&[], after), last, "clicked after {name}");
         let middle = TEXT_X + line / 2.0;
         assert_eq!(
-            typed_after(&[key(Named::Home)], middle),
+            typed_after(&[key(Named::ArrowUp)], middle),
             first,
-            "↖ in {name}"
+            "↑ in {name}"
         );
-        assert_eq!(typed_after(&[key(Named::End)], middle), last, "↘ in {name}");
+        assert_eq!(
+            typed_after(&[key(Named::ArrowDown)], middle),
+            last,
+            "↓ in {name}"
+        );
     }
 }
 
@@ -1156,10 +1167,12 @@ fn a_row_of_latin_letters_in_a_hebrew_paragraph_has_its_caret_at_them() {
                 let edge = x(letters) - caret::WIDTH / 2.0;
                 assert!((at - edge).abs() <= 1.6, "{why:?}: {at} for {edge}");
             }
-            press_each(&mut window, &mut content, &[Named::Home], false);
-            let (on, at) = caret_of(&window, &row);
-            assert_eq!(on, drawn_on, "{row}");
-            assert!((at - left).abs() <= 1.6, "{row}: {at} for {left}");
+            // At the ends of the row as its paragraph reads, as in Chrome.
+            for (named, x) in [(Named::Home, right), (Named::End, left)] {
+                press_each(&mut window, &mut content, &[named], false);
+                let why = format!("{row}, {named:?}");
+                assert_caret_at(caret_of(&window, &why), (drawn_on, x), &why);
+            }
             for (from, to) in [(0, row.len()), (3, 9), (0, 5), (20, row.len())] {
                 content.move_to(Cursor {
                     position: Position {
@@ -1573,48 +1586,709 @@ fn letters_selected_in_a_field_of_several_lines_are_marked_where_they_stand() {
     }
 }
 
-// By a click and by a drag as well: the caret is on the side of the letter
-// that was clicked, and what a drag went over is marked.
+// By a click as well: the caret is on the side of the letter that was
+// clicked. At the outer half of a word's first letter it was drawn at the
+// other end of the word, where the letter before it ends.
 #[test]
-fn a_click_and_a_drag_over_letters_read_from_the_right_show_where_they_went() {
+fn a_click_over_letters_read_from_the_right_shows_where_it_went() {
     let (mut window, mut content) = both_ways();
-    let [press, release] = click();
-    for line in 0..BOTH_WAYS.len() {
+    for (line, text) in BOTH_WAYS.iter().enumerate() {
         let letters = both_ways_letters(line);
-        let at = |x: f32| Point::new(TEXT_X + x, LINE_TOP + LINE * line as f32 + LINE / 2.0);
         for (n, (start, end)) in letters.iter().enumerate() {
             // iced takes a click at the whole pixel left of it: a space is
             // too thin to tell its halves.
             if (end - start).abs() < 5.0 {
                 continue;
             }
-            let into = |part: f32| at(start + (end - start) * part);
-            for (part, after) in [(0.2, n), (0.8, n + 1)] {
-                edit_prose(&mut window, &mut content, into(part), &click());
-                assert_caret_after(&window, line, after, "clicked");
+            for (part, after, edge) in [(0.2, n, start), (0.8, n + 1, end)] {
+                let x = TEXT_X + start + (end - start) * part;
+                let at = Point::new(x, LINE_TOP + LINE * line as f32 + LINE / 2.0);
+                edit_prose(&mut window, &mut content, at, &click());
+                let there = Cursor {
+                    position: both_ways_position(line, after),
+                    selection: None,
+                };
+                let why = format!("{text}, letter {n} at {part}");
+                assert_eq!(content.cursor(), there, "{why}");
+                assert_caret_at(caret_of(&window, &why), (line, *edge), &why);
             }
-            if n == 0 {
-                continue;
+        }
+    }
+}
+
+/// Checks that the caret `drawn` ([`caret_of`]) stands on the row `row` at
+/// `x`: centred on it, or from it on after a row's last letter.
+fn assert_caret_at(drawn: (usize, f32), (row, x): (usize, f32), why: &str) {
+    let (on, left) = drawn;
+    assert_eq!(on, row, "{why}: the row");
+    assert!(
+        (left + caret::WIDTH / 2.0 - x).abs() <= 1.6,
+        "{why}: {left} for {x}"
+    );
+}
+
+/// A text in a field of one line or of several, its events handled and its
+/// messages performed as the app does.
+struct Held {
+    window: Window,
+    content: Content,
+    /// The text of a field of one line.
+    name: Option<String>,
+}
+
+impl Held {
+    fn new(text: &str, one_line: bool) -> Self {
+        caret::set_scale_factor(1.0);
+        Self {
+            window: window(),
+            content: Content::with_text(text),
+            name: one_line.then(|| text.to_string()),
+        }
+    }
+
+    /// Hands `events` in with the pointer `at` a point of the text's box,
+    /// long after the last.
+    fn send(&mut self, at: (f32, f32), events: &[Event]) {
+        let at = Point::new(TEXT_X + at.0, LINE_TOP + at.1);
+        let Some(name) = &mut self.name else {
+            return edit_prose(&mut self.window, &mut self.content, at, events);
+        };
+        for _ in 0..9 {
+            tick();
+        }
+        let now = tick();
+        let (messages, _) = self.window.run(field(name), at, events, now);
+        if let Some(text) = input_of(messages) {
+            *name = text;
+        }
+        self.window.run(field(name), at, &[], now);
+    }
+
+    fn press_key(&mut self, named: Named) {
+        self.send((-40.0, 0.0), &[key(named)]);
+    }
+
+    /// Presses at the first of `way` and goes on over the others.
+    fn drag(&mut self, way: &[(f32, f32)]) {
+        self.send(way[0], &click()[..1]);
+        for &at in &way[1..] {
+            self.send(at, &[]);
+        }
+        let end = way[way.len() - 1];
+        self.send(end, &click()[1..]);
+    }
+
+    /// Clicks at `at` with ⇧ held.
+    fn shift_click(&mut self, at: (f32, f32)) {
+        let held = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+        let [press, release] = click();
+        let shift = held(keyboard::Modifiers::SHIFT);
+        let none = held(keyboard::Modifiers::default());
+        self.send(at, &[shift, press, release, none]);
+    }
+
+    /// What is marked, as ⌘C copies it.
+    fn marked(&mut self) -> String {
+        self.window.board = Board::default();
+        self.send((-40.0, 0.0), &command_letter("c"));
+        let none = Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::default(),
+        ));
+        self.send((-40.0, 0.0), &[none]);
+        self.window.board.0.take().unwrap_or_default()
+    }
+
+    fn text(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.content.text())
+    }
+}
+
+/// Hebrew words that fill a row of a field of several lines set in `size`,
+/// and `last` alone in the next.
+fn hebrew_over(last: &str, size: f32) -> String {
+    let words = ["שיר", "יפה", "על", "אהבה", "ישנה", "וגשם", "של", "ערב"];
+    let fits = |text: &str| {
+        let laid = laid(&spec(text, size, font::REGULAR), f32::INFINITY);
+        laid.min_bounds.width <= BOX - caret::MARGIN
+    };
+    let mut text = String::from("שיר");
+    for word in words.iter().cycle() {
+        if !fits(&format!("{text} {last}")) {
+            break;
+        }
+        text = format!("{text} {word}");
+    }
+    assert!(fits(&text), "{text}");
+    format!("{text} {last}")
+}
+
+/// Rows with a word at an end that reads the other way than they do: the
+/// text, whether its field has one line, the row, and where the row starts
+/// at the left.
+fn rows_with_a_turned_end() -> Vec<(String, bool, usize, f32)> {
+    let right = BOX - caret::MARGIN;
+    vec![
+        (hebrew_over("baby", 14.0), false, 1, right - width("baby")),
+        (
+            "12 שיר ok".to_string(),
+            false,
+            0,
+            right - width("12 שיר ok"),
+        ),
+        ("12 שיר ok".to_string(), true, 0, 0.0),
+        ("Hello שיר".to_string(), false, 0, 0.0),
+        ("Hello שיר".to_string(), true, 0, 0.0),
+    ]
+}
+
+// In a row of a Hebrew paragraph, a drag from the middle of "baby" past its
+// right edge marked "ba", not "by", and one over the whole word nothing: past
+// the row's edge it went to the start of the row, which is there, but left of
+// "baby" in it. What each marks is what it does in Chrome.
+#[test]
+fn a_drag_past_a_word_that_reads_the_other_way_marks_what_it_went_over() {
+    for (text, one_line, row, left) in rows_with_a_turned_end() {
+        let shown = if text.ends_with("baby") {
+            "baby"
+        } else {
+            &text
+        };
+        let end = left + width(shown);
+        let (before, after) = (left - 4.0, end + 4.0);
+        let song = width("שיר");
+        // The place between two letters, a whole pixel from it on.
+        let ways: Vec<(Vec<f32>, &str)> = match shown {
+            "baby" => {
+                let middle = (left + width("ba")).ceil();
+                vec![
+                    (vec![middle, after], "by"),
+                    (vec![middle, before], "ba"),
+                    (vec![middle, after, before], "ba"),
+                    (vec![before, after], "baby"),
+                    (vec![after, before], "baby"),
+                    (vec![before, after, before], ""),
+                    (vec![before, after, middle], "ba"),
+                    (vec![after, middle], "by"),
+                    (vec![after, before, middle], "by"),
+                ]
             }
-            // From the line's first letter over this one.
-            let (first, _) = letters[0];
-            let from = at(first + (letters[0].1 - first) * 0.2);
-            edit_prose(
-                &mut window,
-                &mut content,
-                from,
-                std::slice::from_ref(&press),
-            );
-            let position = into(0.8);
-            let moved = Event::Mouse(iced::mouse::Event::CursorMoved { position });
-            edit_prose(&mut window, &mut content, position, &[moved]);
-            edit_prose(
-                &mut window,
-                &mut content,
-                position,
-                std::slice::from_ref(&release),
-            );
-            assert_selected(&window, line, 0, n + 1, "dragged over");
+            "12 שיר ok" => {
+                let in_ok = (left + width("o")).ceil();
+                let in_twelve = (end - width("2")).ceil();
+                // "שי|ר", and the edges of the word.
+                let in_song = (left + width("ok ר")).ceil();
+                vec![
+                    (vec![in_ok, before], "o"),
+                    (vec![in_ok, after], "12 שיר o"),
+                    (vec![in_twelve, after], "2"),
+                    (vec![in_twelve, before], "2 שיר ok"),
+                    (vec![in_song, before], "ר ok"),
+                    (vec![in_song, after], "12 שי"),
+                    (vec![before, after], "12 שיר ok"),
+                    (vec![after, before], "12 שיר ok"),
+                ]
+            }
+            _ => {
+                let in_song = (end - width("שי")).ceil();
+                let in_hello = width("He").ceil();
+                vec![
+                    (vec![in_song, after], "שי"),
+                    (vec![in_song, after, before], "Hello שי"),
+                    (vec![(end - song).ceil(), after], "שיר"),
+                    (vec![in_hello, after], "llo שיר"),
+                    (vec![before, after], "Hello שיר"),
+                    (vec![after, before], "Hello שיר"),
+                    (vec![after, in_song], "שי"),
+                ]
+            }
+        };
+        for (way, marked) in ways {
+            let y = LINE * (row as f32 + 0.5);
+            let way: Vec<(f32, f32)> = way.iter().map(|x| (*x, y)).collect();
+            let why = format!("{text}, one line {one_line}: {way:?}");
+            let mut held = Held::new(&text, one_line);
+            held.drag(&way);
+            assert_eq!(held.marked(), marked, "{why}");
+            // ⇧ with a click, from where the caret was put.
+            let mut held = Held::new(&text, one_line);
+            held.send(way[0], &click());
+            held.shift_click(way[way.len() - 1]);
+            assert_eq!(held.marked(), marked, "{why}, ⇧");
+            // And on from there with a drag.
+            if let [from, .., to] = way[..] {
+                let mut held = Held::new(&text, one_line);
+                held.send(from, &click());
+                let held_down = [
+                    Event::Keyboard(keyboard::Event::ModifiersChanged(
+                        keyboard::Modifiers::SHIFT,
+                    )),
+                    press(mouse::Button::Left),
+                ];
+                held.send(((left + end) / 2.0, y), &held_down);
+                for at in [to, way[1], to] {
+                    held.send(at, &[]);
+                }
+                held.send(to, &[release(mouse::Button::Left)]);
+                assert_eq!(held.marked(), marked, "{why}, ⇧ and a drag");
+            }
+        }
+    }
+}
+
+// A click past such a word is at the row's start or end, and its caret on the
+// side that was clicked, from where the keys go on: it was drawn at the other
+// side of the word.
+#[test]
+fn a_click_past_a_word_that_reads_the_other_way_puts_the_caret_there() {
+    for (text, one_line, row, left) in rows_with_a_turned_end() {
+        let (first, shown) = match text.rfind("baby") {
+            Some(first) => (first, "baby"),
+            None => (0, text.as_str()),
+        };
+        let from_the_right = !text.starts_with("Hello");
+        let end = left + width(shown);
+        let y = LINE * (row as f32 + 0.5);
+        for (x, edge) in [(left - 4.0, left), (end + 4.0, end)] {
+            let why = format!("{text}, one line {one_line}, clicked at {x}");
+            let at_the_end = (x < left) == from_the_right;
+            let (before, after) = text.split_at(if at_the_end { text.len() } else { first });
+            let clicked = || {
+                let mut held = Held::new(&text, one_line);
+                held.send((x, y), &click());
+                held
+            };
+            let mut held = clicked();
+            assert_caret_at(caret_of(&held.window, &why), (row, edge), &why);
+            held.send((x, y), &[typed("x")]);
+            assert_eq!(held.text(), format!("{before}x{after}"), "{why}");
+            if at_the_end {
+                let mut held = clicked();
+                held.press_key(Named::Backspace);
+                let less = &text[..text.char_indices().next_back().expect("a letter").0];
+                assert_eq!(held.text(), less, "{why}, a letter taken out");
+            } else {
+                let mut held = clicked();
+                held.press_key(Named::Delete);
+                assert_eq!(
+                    held.text(),
+                    format!("{before}{}", &after[1..]),
+                    "{why}, a letter taken out"
+                );
+                // Still at the row's start.
+                let start = if one_line && from_the_right {
+                    width(&held.text())
+                } else {
+                    edge
+                };
+                assert_caret_at(caret_of(&held.window, &why), (row, start), &why);
+            }
+            // The arrow into the word goes over its letter there; the one
+            // away from it, at an end of the text, leaves the caret.
+            let (into, away) = if x < left {
+                (Named::ArrowRight, Named::ArrowLeft)
+            } else {
+                (Named::ArrowLeft, Named::ArrowRight)
+            };
+            let mut held = clicked();
+            held.press_key(into);
+            held.send((x, y), &[typed("x")]);
+            let past_one = if at_the_end {
+                text.char_indices().next_back().expect("a letter").0
+            } else {
+                first + 1
+            };
+            let (before, after) = text.split_at(past_one);
+            assert_eq!(held.text(), format!("{before}x{after}"), "{why}, {into:?}");
+            if at_the_end || first == 0 {
+                let mut held = clicked();
+                held.press_key(away);
+                assert_caret_at(caret_of(&held.window, &why), (row, edge), &why);
+            }
+        }
+    }
+    // Up and down, to what stands nearest above and below that side.
+    let under = "Hello שיר\nHello Home baby";
+    let song = width("Hello שיר");
+    let over = hebrew_over("baby", 14.0);
+    let end = BOX - caret::MARGIN;
+    for (text, row, x, named) in [
+        (under, 0, song, Named::ArrowDown),
+        (&over, 1, end, Named::ArrowUp),
+        (&over, 1, end - width("baby"), Named::ArrowUp),
+    ] {
+        let mut held = Held::new(text, false);
+        let past = if x == end - width("baby") { -4.0 } else { 4.0 };
+        held.send((x + past, LINE * (row as f32 + 0.5)), &click());
+        held.press_key(named);
+        let (on, there) = caret_of(&held.window, &text);
+        let why = format!("{text}, {named:?} from {x}: {there}");
+        assert_eq!(on, 1 - row, "{why}");
+        // No letter there is wider than 10.
+        assert!((there + caret::WIDTH / 2.0 - x).abs() <= 6.0, "{why}");
+    }
+}
+
+// A key that goes to an end of a row, or of the text, draws the caret at that
+// end, as a click past it does: ↘ in the row of "baby" alone left it at the
+// right of the word.
+#[test]
+fn the_keys_that_go_to_an_end_of_a_row_draw_the_caret_there() {
+    let command = keyboard::Modifiers::COMMAND;
+    for (text, one_line, row, left) in rows_with_a_turned_end() {
+        let shown = if text.ends_with("baby") {
+            "baby"
+        } else {
+            &text
+        };
+        let right = left + width(shown);
+        let (start, end) = if text.starts_with("Hello") {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let mut keys = vec![(vec![key(Named::ArrowDown)], end)];
+        if cfg!(target_os = "macos") {
+            keys.push((held(command, Named::ArrowLeft).to_vec(), left));
+            keys.push((held(command, Named::ArrowRight).to_vec(), right));
+        }
+        if row == 0 {
+            keys.push((vec![key(Named::ArrowUp)], start));
+        }
+        // In a Mac's field of one line these only scroll.
+        if !one_line || cfg!(not(target_os = "macos")) {
+            keys.push((vec![key(Named::Home)], start));
+            keys.push((vec![key(Named::End)], end));
+        }
+        if !one_line {
+            keys.push((document_key(false, false).to_vec(), end));
+        }
+        for (events, edge) in keys {
+            let why = format!("{text}, one line {one_line}, {events:?}");
+            let mut field = Held::new(&text, one_line);
+            let y = LINE * (row as f32 + 0.5);
+            field.send((left + width(shown) / 2.0, y), &click());
+            field.send((-40.0, 0.0), &events);
+            assert_caret_at(caret_of(&field.window, &why), (row, edge), &why);
+        }
+    }
+}
+
+// Home and End of a row that a word too long for one goes on in, clicked at
+// either of its ends: it starts where the one above ends.
+#[test]
+fn home_and_end_stay_in_the_row_of_a_long_word_that_was_clicked() {
+    let end = BOX - caret::MARGIN;
+    for text in [
+        format!("שיר baby {}", "communications".repeat(4)),
+        format!("Home שיר {}", "אהבה".repeat(16)),
+    ] {
+        // The first of the word's rows is full.
+        for x in [-2.0, 2.0, 60.0, end - 12.0, end + 4.0] {
+            for named in [Named::Home, Named::End] {
+                let why = format!("{text}, {named:?}, clicked at {x}");
+                let mut held = Held::new(&text, false);
+                held.send((x, LINE * 1.5), &click());
+                held.press_key(named);
+                assert_eq!(caret_of(&held.window, &why).0, 1, "{why}");
+            }
+        }
+    }
+}
+
+// By words, by lines, over several rows and as the field scrolls, too: a
+// drag from the middle word of "Hello" and two Hebrew ones past the right end
+// took the other of the two, which is left of it.
+#[test]
+fn drags_by_words_lines_and_rows_go_past_a_word_that_reads_the_other_way() {
+    let last = hebrew_over("baby", 14.0);
+    let over = last.strip_suffix("baby").expect("its last word");
+    let end = BOX - caret::MARGIN;
+    let baby = end - width("baby");
+    let twice = "Hello שיר יפה";
+    let whole = width(twice);
+    let ok = "12 שיר ok";
+    // The middle of a word that begins after `before` letters' width.
+    let middle = |before: &str, word: &str| width(before) + width(word) / 2.0;
+    let (song, pretty) = (middle("Hello יפה ", "שיר"), middle("Hello ", "יפה"));
+    type Way<'a> = (&'a str, bool, usize, f32, f32, &'a str);
+    let ways: Vec<Way<'_>> = [false, true]
+        .into_iter()
+        .flat_map(|one_line| {
+            let left = if one_line { 0.0 } else { end - width(ok) };
+            let right = left + width(ok);
+            let in_ok = left + width("o");
+            [
+                (twice, one_line, 0, song, whole + 4.0, "שיר"),
+                (twice, one_line, 0, pretty, whole + 4.0, "שיר יפה"),
+                (twice, one_line, 0, song, -4.0, "Hello שיר"),
+                (twice, one_line, 0, width("He"), whole + 4.0, twice),
+                (ok, one_line, 0, in_ok, left - 4.0, "ok"),
+                (ok, one_line, 0, in_ok, right + 4.0, ok),
+                (ok, one_line, 0, right - 4.0, right + 4.0, "12"),
+                // On the half of a word's first or last letter that is at a
+                // word which reads the other way.
+                (
+                    twice,
+                    one_line,
+                    0,
+                    pretty,
+                    width("Hello") - 1.0,
+                    "Hello שיר יפה",
+                ),
+                (twice, one_line, 0, song, width("Hello ") + 1.0, "שיר יפה"),
+                (
+                    ok,
+                    one_line,
+                    0,
+                    right - 4.0,
+                    right - width("12 ") - 1.0,
+                    "12 שיר",
+                ),
+                (
+                    ok,
+                    one_line,
+                    0,
+                    right - 4.0,
+                    right - width("12 שיר") + 1.0,
+                    "12 שיר",
+                ),
+                (ok, one_line, 0, right - 4.0, left + width("ok") - 1.0, ok),
+            ]
+        })
+        .chain([
+            (last.as_str(), false, 1, baby + 14.0, end + 4.0, "baby"),
+            (last.as_str(), false, 1, baby + 14.0, baby - 4.0, "baby"),
+            (last.as_str(), false, 1, baby - 4.0, end + 4.0, "baby"),
+        ])
+        .collect();
+    let [press, release] = click();
+    for (text, one_line, row, from, to, marked) in ways {
+        let y = LINE * (row as f32 + 0.5);
+        let why = format!("{text}, one line {one_line}, {from} to {to}");
+        let mut held = Held::new(text, one_line);
+        let twice = [press.clone(), release.clone(), press.clone()];
+        held.send((from, y), &twice);
+        held.send((to, y), &[]);
+        held.send((to, y), std::slice::from_ref(&release));
+        assert_eq!(held.marked(), marked, "{why}, by words");
+        let mut held = Held::new(text, one_line);
+        let thrice = [&twice[..2], &twice[..]].concat();
+        held.send((from, y), &thrice);
+        held.send((to, y), &[]);
+        held.send((to, y), std::slice::from_ref(&release));
+        assert_eq!(held.marked(), text, "{why}, by lines");
+    }
+
+    // Over the row above "baby": from its middle, and from past its sides.
+    let y = |row: f32| LINE * (row + 0.5);
+    let above = |marked: &str| format!("{over}{marked}");
+    for (from, marked) in [
+        (baby + width("ba").ceil(), "ba"),
+        (baby - 4.0, "baby"),
+        (end + 4.0, ""),
+    ] {
+        for way in [
+            [(from, y(1.0)), (end + 4.0, y(0.0))],
+            [(end + 4.0, y(0.0)), (from, y(1.0))],
+        ] {
+            let mut held = Held::new(&last, false);
+            held.drag(&way);
+            assert_eq!(held.marked(), above(marked), "{way:?}");
+        }
+    }
+
+    // Held above a field of three rows until it is scrolled to its start,
+    // and below it until it is at its end again.
+    let rows = format!("{}{}", "Home\n".repeat(9), hebrew_over("baby", 12.0));
+    let mut content = Content::with_text(&rows);
+    let mut window = window();
+    let mut send = |content: &mut Content, at: Point, events: &[Event]| {
+        let (messages, _) = window.run(prose_lines(content, 3.0), at, events, tick());
+        for message in messages {
+            if let Msg::Edit(action) = message {
+                content.perform(action);
+            }
+        }
+    };
+    let past_the_end = Point::new(TEXT_X + end + 4.0, LINE_TOP + 2.5 * 16.0);
+    let start = Point::new(TEXT_X, LINE_TOP + 1.0);
+    send(&mut content, start, &click());
+    for named in [Named::ArrowDown; 12] {
+        send(&mut content, start, &[key(named)]);
+    }
+    send(&mut content, past_the_end, std::slice::from_ref(&press));
+    for (y, before) in [(LINE_TOP - 40.0, true), (LINE_TOP + 90.0, false)] {
+        for _ in 0..20 {
+            send(&mut content, Point::new(TEXT_X, y), &[]);
+        }
+        let marked = content.selection().unwrap_or_default();
+        let all = if before {
+            rows.strip_suffix("baby")
+        } else {
+            Some("baby")
+        };
+        assert_eq!(Some(marked.as_str()), all, "held at {y}");
+    }
+}
+
+// What is marked begins at the edge between two letters where the drag was
+// pressed, and ends at the one it was let go at, wherever these are: in a row
+// of words of both directions, each edge is one of the places Chrome takes it
+// for.
+#[test]
+fn a_drag_marks_from_the_edge_it_was_pressed_at_to_the_one_it_ends_at() {
+    for (line, text) in BOTH_WAYS.iter().enumerate() {
+        let letters = both_ways_letters(line);
+        let count = letters.len();
+        let from_the_right = !text.starts_with('H');
+        // The letters from the left, and the first and last of the word of
+        // the other direction that each is in.
+        let mut seen: Vec<usize> = (0..count).collect();
+        seen.sort_by(|a, b| {
+            let left = |n: usize| letters[n].0.min(letters[n].1);
+            left(*a).total_cmp(&left(*b))
+        });
+        let turned = |n: usize| (letters[n].0 > letters[n].1) != from_the_right;
+        let word = |n: usize| {
+            let first = (0..n).rev().take_while(|n| turned(*n)).count();
+            let last = (n + 1..count).take_while(|n| turned(*n)).count();
+            (n - first, n + last)
+        };
+        let word_of = |edge: usize| word(seen[edge]);
+        // The place of the text at the edge `edge`, counted from the left,
+        // with the drag's other end at the edge `other`.
+        let place = |edge: usize, other: usize| -> usize {
+            let left = edge.checked_sub(1).map(|n| seen[n]);
+            let right = seen.get(edge).copied();
+            let starts_left = |n: usize| letters[n].0 < letters[n].1;
+            let side = |n: usize, at_the_left: bool| n + usize::from(starts_left(n) != at_the_left);
+            let near = [left.map(|n| (n, false)), right.map(|n| (n, true))];
+            let of_the_row = near.into_iter().flatten().find(|(n, _)| !turned(*n));
+            let of_a_word = near.into_iter().flatten().find(|(n, _)| turned(*n));
+            if let Some((n, at_the_left)) = of_a_word {
+                let (first, last) = word(n);
+                let is_in = |n: &usize| (first..=last).contains(&seen[*n]);
+                let inside =
+                    |edge: usize| edge > 0 && edge < count && is_in(&(edge - 1)) && is_in(&edge);
+                if inside(edge) || inside(other) && word_of(other) == (first, last) {
+                    return side(n, at_the_left);
+                }
+            }
+            match of_the_row {
+                Some((n, at_the_left)) => side(n, at_the_left),
+                None if (edge == 0) == from_the_right => count,
+                None => 0,
+            }
+        };
+        // iced takes a click at the whole pixel left of it.
+        let x = |edge: usize| match edge.checked_sub(1).map(|n| letters[seen[n]]) {
+            None => letters[seen[0]].0.min(letters[seen[0]].1) - 4.0,
+            Some((start, end)) if edge == count => start.max(end) + 4.0,
+            Some((start, end)) => start.max(end).ceil(),
+        };
+        let y = LINE * (line as f32 + 0.5);
+        for (from, to) in (0..=count).flat_map(|from| (0..=count).map(move |to| (from, to))) {
+            let mut held = Held::new(&BOTH_WAYS.join("\n"), false);
+            held.drag(&[(x(from), y), (x(to), y)]);
+            let (base, end) = if from == to {
+                (0, 0)
+            } else {
+                (place(from, to), place(to, from))
+            };
+            let marked: String = text
+                .chars()
+                .take(base.max(end))
+                .skip(base.min(end))
+                .collect();
+            assert_eq!(held.marked(), marked, "{text}: {from} to {to}");
+        }
+    }
+}
+
+// A row that wraps before a word too long for one ends with its space, which
+// is after the row's last word as the row reads: it stood on the other side of
+// a word that reads the other way, and so did the caret after it.
+#[test]
+fn the_space_a_row_ends_with_is_after_its_last_word_as_the_row_reads() {
+    let end = BOX - caret::MARGIN;
+    let y = LINE / 2.0;
+    for (row, long, start, way) in [
+        ("שיר baby ", "communications".repeat(4), end, -1.0),
+        ("Home שיר ", "אהבה".repeat(16), 0.0, 1.0),
+    ] {
+        let text = format!("{row}{long}");
+        let x = |letters: &str| start + way * width(letters);
+        let last_word = row.trim_end();
+        let clicked = |at: f32| {
+            let mut held = Held::new(&text, false);
+            held.send((at, y), &click());
+            held
+        };
+        let mut held = clicked(x(row) + way * 9.0);
+        assert_caret_at(caret_of(&held.window, &row), (0, x(row)), "past the row");
+        held.send((0.0, y), &[typed("1")]);
+        assert_eq!(held.text(), format!("{row}1{long}"));
+
+        let mut held = clicked(x(last_word) + way);
+        assert_caret_at(
+            caret_of(&held.window, &row),
+            (0, x(last_word)),
+            "by the word",
+        );
+        held.send((0.0, y), &[typed("x")]);
+        assert_eq!(held.text(), format!("{last_word}x {long}"));
+
+        let mut held = clicked(start + way * 2.0);
+        held.press_key(Named::End);
+        assert_caret_at(caret_of(&held.window, &row), (0, x(row)), "End");
+        held.drag(&[(start - way * 2.0, y), (x(row) + way * 9.0, y)]);
+        assert_eq!(held.marked(), row);
+        // Under the letters.
+        let below = (LINE_TOP + LINE) as u32 - 1;
+        let empty = held.window.pixel(TEXT_X as u32 + 120, below);
+        let drawn = drawn_along(&held.window, below, |pixel| pixel != empty);
+        let (left, right) = (start.min(x(row)), start.max(x(row)));
+        let [(from, to)] = drawn[..] else {
+            panic!("{row}: {drawn:?}");
+        };
+        assert!(
+            (from - left).abs() <= 1.0 && (to - right).abs() <= 1.0,
+            "{row}: {drawn:?}"
+        );
+    }
+}
+
+// The history goes by what the owner will have made of a drag it has yet to
+// perform: from where that one was pressed, not from its place of the text,
+// which "baby" alone in a row of a Hebrew paragraph has at both its ends.
+#[test]
+fn an_undo_in_the_events_of_a_drag_past_a_word_finds_the_text_it_left() {
+    let text = hebrew_over("baby", 14.0);
+    let mut held = Held::new(&text, false);
+    let (end, y) = (BOX - caret::MARGIN, LINE * 1.5);
+    let [press, release] = click();
+    held.send((end + 4.0, y), &[press]);
+    let middle = (end - width("by")).ceil();
+    let typed_and_taken_out = [release, typed("x"), key(Named::Backspace)];
+    held.send((middle, y), &typed_and_taken_out);
+    let left = text.strip_suffix("by").expect("its end");
+    assert_eq!(held.text(), left);
+    held.send((middle, y), &command_z(false));
+    assert_eq!(held.text(), format!("{left}x"));
+}
+
+// A name its owner changes under a drag in hand, whose press was at a byte
+// that starts no letter of the new one.
+#[test]
+fn a_drag_goes_on_in_a_name_changed_under_it() {
+    let mut held = Held::new("abcd", true);
+    let y = LINE / 2.0;
+    held.send((width("a").ceil(), y), &click()[..1]);
+    for name in ["שיר", "ok", "", "Hello שיר"] {
+        held.name = Some(name.to_string());
+        for x in [-4.0, 9.0, BOX - 10.0] {
+            held.send((x, y), &[]);
+            assert_eq!(held.text(), name);
         }
     }
 }

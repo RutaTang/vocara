@@ -54,6 +54,28 @@ impl Editor {
             .map_or(0, |layout| letters::row(layout, cursor))
     }
 
+    /// vocara: the caret with what [`Cursor`] does not tell of it, the row
+    /// it is on and where it is drawn there.
+    ///
+    /// [`Cursor`]: editor::Cursor
+    pub fn caret(&self) -> cosmic_text::Cursor {
+        self.internal().editor.cursor()
+    }
+
+    /// vocara: takes the drags that follow for ones pressed at `cursor`,
+    /// from where the app marked what is marked.
+    pub fn press(&mut self, cursor: cosmic_text::Cursor) {
+        self.with_internal_mut(|internal| internal.editor.press(cursor));
+    }
+
+    /// vocara: puts the caret and what is marked as `other`, of the same
+    /// text, has them, with all that the next action goes by.
+    pub fn stand_as(&mut self, other: &Self) {
+        let other = &other.internal().editor;
+
+        self.with_internal_mut(|internal| internal.editor.stand_as(other));
+    }
+
     /// Creates a [`Weak`] reference to the [`Editor`].
     ///
     /// This is useful to avoid cloning the [`Editor`] when
@@ -236,8 +258,9 @@ impl editor::Editor for Editor {
                 // a row with words read from the right.
                 let visual_line = letters::row(layout, cursor);
                 let offset = layout.get(visual_line).map_or(0.0, |row| {
-                    if letters::turns(rtl(line), &row.glyphs) {
-                        letters::edge(line.text(), &row.glyphs, cursor.index)
+                    let rtl = rtl(line);
+                    if letters::turns(rtl, &row.glyphs) {
+                        letters::caret(line.text(), &row.glyphs, rtl, cursor)
                     } else {
                         row.glyphs
                             .iter()
@@ -547,6 +570,7 @@ impl editor::Editor for Editor {
                 line: cursor.position.line,
                 index: cursor.position.column,
                 affinity: cosmic_text::Affinity::Before,
+                drawn: cosmic_text::Drawn::LetterBefore,
             });
 
             if let Some(selection) = cursor.selection {
@@ -557,6 +581,7 @@ impl editor::Editor for Editor {
                             line: selection.line,
                             index: selection.column,
                             affinity: cosmic_text::Affinity::Before,
+                            drawn: cosmic_text::Drawn::LetterBefore,
                         },
                     ));
             }

@@ -216,6 +216,15 @@ pub fn measure(buffer: &cosmic_text::Buffer) -> (Size, bool) {
     (Size::new(width, height), has_rtl)
 }
 
+/// vocara: how wide the given line is without the spaces it ends with.
+fn words_width(run: &cosmic_text::LayoutRun<'_>) -> f32 {
+    let end = letters::bytes(run.glyphs).end;
+    let words = run.text[..end].trim_end().len();
+    let spaces = run.glyphs.iter().filter(|glyph| glyph.start >= words);
+
+    run.line_w - spaces.map(|glyph| glyph.w).sum::<f32>()
+}
+
 /// Aligns the given [`cosmic_text::Buffer`] with the given [`Alignment`]
 /// and returns its minimum [`Size`].
 pub fn align(
@@ -223,8 +232,18 @@ pub fn align(
     font_system: &mut cosmic_text::FontSystem,
     alignment: Alignment,
 ) -> Size {
-    let (min_bounds, has_rtl) = measure(buffer);
+    let (mut min_bounds, has_rtl) = measure(buffer);
     let mut needs_relayout = has_rtl;
+
+    // vocara: a space at the end of a line may have no room there. A line
+    // read from the right starts at the right end of what it is laid out in:
+    // in one that much wider, all of it stood past the room's margin.
+    if let (true, (Some(room), _)) = (has_rtl, buffer.size()) {
+        let widest = buffer.layout_runs().map(|run| words_width(&run));
+        let room = widest.fold(room, f32::max);
+
+        min_bounds.width = min_bounds.width.min(room);
+    }
 
     if let Some(align) = to_align(alignment) {
         let has_multiple_lines = buffer.lines.len() > 1

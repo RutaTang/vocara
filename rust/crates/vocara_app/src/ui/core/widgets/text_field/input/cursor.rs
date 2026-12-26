@@ -1,12 +1,16 @@
-//! The field's cursor: iced_widget 0.14.2's `text_input::cursor`, as it is
-//! (its moves are crate-private there).
+//! The field's cursor: iced_widget 0.14.2's `text_input::cursor` (its moves
+//! are crate-private there), and where its caret is drawn.
 
+use iced::advanced::graphics::text::cosmic_text::Drawn;
 use iced::widget::text_input::Value;
 
 /// The cursor of a [`TextInput`](super::TextInput).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Cursor {
     state: State,
+    /// Where a caret is drawn: a click names it, in a name with words of
+    /// both directions ([`Drawn`]).
+    drawn: Drawn,
 }
 
 /// The state of a [`Cursor`].
@@ -22,6 +26,7 @@ impl Default for Cursor {
     fn default() -> Self {
         Cursor {
             state: State::Index(0),
+            drawn: Drawn::LetterBefore,
         }
     }
 }
@@ -52,8 +57,29 @@ impl Cursor {
         }
     }
 
+    /// Where its caret is drawn.
+    pub(super) fn drawn(&self) -> Drawn {
+        self.drawn
+    }
+
     pub(super) fn move_to(&mut self, position: usize) {
+        self.put(position, Drawn::LetterBefore);
+    }
+
+    /// Puts a caret at `position`, drawn there as `drawn` has it.
+    pub(super) fn put(&mut self, position: usize, drawn: Drawn) {
         self.state = State::Index(position);
+        self.drawn = drawn;
+    }
+
+    /// An arrow's move to `position`, which leaves the caret drawn where it
+    /// is when it is there already: at an end of the text.
+    fn go_to(&mut self, value: &Value, position: usize) {
+        let drawn = match self.state(value) {
+            State::Index(index) if index == position => self.drawn,
+            _ => Drawn::LetterBefore,
+        };
+        self.put(position, drawn);
     }
 
     pub(super) fn move_right(&mut self, value: &Value) {
@@ -61,13 +87,13 @@ impl Cursor {
     }
 
     pub(super) fn move_right_by_words(&mut self, value: &Value) {
-        self.move_to(value.next_end_of_word(self.right(value)));
+        self.go_to(value, value.next_end_of_word(self.right(value)));
     }
 
     pub(super) fn move_right_by_amount(&mut self, value: &Value, amount: usize) {
         match self.state(value) {
             State::Index(index) => {
-                self.move_to(index.saturating_add(amount).min(value.len()));
+                self.go_to(value, index.saturating_add(amount).min(value.len()));
             }
             State::Selection { start, end } => self.move_to(end.max(start)),
         }
@@ -77,15 +103,16 @@ impl Cursor {
         match self.state(value) {
             State::Index(index) if index > 0 => self.move_to(index - 1),
             State::Selection { start, end } => self.move_to(start.min(end)),
-            State::Index(_) => self.move_to(0),
+            State::Index(_) => self.go_to(value, 0),
         }
     }
 
     pub(super) fn move_left_by_words(&mut self, value: &Value) {
-        self.move_to(value.previous_start_of_word(self.left(value)));
+        self.go_to(value, value.previous_start_of_word(self.left(value)));
     }
 
     pub(super) fn select_range(&mut self, start: usize, end: usize) {
+        self.drawn = Drawn::LetterBefore;
         if start == end {
             self.state = State::Index(start);
         } else {

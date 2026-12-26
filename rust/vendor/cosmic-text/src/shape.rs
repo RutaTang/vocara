@@ -1114,11 +1114,7 @@ impl ShapeLine {
     }
 
     // A modified version of second part of unicode_bidi::bidi_info::visual run
-    fn reorder(&self, line_range: &[VlRange]) -> Vec<Range<usize>> {
-        let line: Vec<unicode_bidi::Level> = line_range
-            .iter()
-            .map(|(span_index, _, _)| self.spans[*span_index].level)
-            .collect();
+    fn reorder(&self, line: &[unicode_bidi::Level]) -> Vec<Range<usize>> {
         // Find consecutive level runs.
         let mut runs = Vec::new();
         let mut start = 0;
@@ -1180,6 +1176,57 @@ impl ShapeLine {
         }
 
         runs
+    }
+
+    /// vocara: what a line shows and the level each part of it reads at, the
+    /// spaces it ends with at the paragraph's own, after all its words
+    /// (<https://www.unicode.org/reports/tr9/#L1>). Upstream leaves them in
+    /// the word before them: where that reads the other way than the
+    /// paragraph, the space stood at the line's margin and the word off it.
+    fn set_spaces_at_the_end(&self, line: &[VlRange]) -> (Vec<VlRange>, Vec<unicode_bidi::Level>) {
+        let own = if self.rtl {
+            unicode_bidi::Level::rtl()
+        } else {
+            unicode_bidi::Level::ltr()
+        };
+        let level = |range: &VlRange| self.spans[range.0].level;
+        let mut ranges = line.to_vec();
+        let mut spaces: Vec<VlRange> = Vec::new();
+        while let Some((span_index, start, end)) = ranges.pop() {
+            let span = &self.spans[span_index];
+            // Its last word, the words of a span that reads the other way
+            // counted from its end.
+            let forward = self.rtl == span.level.is_rtl();
+            let last = if forward {
+                end.0.checked_sub(1)
+            } else {
+                Some(start.0)
+            };
+            let whole = if forward { end.1 == 0 } else { start.1 == 0 };
+            let space = last.filter(|&last| {
+                whole && (start.0..end.0).contains(&last) && span.words[last].blank
+            });
+            let Some(space) = space else {
+                ranges.push((span_index, start, end));
+                break;
+            };
+            spaces.push((span_index, (space, 0), (space + 1, 0)));
+            let rest = if forward {
+                (start, (space, 0))
+            } else {
+                ((space + 1, 0), end)
+            };
+            if rest.0 < rest.1 {
+                ranges.push((span_index, rest.0, rest.1));
+            }
+        }
+        if spaces.iter().all(|space| level(space) == own) {
+            return (line.to_vec(), line.iter().map(level).collect());
+        }
+        let mut levels: Vec<_> = ranges.iter().map(level).collect();
+        levels.resize(ranges.len() + spaces.len(), own);
+        ranges.extend(spaces.into_iter().rev());
+        (ranges, levels)
     }
 
     pub fn layout(
@@ -1685,7 +1732,9 @@ impl ShapeLine {
             if visual_line.ranges.is_empty() {
                 continue;
             }
-            let new_order = self.reorder(&visual_line.ranges);
+            // vocara: the line's spaces at its end apart, at its own level.
+            let (ranges, levels) = self.set_spaces_at_the_end(&visual_line.ranges);
+            let new_order = self.reorder(&levels);
             let mut glyphs = cached_glyph_sets
                 .pop()
                 .unwrap_or_else(|| Vec::with_capacity(1));
@@ -1737,8 +1786,10 @@ impl ShapeLine {
             };
 
             let mut process_range = |range: Range<usize>| {
-                for &(span_index, (starting_word, starting_glyph), (ending_word, ending_glyph)) in
-                    &visual_line.ranges[range]
+                for (
+                    &(span_index, (starting_word, starting_glyph), (ending_word, ending_glyph)),
+                    &level,
+                ) in ranges[range.clone()].iter().zip(&levels[range])
                 {
                     let span = &self.spans[span_index];
                     // If ending_glyph is not 0 we need to include glyphs from the ending_word
@@ -1795,7 +1846,7 @@ impl ShapeLine {
                                 x,
                                 y,
                                 x_advance,
-                                span.level,
+                                level,
                             ));
                             if !self.rtl {
                                 x += x_advance;

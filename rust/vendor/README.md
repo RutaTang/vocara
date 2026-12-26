@@ -128,8 +128,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   laid out, at the right end of the room it was measured in, and was drawn
   there, past the edge of what it was in. A centered lyric line was not
   shown, a take's name stood on the next one's strip, and on a canvas, whose
-  room has no end, a debug build panicked. The app's tests of it are in
-  `ui/right_to_left.rs`.
+  room has no end, a debug build panicked. Nor is it laid out in more than
+  its room for a space that ends one of its lines and has none there
+  (`words_width`): that moved all of its lines past its right end. The app's
+  tests of it are in `ui/right_to_left.rs`.
   The caret and the selection of `src/text/editor.rs`, and of the app's
   one-line fields, stand where the letters of a line are drawn that is read
   from the right or has words that are (`cosmic_text::letters`, below).
@@ -145,8 +147,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   for the right one. An arrow up or down, or a page, goes on from the end of
   the selection that it points to, where upstream only lets go of it. The
   caret is drawn on the row that the cursor's moves take it to be on
-  (`letters::row`), which `Editor::caret_row` tells the app. The app's tests
-  of it are in `ui/core/widgets/text_field/tests.rs`.
+  (`letters::row`), which `Editor::caret_row` tells the app, and at the side
+  of a word that was clicked (`letters::caret`). `Editor::caret`,
+  `Editor::press` and `Editor::stand_as` let the app's ⇧-click and its copy
+  of a text go by that as a drag does (`Buffer::dragged`, below). The app's
+  tests of it are in `ui/core/widgets/text_field/tests.rs`.
 - `cosmic-text` 0.15.0 (MIT OR Apache-2.0,
   <https://github.com/pop-os/cosmic-text>; `LICENSE-MIT` and
   `LICENSE-APACHE` its own; only `src`, the manifests, the licenses and
@@ -239,7 +244,25 @@ comments) and the files named below; `LICENSE` is the upstream project's
   start. A click (`Buffer::hit`, `src/buffer.rs`) in such a glyph finds the
   first of its letters at its right end, where they are read from the right:
   upstream takes them from the left, the two of that "لا" the other way
-  round. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
+  round. A cursor also says which side of its letters its caret is drawn at
+  (`Cursor::drawn`, `src/cursor.rs`), which a click names: at the edge of a
+  word that reads the other way than its row, one place of the text is in
+  two of the row, and a click past "baby" alone in a row of a Hebrew
+  paragraph drew the caret at the other side of the word. So did `Home`,
+  `End`, the moves to the text's start and end, and `Motion::Up` and `Down`
+  past a row's side (`letters::row_end_drawn`). After spaces that a full row
+  has no room for, and does not show, the caret is at the row's end
+  (`letters::caret`), not at the far side of such a last word. And a drag
+  (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
+  the two places of the text it stands for, as Chrome does
+  (`letters::dragged`): while its other end is in the word, for that side of
+  the nearest letter, otherwise for where the row goes on. It tells both of
+  its ends anew at each move, from where it was pressed
+  (`src/edit/editor.rs`); a selection grown from another
+  (`Buffer::grown`) keeps its other end. Upstream took the row's start or
+  end either way: a drag over the whole of that "baby" marked nothing, and
+  one from its middle past its right end the letters left of it.
+  A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
   cursor moved, so the editor scrolls to the caret it leaves in place.
   A family of the fallback lists is taken at its face nearest the weight
   asked for (`src/font/fallback/mod.rs`): upstream passed over a family
@@ -255,6 +278,11 @@ comments) and the files named below; `LICENSE` is the upstream project's
   where its run reads the other way than its paragraph and has a word before
   it (a link in a Hebrew note, after its first word): upstream leaves out
   its first line's worth of letters (`src/shape.rs`, marked).
+  The spaces a line ends with stand after all of its words
+  (`ShapeLine::set_spaces_at_the_end`, `src/shape.rs`), as Unicode has them
+  (UAX #9, L1): upstream leaves them in the run of the last word, so in one
+  that reads the other way than the paragraph the space was at the line's
+  margin and its words beside that.
   A line with a character that ends a paragraph but no line here (U+2029,
   U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
   row of a number nested as deep as Unicode lets it is laid out: upstream

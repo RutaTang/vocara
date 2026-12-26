@@ -8,6 +8,8 @@ pub struct Cursor {
     /// Whether to associate the cursor with the run before it or the run after it if placed at the
     /// boundary between two runs
     pub affinity: Affinity,
+    /// vocara: where its caret is drawn.
+    pub drawn: Drawn,
 }
 
 impl Cursor {
@@ -22,8 +24,26 @@ impl Cursor {
             line,
             index,
             affinity,
+            drawn: Drawn::LetterBefore,
         }
     }
+}
+
+/// vocara: where the caret of a [`Cursor`] is drawn. Next to a word that
+/// reads the other way than its row, one place of the text is in several
+/// of what is seen: in "Hello" with a Hebrew word after it, the place
+/// between the two is after the space and at the far end of the Hebrew
+/// word. A click names the one it was made at, and a key that goes to an
+/// end of a row that end; whatever else moves the caret leaves the first.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Drawn {
+    /// Where the letter before it ends, or its row's first starts.
+    #[default]
+    LetterBefore,
+    /// Where the letter after it starts.
+    LetterAfter,
+    /// Where its row starts or ends, for a place that is one of the two.
+    RowEnd,
 }
 
 /// Whether to associate cursors placed at a boundary between runs with the run before or after it.

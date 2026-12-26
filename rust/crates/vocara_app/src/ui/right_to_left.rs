@@ -357,6 +357,140 @@ fn a_line_of_both_directions_wraps_between_its_words_inside_its_room() {
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// The first word of each line starts at the margin that its paragraph is
+/// read from, whatever space the line ends with. Before a word too long for a
+/// line, and where two spaces stand, a line ends with one: after a word that
+/// reads the other way than its paragraph it stood between that word and the
+/// margin, and on a label, where it had no room at the end of the line, it
+/// moved the lines read from the right past theirs.
+#[test]
+fn a_space_at_the_end_of_a_line_leaves_its_words_at_the_margin() {
+    use iced::advanced::graphics::text::cosmic_text::Buffer;
+    use iced::advanced::graphics::text::Editor;
+    use iced::advanced::text::editor::Editor as _;
+    use iced::advanced::text::highlighter::PlainText;
+
+    const LINK: &str = "docs.example.com/songs/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWx";
+    const LONG: &str = "אהבה־ארוכה־מאוד־על־הלילה־והים־והעיר־הישנה־שלנו־ושלהם";
+    let texts = [
+        format!("מילים: see {LINK} לפני השיעור"),
+        format!("שיר יפה  על baby  baby  12  אהבה {LONG} וגשם {LONG}"),
+        format!("كلمات take 12 {LINK} الليلة "),
+        format!("Hum שיר יפה {LONG} and then {LINK}"),
+        format!("One  two שיר  יפה  12  three {LINK} "),
+    ];
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut wrong = Vec::new();
+    let mut spaces = 0;
+    let mut look = |content: &str, buffer: &Buffer, width: f32, on: &str| {
+        for run in buffer.layout_runs() {
+            let words = |glyph: &&LayoutGlyph| !content[glyph.start..glyph.end].trim().is_empty();
+            let drawn = run.glyphs.iter().filter(words);
+            let away = if run.rtl {
+                width - drawn.map(|g| g.x + g.w).fold(0.0, f32::max)
+            } else {
+                drawn.map(|g| g.x).fold(width, f32::min)
+            };
+            let shown = &content[letters::bytes(run.glyphs)];
+            spaces += usize::from(shown.ends_with(' '));
+            if away.abs() > 0.01 {
+                wrong.push(format!(
+                    "{shown:?} in {width}, {on}: {away} from its margin"
+                ));
+            }
+        }
+    };
+    for content in &texts {
+        for room in 100..=440 {
+            let bounds = Size::new(room as f32, 900.0);
+            let spec = Spec {
+                content,
+                size: SIZE,
+                line_height: SIZE * 1.5,
+                font: font::REGULAR,
+                align_x: Alignment::Default,
+                wrapping: Wrapping::WordOrGlyph,
+                letter_spacing: 0.0,
+                tabular: false,
+                max_lines: None,
+            };
+            let laid = {
+                let mut fonts = font_system().write().expect("the font system");
+                lay_out(fonts.raw(), &spec, bounds)
+            };
+            // It is drawn from the left of its room.
+            let box_width = laid.min_bounds.width.min(bounds.width);
+            look(content, &laid.buffer, box_width, "a label");
+            let mut editor = Editor::with_text(content);
+            let (size, line_height) = (Pixels(SIZE), Pixels(SIZE * 1.5).into());
+            editor.update(
+                bounds,
+                font::REGULAR,
+                size,
+                line_height,
+                Wrapping::WordOrGlyph,
+                &mut PlainText,
+            );
+            look(content, editor.buffer(), bounds.width, "a field");
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    assert!(spaces > 1000, "{spaces} lines that end with a space");
+}
+
+/// Two spaces typed at the end of a full line have no room in it: it does not
+/// show them, and the caret after them is at its end. After a last word that
+/// reads the other way than its paragraph it was at that word's other side.
+#[test]
+fn the_caret_after_spaces_a_line_has_no_room_for_is_at_its_end() {
+    use iced::advanced::graphics::text::Editor;
+    use iced::advanced::text::editor::{Cursor, Editor as _, Position, Selection};
+    use iced::advanced::text::highlighter::PlainText;
+
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    for (line, from_the_right) in [
+        ("שיר יפה ok", true),
+        ("Home שיר", false),
+        ("שיר יפה", true),
+        ("Home ok", false),
+    ] {
+        let text = format!("{line}  ");
+        let mut editor = Editor::with_text(&text);
+        let mut caret = |width: f32| {
+            editor.update(
+                Size::new(width, 900.0),
+                font::REGULAR,
+                Pixels(SIZE),
+                Pixels(SIZE * 1.5).into(),
+                Wrapping::WordOrGlyph,
+                &mut PlainText,
+            );
+            let end = Position {
+                line: 0,
+                column: text.len(),
+            };
+            editor.move_to(Cursor {
+                position: end,
+                selection: None,
+            });
+            let drawn = editor.buffer().layout_runs().next().expect("a line");
+            let shown = letters::bytes(drawn.glyphs).end;
+            let Selection::Caret(caret) = editor.selection() else {
+                panic!("{text:?}: no caret");
+            };
+            (shown, drawn.line_w, caret.x)
+        };
+        let (_, with_spaces, _) = caret(900.0);
+        let room = with_spaces - 5.0;
+        let (shown, words, x) = caret(room);
+        assert_eq!(shown, line.len(), "{text:?} in {room}: the spaces' room");
+        let end = if from_the_right { room - words } else { words };
+        assert!((x - end).abs() < 0.1, "{text:?} in {room}: {x} for {end}");
+    }
+}
+
 /// A word longer than its room is broken inside, wherever it stands: after
 /// another word of its own direction in a paragraph of the other one, such as
 /// a link's after its first in a Hebrew note, its first line was left out.
@@ -379,15 +513,12 @@ fn a_long_word_among_words_of_the_other_direction_loses_no_letter() {
     ];
     /// What is wrong with the lines of `content` in a room `width` wide.
     fn wrong(content: &str, buffer: &Buffer, width: f32) -> Option<String> {
-        // The space a line ends in may have no room, and moves the line along
-        // by as much where the paragraph reads from the right.
-        const SPACE: f32 = 4.0;
         let mut laid = vec![0; content.len()];
         let mut outside = String::new();
         for run in buffer.layout_runs() {
             for glyph in run.glyphs {
                 let letters = &content[glyph.start..glyph.end];
-                let within = glyph.x > -0.01 && glyph.x + glyph.w < width + SPACE;
+                let within = glyph.x > -0.01 && glyph.x + glyph.w < width + 0.01;
                 if !within && !letters.trim().is_empty() {
                     outside.push_str(letters);
                 }
