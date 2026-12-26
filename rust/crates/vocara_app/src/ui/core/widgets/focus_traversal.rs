@@ -254,8 +254,10 @@ pub fn read_by_keys<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> El
     scope(focus_ring::stop(content).radius(0.0).reads(), Kind::Text)
 }
 
-/// What a panel's button says of [`panel`]'s keys.
-pub const PANELS_HINT: &str = "F6 goes from panel to panel";
+/// What a panel's button says of [`panel`]'s keys. The app has F6 either way: on
+/// a Mac's own keyboard it is fn-F6, unless the system's setting makes the top row
+/// function keys, and on others F6.
+pub const PANELS_HINT: &str = "F6 (or fn-F6) goes from panel to panel";
 
 fn scope<'a, M: 'a>(content: impl Into<Element<'a, M>>, kind: Kind) -> Element<'a, M> {
     Element::new(FocusScope {
