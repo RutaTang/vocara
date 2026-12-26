@@ -439,6 +439,58 @@ fn a_space_at_the_end_of_a_line_leaves_its_words_at_the_margin() {
     assert!(spaces > 1000, "{spaces} lines that end with a space");
 }
 
+/// Two spaces typed at the end of a full line have no room in it: it does not
+/// show them, and the caret after them is at its end. After a last word that
+/// reads the other way than its paragraph it was at that word's other side.
+#[test]
+fn the_caret_after_spaces_a_line_has_no_room_for_is_at_its_end() {
+    use iced::advanced::graphics::text::Editor;
+    use iced::advanced::text::editor::{Cursor, Editor as _, Position, Selection};
+    use iced::advanced::text::highlighter::PlainText;
+
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    for (line, from_the_right) in [
+        ("שיר יפה ok", true),
+        ("Home שיר", false),
+        ("שיר יפה", true),
+        ("Home ok", false),
+    ] {
+        let text = format!("{line}  ");
+        let mut editor = Editor::with_text(&text);
+        let mut caret = |width: f32| {
+            editor.update(
+                Size::new(width, 900.0),
+                font::REGULAR,
+                Pixels(SIZE),
+                Pixels(SIZE * 1.5).into(),
+                Wrapping::WordOrGlyph,
+                &mut PlainText,
+            );
+            let end = Position {
+                line: 0,
+                column: text.len(),
+            };
+            editor.move_to(Cursor {
+                position: end,
+                selection: None,
+            });
+            let drawn = editor.buffer().layout_runs().next().expect("a line");
+            let shown = letters::bytes(drawn.glyphs).end;
+            let Selection::Caret(caret) = editor.selection() else {
+                panic!("{text:?}: no caret");
+            };
+            (shown, drawn.line_w, caret.x)
+        };
+        let (_, with_spaces, _) = caret(900.0);
+        let room = with_spaces - 5.0;
+        let (shown, words, x) = caret(room);
+        assert_eq!(shown, line.len(), "{text:?} in {room}: the spaces' room");
+        let end = if from_the_right { room - words } else { words };
+        assert!((x - end).abs() < 0.1, "{text:?} in {room}: {x} for {end}");
+    }
+}
+
 /// A word longer than its room is broken inside, wherever it stands: after
 /// another word of its own direction in a paragraph of the other one, such as
 /// a link's after its first in a Hebrew note, its first line was left out.

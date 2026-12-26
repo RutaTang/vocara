@@ -250,7 +250,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
   two of the row, and a click past "baby" alone in a row of a Hebrew
   paragraph drew the caret at the other side of the word. So did `Home`,
   `End`, the moves to the text's start and end, and `Motion::Up` and `Down`
-  past a row's side (`letters::row_end_drawn`). And a drag
+  past a row's side (`letters::row_end_drawn`). After spaces that a full row
+  has no room for, and does not show, the caret is at the row's end
+  (`letters::caret`), not at the far side of such a last word. And a drag
   (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
   the two places of the text it stands for, as Chrome does
   (`letters::dragged`): while its other end is in the word, for that side of

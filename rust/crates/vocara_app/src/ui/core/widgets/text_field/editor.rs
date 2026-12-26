@@ -588,13 +588,14 @@ impl<'a, Message> TextEditor<'a, Message> {
             return Some(pivot);
         }
         let hit = buffer.hit(x, y)?;
-        // By words, a letter under the pointer is of the one it is in.
-        let past_the_row = hit.drawn == Drawn::RowEnd;
-        let hit = if past_the_row || by == Granularity::Character {
+        let hit = if hit.drawn == Drawn::RowEnd || by == Granularity::Character {
             buffer.grown((at(pivot.0), at(pivot.1)), x, y)?
         } else {
             hit
         };
+        // By words, a place after a letter in a row with words that read the
+        // other way is that letter's: the next one may be far from it.
+        let upstream = hit.affinity.before() && buffer.is_mixed_at(hit);
         let tapped = position(hit);
         let (base, extent) = pivot;
         // Offsets into the text, each line break one.
@@ -622,7 +623,6 @@ impl<'a, Message> TextEditor<'a, Message> {
             Granularity::Character => tapped,
             Granularity::Word => {
                 let lines: Vec<String> = (0..internal.editor.line_count()).map(text).collect();
-                let upstream = past_the_row && hit.affinity.before();
                 match word_at(&lines, hit.line, hit.index, upstream) {
                     Some((start, end)) => {
                         if forward {

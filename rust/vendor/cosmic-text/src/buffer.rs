@@ -993,6 +993,13 @@ impl Buffer {
         })
     }
 
+    /// vocara: whether the row the caret at `cursor` stands on has words that
+    /// read the other way than its line ([`letters::mixed`]).
+    pub fn is_mixed_at(&self, cursor: Cursor) -> bool {
+        self.row_of(cursor)
+            .is_some_and(|(_, _, glyphs, rtl)| letters::mixed(rtl, glyphs))
+    }
+
     /// vocara: the row the caret at `cursor` stands on: its line's text, the
     /// row's number in it, its glyphs, and whether the line reads from the
     /// right.

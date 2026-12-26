@@ -2025,6 +2025,34 @@ fn drags_by_words_lines_and_rows_go_past_a_word_that_reads_the_other_way() {
                 (ok, one_line, 0, in_ok, left - 4.0, "ok"),
                 (ok, one_line, 0, in_ok, right + 4.0, ok),
                 (ok, one_line, 0, right - 4.0, right + 4.0, "12"),
+                // On the half of a word's first or last letter that is at a
+                // word which reads the other way.
+                (
+                    twice,
+                    one_line,
+                    0,
+                    pretty,
+                    width("Hello") - 1.0,
+                    "Hello שיר יפה",
+                ),
+                (twice, one_line, 0, song, width("Hello ") + 1.0, "שיר יפה"),
+                (
+                    ok,
+                    one_line,
+                    0,
+                    right - 4.0,
+                    right - width("12 ") - 1.0,
+                    "12 שיר",
+                ),
+                (
+                    ok,
+                    one_line,
+                    0,
+                    right - 4.0,
+                    right - width("12 שיר") + 1.0,
+                    "12 שיר",
+                ),
+                (ok, one_line, 0, right - 4.0, left + width("ok") - 1.0, ok),
             ]
         })
         .chain([

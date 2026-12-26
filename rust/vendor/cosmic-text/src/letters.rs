@@ -68,14 +68,15 @@ pub fn edge(text: &str, glyphs: &[LayoutGlyph], index: usize) -> f32 {
 
 /// Where the caret at `cursor` is drawn among `glyphs`, the row of the line
 /// `text` it is on ([`row`]): at the one of its places it names
-/// ([`Drawn`]), where the row still has it there.
+/// ([`Drawn`]), where the row still has it there. After a space that has no
+/// room in the row, which does not show it, the caret is at the row's end.
 pub fn caret(text: &str, glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> f32 {
     let named = match cursor.drawn {
-        Drawn::LetterBefore => None,
         Drawn::LetterAfter => letters(text, glyphs)
             .find(|letter| letter.start == cursor.index)
             .map(|letter| letter.from),
-        Drawn::RowEnd => {
+        Drawn::LetterBefore if !past_a_space(&bytes(glyphs), cursor) => None,
+        Drawn::LetterBefore | Drawn::RowEnd => {
             let (left, right) = ends(glyphs);
             row_end(glyphs, rtl, cursor).map(|at_the_right| if at_the_right { right } else { left })
         }
@@ -100,10 +101,16 @@ fn row_end(glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> Option<bool> {
     let Range { start, end } = bytes(glyphs);
     match cursor.index {
         _ if glyphs.is_empty() => None,
-        at if at == start => Some(rtl),
-        at if at == end => Some(!rtl),
+        at if at <= start => Some(rtl),
+        at if at >= end => Some(!rtl),
         _ => None,
     }
+}
+
+/// Whether the place at `cursor` is one that its row, which shows the bytes
+/// `shown` of its line, does not: before or after a space without room in it.
+fn past_a_space(shown: &Range<usize>, cursor: Cursor) -> bool {
+    cursor.index < shown.start || cursor.index > shown.end
 }
 
 /// Which of `rows`, those of its line, the caret at `cursor` stands on:
@@ -286,14 +293,14 @@ impl Seen {
         let end = |n: usize| n + usize::from(!self.letters[n].level.is_rtl());
         let seen = self.letters.iter().enumerate();
         let named = match cursor.drawn {
-            Drawn::LetterBefore => None,
             Drawn::LetterAfter => seen
                 .clone()
                 .find(|(_, letter)| letter.start == cursor.index)
                 .map(|(n, _)| start(n)),
-            Drawn::RowEnd if cursor.index == self.bytes.start => Some(self.row_end(false)),
-            Drawn::RowEnd if cursor.index == self.bytes.end => Some(self.row_end(true)),
-            Drawn::RowEnd => None,
+            Drawn::LetterBefore if !past_a_space(&self.bytes, cursor) => None,
+            _ if cursor.index <= self.bytes.start => Some(self.row_end(false)),
+            _ if cursor.index >= self.bytes.end => Some(self.row_end(true)),
+            _ => None,
         };
         named
             .or_else(|| {
