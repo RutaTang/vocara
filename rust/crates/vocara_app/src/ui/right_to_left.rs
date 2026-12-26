@@ -404,20 +404,9 @@ fn a_space_at_the_end_of_a_line_leaves_its_words_at_the_margin() {
     for content in &texts {
         for room in 100..=440 {
             let bounds = Size::new(room as f32, 900.0);
-            let spec = Spec {
-                content,
-                size: SIZE,
-                line_height: SIZE * 1.5,
-                font: font::REGULAR,
-                align_x: Alignment::Default,
-                wrapping: Wrapping::WordOrGlyph,
-                letter_spacing: 0.0,
-                tabular: false,
-                max_lines: None,
-            };
             let laid = {
                 let mut fonts = font_system().write().expect("the font system");
-                lay_out(fonts.raw(), &spec, bounds)
+                lay_out(fonts.raw(), &label(content), bounds)
             };
             // It is drawn from the left of its room.
             let box_width = laid.min_bounds.width.min(bounds.width);
@@ -437,6 +426,91 @@ fn a_space_at_the_end_of_a_line_leaves_its_words_at_the_margin() {
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     assert!(spaces > 1000, "{spaces} lines that end with a space");
+}
+
+/// Lines with a space at their end where they wrap (before a word too long for
+/// a line, or two spaces), where they are broken, and where the text ends. The
+/// last one's long word begins on the line of the first two where that has
+/// room for a letter of it.
+const WITH_SPACES: [&str; 7] = [
+    "Home baby  song and communicationscommunications a ",
+    "Home baby ",
+    "One  two \nthree   \nfour communicationscommunications",
+    "שיר אהבה  baby ישראליםישראליםישראליםישראלים וגשם ",
+    "Take שיר יפה  ",
+    "שיר ok communicationscommunications   שיר ",
+    "שיר אהבה communicationscommunications",
+];
+
+/// A line is centered by its words, and ends with one at the right margin or
+/// starts with one at the left, whatever spaces it ends with, as in a
+/// browser. The spaces were counted: "Home" over a word too long for a line
+/// was half a space left of the center.
+#[test]
+fn the_spaces_a_line_ends_with_do_not_move_its_words() {
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut wrong = Vec::new();
+    let mut spaces = 0;
+    for content in WITH_SPACES {
+        for align_x in [Alignment::Center, Alignment::Right, Alignment::Left] {
+            for wrapping in [Wrapping::WordOrGlyph, Wrapping::Word, Wrapping::None] {
+                for room in 60..=300 {
+                    let spec = Spec {
+                        align_x,
+                        wrapping,
+                        ..label(content)
+                    };
+                    let laid = {
+                        let mut fonts = font_system().write().expect("the font system");
+                        lay_out(fonts.raw(), &spec, Size::new(room as f32, 900.0))
+                    };
+                    // It is held to its room by the middle or the side of
+                    // the box of this width.
+                    let box_width = laid.min_bounds.width;
+                    let lines: Vec<&str> = content.split('\n').collect();
+                    for run in laid.buffer.layout_runs() {
+                        let line = lines[run.line_i];
+                        let shown = letters::bytes(run.glyphs);
+                        let words = shown.start..line[..shown.end].trim_end().len();
+                        spaces += usize::from(words.end < shown.end);
+                        let words = run.glyphs.iter().filter(|g| words.contains(&g.start));
+                        let left = words.clone().map(|g| g.x).fold(f32::MAX, f32::min);
+                        let right = words.map(|g| g.x + g.w).fold(f32::MIN, f32::max);
+                        let away = match align_x {
+                            Alignment::Center => (left + right - box_width) / 2.0,
+                            Alignment::Right => right - box_width,
+                            _ => left,
+                        };
+                        if away.abs() > 0.01 {
+                            wrong.push(format!(
+                                "{:?} in {room}, {align_x:?}, {wrapping:?}: {away}",
+                                &line[shown]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let first = &wrong[..wrong.len().min(20)];
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), first.join("\n"));
+    assert!(spaces > 1000, "{spaces} lines that end with a space");
+}
+
+/// A label of `content` as the app lays one out.
+fn label(content: &str) -> Spec<'_> {
+    Spec {
+        content,
+        size: SIZE,
+        line_height: SIZE * 1.5,
+        font: font::REGULAR,
+        align_x: Alignment::Default,
+        wrapping: Wrapping::WordOrGlyph,
+        letter_spacing: 0.0,
+        tabular: false,
+        max_lines: None,
+    }
 }
 
 /// Two spaces typed at the end of a full line have no room in it: it does not
