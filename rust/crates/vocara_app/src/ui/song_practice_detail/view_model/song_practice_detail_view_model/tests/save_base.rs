@@ -1259,3 +1259,93 @@ fn a_note_carried_by_the_save_behind_its_own_is_answered_by_that_one() {
         );
     }
 }
+
+// --- A save behind one that failed and was reverted ---------------------------------
+
+/// A save runs, and behind it wait the save of an edit, which will fail, and
+/// those of `then`, asked for after it. The failing one sends their changes
+/// too, and its revert throws them away with its own.
+fn behind_a_reverted_save<R>(then: impl FnOnce(&mut Screen) -> R) -> (Fixture, Screen, R) {
+    behind_a_reverted_save_of(|_| (), then)
+}
+
+/// [`behind_a_reverted_save`], on a page `before` has worked on.
+fn behind_a_reverted_save_of<R>(
+    before: impl FnOnce(&mut Screen),
+    then: impl FnOnce(&mut Screen) -> R,
+) -> (Fixture, Screen, R) {
+    let (f, mut s) = Fixture::open_in_song();
+    before(&mut s);
+    let gate = Gate::new();
+    {
+        let mut repo = f.repo.s();
+        repo.save_gate = Some(Arc::clone(&gate));
+        repo.fail_at = vec![repo.save_no + 2];
+    }
+    s.act(|vm| vm.rename_practice("Renamed"));
+    s.act(|vm| vm.rename_track("multi", "Other"));
+    let r = then(&mut s);
+    gate.open();
+    s.settle();
+    assert_eq!(f.repo.stored().title, "Renamed");
+    assert_ne!(s.track("multi").display_name, "Other", "reverted");
+    (f, s, r)
+}
+
+#[test]
+fn a_note_reverted_by_the_save_ahead_of_its_own_did_not_land() {
+    let (f, mut s, call) =
+        behind_a_reverted_save(|s| s.call(|vm| vm.add_note("single", 100, None, "breathe")));
+    assert_eq!(note_saved(&mut s, call), (false, false));
+    assert!(f.repo.stored().vocal_tracks[0].notes.is_empty());
+
+    // Nor the new text of one there already, which the page still shows.
+    let id = std::cell::RefCell::new(String::new());
+    let (f, mut s, call) = behind_a_reverted_save_of(
+        |s| {
+            s.call(|vm| vm.add_note("single", 100, None, "flat"));
+            s.settle();
+            id.replace(s.track("single").notes[0].id.clone());
+        },
+        |s| s.call(|vm| vm.update_note_content("single", &id.borrow(), "sharp")),
+    );
+    assert_eq!(note_saved(&mut s, call), (false, true));
+    assert_eq!(f.repo.stored().vocal_tracks[0].notes[0].content, "flat");
+}
+
+#[test]
+fn an_edit_reverted_by_the_save_ahead_of_its_own_is_not_said_to_be_done() {
+    let takes = |s: &Screen| s.practice().vocal_tracks.len();
+    let said = |s: &Screen| s.toasts.clone();
+    let not_saved = vec!["Couldn\u{2019}t save your changes.".to_string()];
+
+    let (_f, s, ()) = behind_a_reverted_save(|s| {
+        s.act(|vm| vm.duplicate_track("multi"));
+        s.pump_until(|s| s.practice().vocal_tracks.len() == 3);
+    });
+    assert_eq!((takes(&s), said(&s)), (2, not_saved.clone()));
+
+    let (_f, s, ()) = behind_a_reverted_save(|s| {
+        s.at_ms(30_000);
+        s.act(|vm| vm.split_track_at_playhead("single"));
+        s.pump_until(|s| s.practice().vocal_tracks.len() == 3);
+    });
+    assert_eq!((takes(&s), said(&s)), (2, not_saved.clone()));
+
+    let (_f, mut s, call) = behind_a_reverted_save(|s| {
+        let call = s.call(|vm| vm.add_vocal_take("/src/new.wav"));
+        s.pump_until(|s| s.practice().vocal_tracks.len() == 3);
+        call
+    });
+    let landed = matches!(s.await_reply(call), Reply::Imported { landed: true, .. });
+    assert_eq!((landed, takes(&s), said(&s)), (false, 2, not_saved));
+}
+
+#[test]
+fn lyrics_reverted_by_the_save_ahead_of_their_own_did_not_land() {
+    const WORDS: &str = "Words of the song";
+    let (f, mut s, call) = behind_a_reverted_save(|s| s.call(|vm| vm.set_lyrics_text(WORDS)));
+    let landed = matches!(s.await_reply(call), Reply::LyricsSaved { landed: true, .. });
+    assert!(!landed, "its editor keeps the draft");
+    assert!(f.repo.stored().lyrics.iter().all(|l| l.text != WORDS));
+}

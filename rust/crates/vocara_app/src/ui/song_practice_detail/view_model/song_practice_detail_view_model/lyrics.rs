@@ -657,14 +657,10 @@ impl SongPracticeDetailViewModel {
             ..practice.clone()
         };
         self.c.set_practice(next);
-        // Landed only if no revert came first. A queued write sends the model
-        // as it is when it runs, so a save failing ahead of it sent these
-        // lines too, and its revert threw them away: the write then saved the
-        // reverted model and said it landed, and the editor closed with its
-        // draft gone. (A false "not landed" only keeps the editor open: an
-        // unchanged Save closes it.)
-        let reverts = self.c.reverts;
-        self.enqueue_save(SaveKind::Lyrics { reverts }, SaveThen::Lyrics(then));
+        // Landed only if no revert came first (see `RunningSave::undone`):
+        // the editor closed with its draft gone. (A false "not landed" only
+        // keeps the editor open: an unchanged Save closes it.)
+        self.enqueue_save(SaveKind::Lyrics, SaveThen::Lyrics(then));
         None
     }
 

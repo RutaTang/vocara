@@ -90,8 +90,8 @@ pub(in super::super) struct CatchUp {
 pub(in super::super) enum SaveKind {
     /// `_doSave`.
     Practice,
-    /// `_writeLyrics() && _reverts == reverts`.
-    Lyrics { reverts: u64 },
+    /// `_writeLyrics()`.
+    Lyrics,
     /// The separation's `_doSave`, taken back inside the save when it did
     /// not land.
     Separation(Box<TakeBack>),
@@ -121,6 +121,8 @@ pub(in super::super) struct QueuedSave {
     /// The edits whose own save failed ahead of this one, which sends them
     /// too: what they hear is what becomes of this one.
     handed: Vec<EditStep>,
+    /// The reverts so far when it was asked for (see [`RunningSave::undone`]).
+    reverts: u64,
     landing: Landing,
     hold: Hold,
 }
@@ -148,6 +150,7 @@ pub(in super::super) struct RunningSave {
     kind: SaveKind,
     then: SaveThen,
     handed: Vec<EditStep>,
+    reverts: u64,
     /// It failed, and the save queued behind it holds the same model.
     carried: bool,
     landing: Landing,
@@ -172,6 +175,17 @@ impl RunningSave {
         self.carried
             && matches!(self.kind, SaveKind::Practice)
             && matches!(self.then, SaveThen::Edit(_))
+    }
+
+    /// Whether what it was asked to store has been reverted since: by its own
+    /// failure, or by that of a save ahead of it. A save sends the model as it
+    /// is when it runs, so the one ahead sent this one's change too, and its
+    /// revert threw it away: this one then stored a model without it, which is
+    /// no success to its caller. (Dart asked only for the lyrics: `await
+    /// _writeLyrics() && _reverts == reverts`.) Not for a take, which the
+    /// recording looks for in the model itself, and stages again.
+    fn undone(&self, reverts: u64) -> bool {
+        self.reverts != reverts && !matches!(self.then, SaveThen::Recording(_))
     }
 }
 
@@ -919,6 +933,7 @@ impl SongPracticeDetailViewModel {
             kind,
             then,
             handed: Vec::new(),
+            reverts: self.c.reverts,
             landing,
             hold,
         });
@@ -931,7 +946,7 @@ impl SongPracticeDetailViewModel {
         let Some(q) = self.c.save_queue.pop_front() else {
             return;
         };
-        let lyrics = matches!(q.kind, SaveKind::Lyrics { .. });
+        let lyrics = matches!(q.kind, SaveKind::Lyrics);
         if !lyrics {
             // `_doSave`: the timeline first.
             if self.c.practice.is_some() {
@@ -947,7 +962,7 @@ impl SongPracticeDetailViewModel {
             for step in q.handed {
                 self.edit_saved(step, Ok(false));
             }
-            self.save_then(q.then, Ok(false));
+            self.save_then(q.then, Ok(false), false);
             return;
         };
         // A starting save supersedes any in-flight remote-applied reload (its
@@ -960,6 +975,7 @@ impl SongPracticeDetailViewModel {
             kind: q.kind,
             then: q.then,
             handed: q.handed,
+            reverts: q.reverts,
             carried: false,
             landing: q.landing,
             hold: q.hold,
@@ -1099,7 +1115,7 @@ impl SongPracticeDetailViewModel {
             return;
         };
         let sent = Arc::clone(&running.sent);
-        let lyrics = matches!(running.kind, SaveKind::Lyrics { .. });
+        let lyrics = matches!(running.kind, SaveKind::Lyrics);
         let stage = std::mem::replace(&mut running.stage, Stage::Writing);
         if matches!(stage, Stage::Writing) {
             running.unwritable = match output {
@@ -1342,8 +1358,9 @@ impl SongPracticeDetailViewModel {
         // What the edits handed to it hear: whether it stored them, whatever
         // its own caller asked besides.
         let stored = result.clone().map(|_| running.ok);
+        let undone = running.undone(self.c.reverts);
         let mut handed = std::mem::take(&mut running.handed);
-        if running.hands_on() {
+        if running.hands_on() && !undone {
             // Told that it failed, an import was imported again, though the
             // next save stored it: twice in the song.
             if let SaveThen::Edit(step) = std::mem::replace(&mut running.then, SaveThen::Nothing) {
@@ -1355,32 +1372,25 @@ impl SongPracticeDetailViewModel {
                 next.handed.append(&mut handed);
             }
         }
-        let result = match (&running.kind, result) {
-            // `await _writeLyrics() && _reverts == reverts`: landed only if
-            // no revert came first. A queued write sends the model as it is
-            // when it runs, so a save failing ahead of it sent these lines
-            // too, and its revert threw them away.
-            (SaveKind::Lyrics { reverts }, Ok(ok)) => Ok(ok && self.c.reverts == *reverts),
-            (SaveKind::Separation(take_back), Ok(false)) => {
-                // The write stored nothing (one that committed reports
-                // success, its re-read failing or not). Taken back here,
-                // inside this save, before any queued behind it runs: one
-                // queued (an edit made while this ran) sends the model as it
-                // is when it starts, and taken back after, it saved the
-                // separation the files below are about to be deleted from
-                // under. After a revert, nothing is left to take back.
-                if let Some(live) = self.c.practice.clone() {
-                    let next = take_back.apply(&live);
-                    if let Some(next) = next {
-                        self.c.set_practice(next);
-                    }
-                }
-                Ok(false)
-            }
+        let result = match result {
             // In the store, whatever became of the engine's sync after it.
-            (_, Err(_)) if running.ok && matches!(running.then, SaveThen::Note(..)) => Ok(true),
-            (_, result) => result,
+            Err(_) if running.ok && matches!(running.then, SaveThen::Note(..)) => Ok(true),
+            result => result,
         };
+        let result = result.map(|ok| ok && !undone);
+        if let (SaveKind::Separation(take_back), Ok(false)) = (&running.kind, &result) {
+            // The write stored nothing (one that committed reports
+            // success, its re-read failing or not). Taken back here,
+            // inside this save, before any queued behind it runs: one
+            // queued (an edit made while this ran) sends the model as it
+            // is when it starts, and taken back after, it saved the
+            // separation the files below are about to be deleted from
+            // under. After a revert, nothing is left to take back.
+            if let Some(next) = self.c.practice.as_ref().and_then(|p| take_back.apply(p)) {
+                self.c.set_practice(next);
+            }
+        }
+        let carried = running.carried;
         drop(running.hold);
         drop(running.landing);
         // The next queued save starts before this one's caller resumes, as
@@ -1389,10 +1399,12 @@ impl SongPracticeDetailViewModel {
         for step in handed {
             self.edit_saved(step, stored.clone());
         }
-        self.save_then(running.then, result);
+        self.save_then(running.then, result, carried);
     }
 
-    fn save_then(&mut self, then: SaveThen, result: Result<bool, Failure>) {
+    /// A save's caller hears of it; `carried`: it failed, and the save queued
+    /// behind it holds the same edit.
+    fn save_then(&mut self, then: SaveThen, result: Result<bool, Failure>, carried: bool) {
         match then {
             SaveThen::Nothing => {}
             SaveThen::Recording(op) => {
@@ -1405,7 +1417,9 @@ impl SongPracticeDetailViewModel {
             }
             SaveThen::Lyrics(then) => self.lyrics_saved(then, result),
             SaveThen::EmptyTake(empty) => self.empty_take_saved(*empty, result.unwrap_or(false)),
-            SaveThen::Note(call, note) => self.note_saved(call, note, result.unwrap_or(false)),
+            SaveThen::Note(call, note) => {
+                self.note_saved(call, note, result.unwrap_or(false), carried);
+            }
             SaveThen::Edit(step) => self.edit_saved(*step, result),
             SaveThen::CommitMove => {
                 // A drag whose lane unmounted commits after the frame, which

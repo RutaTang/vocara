@@ -3244,10 +3244,16 @@ impl SongPracticeDetailViewModel {
         self.started(call)
     }
 
-    /// A note's save is done. One that failed ahead of another queued behind
-    /// it has not lost the text yet: that one sends it too, and tells.
-    pub(super) fn note_saved(&mut self, call: Call, note: (String, String), landed: bool) {
-        let carried = !landed && self.c.running_save.is_some();
+    /// A note's save is done. `carried`: one that failed ahead of another
+    /// queued behind it has not lost the text yet, as that one sends it too.
+    /// Another then tells.
+    pub(super) fn note_saved(
+        &mut self,
+        call: Call,
+        note: (String, String),
+        landed: bool,
+        carried: bool,
+    ) {
         if carried && self.holds_mark(&self.mark_now(&note.0, &note.1)) {
             return self.save(SaveThen::Note(call, note));
         }
