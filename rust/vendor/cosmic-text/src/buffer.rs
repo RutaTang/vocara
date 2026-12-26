@@ -984,9 +984,16 @@ impl Buffer {
 
                         let cluster = &run.text[glyph.start..glyph.end];
                         let total = cluster.grapheme_indices(true).count();
-                        let mut egc_x = glyph.x;
                         let egc_w = glyph.w / (total as f32);
-                        for (egc_i, egc) in cluster.grapheme_indices(true) {
+                        for (n, (egc_i, egc)) in cluster.grapheme_indices(true).enumerate() {
+                            // vocara: the first of several letters read from
+                            // the right is at the glyph's right end.
+                            let before = if glyph.level.is_rtl() {
+                                total - 1 - n
+                            } else {
+                                n
+                            };
+                            let egc_x = glyph.x + before as f32 * egc_w;
                             if x >= egc_x && x <= egc_x + egc_w {
                                 new_cursor_char = egc_i;
 
@@ -998,7 +1005,6 @@ impl Buffer {
                                 }
                                 break 'hit;
                             }
-                            egc_x += egc_w;
                         }
 
                         let right_half = x >= glyph.x + glyph.w / 2.0;

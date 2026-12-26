@@ -236,7 +236,10 @@ comments) and the files named below; `LICENSE` is the upstream project's
   it) scrolled the editor to a wrapped line's first row while the caret
   was at its end; and a cursor inside a glyph of several letters (the Arabic
   "لا") on the row that shows it, where upstream put it at the line's
-  start. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
+  start. A click (`Buffer::hit`, `src/buffer.rs`) in such a glyph finds the
+  first of its letters at its right end, where they are read from the right:
+  upstream takes them from the left, the two of that "لا" the other way
+  round. A forward delete (`Action::Delete`, `src/edit/editor.rs`) marks the
   cursor moved, so the editor scrolls to the caret it leaves in place.
   A family of the fallback lists is taken at its face nearest the weight
   asked for (`src/font/fallback/mod.rs`): upstream passed over a family

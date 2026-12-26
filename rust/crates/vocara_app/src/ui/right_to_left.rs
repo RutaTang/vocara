@@ -8,13 +8,14 @@
 //! (`vendor/iced_graphics`).
 
 use iced::advanced::graphics::text::cosmic_text::{LayoutGlyph, LayoutRun};
-use iced::advanced::graphics::text::font_system;
+use iced::advanced::graphics::text::{font_system, letters};
 use iced::advanced::text::{Alignment, Wrapping};
 use iced::alignment::Vertical;
 use iced::time::Instant;
 use iced::widget::canvas::Program;
 use iced::widget::{canvas, container, Space};
 use iced::{mouse, Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::random_pages::Random;
 use crate::ui::core::text;
@@ -658,6 +659,56 @@ fn no_text_stops_the_app_whatever_is_in_it() {
         stopped.len(),
         stopped.join("\n")
     );
+}
+
+/// A click in a letter puts the caret at the letter's nearer end, in the two
+/// that Arabic draws as one ("لا") too: each of them took the click for the
+/// other.
+#[test]
+fn a_click_in_a_letter_lands_at_its_nearer_end() {
+    // The app's fonts.
+    let _ = Frames::in_software(WINDOW);
+    let mut fonts = font_system().write().expect("the font system");
+    let mut wrong = Vec::new();
+    let mut drawn_as_one = 0;
+    for text in [
+        "السلام عليكم بالعالم لا",
+        "Take لا 2 of الأول",
+        "لا Home",
+        "שיר לא 12 (שלי)",
+        "Home one",
+    ] {
+        let laid = lay_out(fonts.raw(), &spec(text, None), Size::new(400.0, 40.0));
+        let Some(run) = laid.buffer.layout_runs().next() else {
+            panic!("{text}: no line");
+        };
+        for (at, letter) in text.grapheme_indices(true) {
+            let shown_by = |glyph: &&LayoutGlyph| (glyph.start..glyph.end).contains(&at);
+            let glyph = run.glyphs.iter().find(shown_by).expect("its glyph");
+            let end = at + letter.len();
+            drawn_as_one += usize::from(glyph.end > end);
+            let [(left, right)] = letters::selected(text, run.glyphs, at..end)[..] else {
+                panic!("{text}: {letter} is not in one place");
+            };
+            for (part, lands) in [(0.1, at), (0.4, at), (0.6, end), (0.9, end)] {
+                let along = if glyph.level.is_rtl() {
+                    1.0 - part
+                } else {
+                    part
+                };
+                let x = left + (right - left) * along;
+                let cursor = laid.buffer.hit(x, SIZE / 2.0).expect("a place");
+                if cursor.index != lands {
+                    wrong.push(format!(
+                        "{text}: {letter} at {part}, {cursor:?} for {lands}"
+                    ));
+                }
+            }
+        }
+    }
+    drop(fonts);
+    assert_eq!(drawn_as_one, 5, "letters drawn with the one after them");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What shows nothing: the marks and the isolates that say how to read.
