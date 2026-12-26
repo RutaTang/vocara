@@ -223,6 +223,25 @@ fn return_types_a_value_that_has_the_ring_and_gives_the_ring_back() {
 }
 
 #[test]
+fn a_pan_is_read_as_it_reads_and_as_a_number() {
+    for (text, to) in [
+        ("L20", -0.2),
+        ("20 r", 0.2),
+        ("-20", -0.2),
+        ("\u{2212}20%", -0.2),
+        ("C", 0.0),
+        ("0", 0.0),
+        ("R250", 1.0),
+        ("l250", -1.0),
+    ] {
+        assert_eq!(pan(text), Some(to), "{text}");
+    }
+    for text in ["", "L", "left", "20 dB", "LR20"] {
+        assert_eq!(pan(text), None, "{text}");
+    }
+}
+
+#[test]
 fn a_number_is_read_as_people_write_it() {
     for (text, value) in [
         ("-6", -6.0),

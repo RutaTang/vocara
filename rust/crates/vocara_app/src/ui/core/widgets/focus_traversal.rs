@@ -1190,6 +1190,20 @@ pub(crate) mod testing {
             panic!("Tab does not come to {at:?}");
         }
 
+        /// Whether a text there reads `text`, a tooltip's too.
+        pub fn reads<'a, M: 'a>(&mut self, text: &str) -> bool
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            use iced::advanced::widget::operation;
+            use iced_test::selector::Selector;
+            let mut find = Selector::find(text.to_string());
+            let mut looking = operation::black_box(&mut find);
+            self.frames.operate((self.view)(), &mut looking);
+            drop(looking);
+            matches!(find.finish(), operation::Outcome::Some(Some(_)))
+        }
+
         pub fn stops<'a, M: 'a>(&mut self) -> Vec<Stop>
         where
             F: Fn() -> Element<'a, M>,

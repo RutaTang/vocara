@@ -1332,7 +1332,9 @@ impl<'a> From<FxSliderRow<'a>> for Element<'a, Message> {
         let slider = stop(slider).steps(steps).types(typed);
         // A double click's reset, said as every resettable slider says it.
         let slider: Element<'a, Message> = if resets {
-            material_tooltip(slider, with_reset_hint(row.label), 6.0).into()
+            material_tooltip(slider, with_reset_hint(row.label), 6.0)
+                .for_pointer()
+                .into()
         } else {
             slider.into()
         };
@@ -1498,7 +1500,9 @@ fn eq_graph<'a>(
         stack(fx.eq.iter().enumerate().map(band)).into()
     });
     let graph = stack![each(graph), bands].height(EQ_HEIGHT);
-    material_tooltip(graph, with_keys_hint(EQ_TIP, EQ_KEYS_HINT), 6.0).into()
+    material_tooltip(graph, with_keys_hint(EQ_TIP, EQ_KEYS_HINT), 6.0)
+        .for_pointer()
+        .into()
 }
 
 /// How far across the keyboard's ring goes round a band's dot.

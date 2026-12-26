@@ -934,6 +934,17 @@ pub fn let_go_in(tree: &Tree) {
     tree.children.iter().for_each(let_go_in);
 }
 
+/// Whether the control in `tree`, the first stop there, has the ring.
+pub fn has_ring_on(tree: &Tree) -> bool {
+    fn first(tree: &Tree) -> Option<bool> {
+        if tree.tag == tree::Tag::of::<State>() {
+            return Some(tree.state.downcast_ref::<State>().has_ring());
+        }
+        tree.children.iter().find_map(first)
+    }
+    shows() && first(tree).unwrap_or_default()
+}
+
 /// Whether something in `tree` has the ring.
 fn has_ring_in(tree: &Tree) -> bool {
     let here =

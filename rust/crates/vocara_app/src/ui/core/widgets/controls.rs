@@ -1236,6 +1236,15 @@ pub fn with_keys_hint(tip: &str, keys: &str) -> String {
     }
 }
 
+/// What a control with no number beside it reads in its tooltip while it has the
+/// keyboard's ring: its value after what it is, and that it can be typed.
+pub fn ring_tip(name: &str, reading: &str) -> String {
+    format!("{name}: {reading}\n{TYPE_HINT}")
+}
+
+/// [`ring_tip`]'s last line.
+pub const TYPE_HINT: &str = "Press Return to type a value";
+
 /// A thin slider at `value` (0 to 1).
 pub fn thin_slider<'a, M>(
     value: f32,
@@ -1369,7 +1378,7 @@ impl<'a, M: Clone + 'a> From<ThinSlider<'a, M>> for Element<'a, M> {
             None => slider.into(),
         };
         match tip {
-            Some(tip) => material_tooltip(slider, tip, 6.0).into(),
+            Some(tip) => material_tooltip(slider, tip, 6.0).for_pointer().into(),
             None => slider,
         }
     }
