@@ -2274,14 +2274,17 @@ fn note_tile<'a>(
     tap_tile(content.into(), Padding::from([9, 10]), on_tap, on_menu)
 }
 
-/// The name of the take a card's mark is on, in a list of every take's.
+/// The name of the take a card's mark is on, in a list of every take's: cut
+/// in the middle and then whole in a tooltip, as every name is.
 fn tile_subtitle<'a>(take: &'a str) -> Element<'a, Message> {
-    studio_text(take)
-        .size(type_scale::LABEL)
-        .line_height(iced::Pixels(type_scale::LINE))
-        .color(Studio::TEXT_FAINT)
-        .ellipsis(1)
-        .into()
+    name_tooltip(
+        studio_text(take)
+            .size(type_scale::LABEL)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .color(Studio::TEXT_FAINT)
+            .ellipsis_middle(),
+        take,
+    )
 }
 
 /// `_TechniquesView`: the selected take's technique markers, mirroring the

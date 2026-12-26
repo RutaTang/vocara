@@ -2270,6 +2270,40 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
     .is_some());
 }
 
+// The take under a card was cut at its end, where one take's name differs
+// from its copy's, with no way to read the rest.
+#[test]
+fn a_long_take_name_under_a_card_reads_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let long = "A take with a very long name from Friday evening";
+    let of = |track_name: &str, position_ms: i64| {
+        let mut take = annotated_take(AudioTrackKind::Vocal);
+        let mut marker = take.technique_markers.remove(0);
+        marker.position_ms = position_ms;
+        TechniqueRef {
+            track_id: track_name.into(),
+            track_name: track_name.into(),
+            marker,
+        }
+    };
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Techniques;
+    vm.all_techniques = vec![of(long, 0), of("Take 1", 9_000)];
+    let state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    let mut at = |name: &str| {
+        let found = bounds_of(&mut ui, &state, &vm, name).expect("the take");
+        found.bounds().center()
+    };
+    let (cut, whole) = (at(long), at("Take 1"));
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    assert!(tip_fades_in(size, cut, view), "cut: whole in a tip");
+    assert!(!tip_fades_in(size, whole, view), "whole: none");
+}
+
 // With a bus selected (no take) Notes listed every take's notes and
 // Techniques said to select a take, as if there were none.
 #[test]
