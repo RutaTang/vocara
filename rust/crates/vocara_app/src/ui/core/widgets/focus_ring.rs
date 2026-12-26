@@ -435,7 +435,7 @@ impl Scope {
     }
 
     /// One that comes up now.
-    pub fn new() -> Self {
+    pub fn comes_up() -> Self {
         Self {
             number: number(),
             entered: false,

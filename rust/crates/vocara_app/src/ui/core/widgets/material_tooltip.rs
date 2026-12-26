@@ -275,7 +275,7 @@ impl<'a, M: 'a> From<MaterialTooltip<'a, M>> for Element<'a, M> {
         Element::new(Tooltip {
             target: tooltip.target,
             tip: tip(tooltip.tip),
-            cut_tip: tooltip.cut_tip.map(&tip),
+            cut_tip: tooltip.cut_tip.map(tip),
             ring_tip: tooltip.ring_tip.map(tip),
             for_pointer: tooltip.for_pointer,
             for_ring: tooltip.for_ring,

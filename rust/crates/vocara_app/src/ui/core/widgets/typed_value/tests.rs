@@ -153,8 +153,14 @@ impl<F: Fn() -> Element<'static, Msg>> App<F> {
     /// Whether the field is outlined in red.
     fn red(&mut self) -> bool {
         self.window.wait::<Msg>(Duration::ZERO);
-        let red = |rgba: &[u8]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
-        self.window.frames.pixels().chunks_exact(4).any(red)
+        let red = |rgba: &[u8; 4]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
+        self.window
+            .frames
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(red)
     }
 }
 

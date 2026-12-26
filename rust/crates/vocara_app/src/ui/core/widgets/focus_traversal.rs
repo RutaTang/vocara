@@ -286,7 +286,7 @@ impl ScopeState {
     fn new(kind: Kind) -> Self {
         Self {
             kind,
-            scope: Scope::new(),
+            scope: Scope::comes_up(),
             was: None,
             shown: None,
             last: HashMap::new(),
