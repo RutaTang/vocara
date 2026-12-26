@@ -457,28 +457,13 @@ impl MetricsPass {
         } else {
             clipped as f64 / len as f64
         };
-        // SNR: median loudness of VOICED frames over the noise floor (the
-        // 10th-pct of all frame loudness ≈ background between phrases).
-        let mut all_loud = Vec::new();
-        let mut voiced_loud = Vec::new();
-        for fr in 0..n_frames {
-            let v = f64::from(loudness[fr]);
-            if !v.is_finite() {
-                continue;
-            }
-            all_loud.push(v);
-            if active[fr] == 1 && f64::from(per[fr]) >= VOICED_CONFIDENCE {
-                voiced_loud.push(v);
-            }
-        }
-        let mut snr_db = f64::NAN;
-        if all_loud.len() >= 8 && !voiced_loud.is_empty() {
-            all_loud.sort_by(|a, b| compare_f64(*a, *b));
-            voiced_loud.sort_by(|a, b| compare_f64(*a, *b));
-            let noise = all_loud[floor_to_i64(all_loud.len() as f64 * 0.1) as usize];
-            let signal = voiced_loud[voiced_loud.len() / 2];
-            snr_db = signal - noise;
-        }
+        let snr_db = snr_db(
+            &loudness,
+            &per,
+            &voiced_mask,
+            sample_rate as f64 / hop as f64,
+            fft_size / hop / 2,
+        );
 
         let mut metrics = VoiceMetrics {
             frames: n_frames,
@@ -519,6 +504,110 @@ impl MetricsPass {
         ) = metrics.steady_averages();
         (metrics, spectrogram)
     }
+}
+
+/// How long the voice is silent in a pause, in seconds, at least: longer than
+/// in a consonant.
+const PAUSE_SECONDS: f64 = 0.2;
+
+/// Quieter than any room, in dBFS: what a noise gate or an edit leaves.
+const NO_ROOM_DBFS: f64 = -120.0;
+
+/// How much louder the pauses may be than the noise under the singing gets, in
+/// dB, and still be the room's: that measures a few dB under the room's, some
+/// of which passes for the voice, and more where the room rumbles.
+const PAUSE_OVER_SUNG_DB: f64 = 6.0;
+
+/// How far the singing's loudness must swell (its standard deviation, in dB)
+/// to show whether the noise under it swells along, and how much of a swell
+/// of the voice's is too much for a room's noise. Rooms measure 0 to 0.5 of
+/// it, a voice's own breath and roughness 0.7 to 1.2.
+const SWELL_DB: f64 = 1.0;
+const SWELLS_ALONG: f64 = 0.6;
+
+/// The signal-to-noise ratio, in dB: the median loudness of the sung frames
+/// over the room's noise; NaN where that can't be told. The quietest tenth of
+/// the take was the noise once, and in a take with less than a tenth of
+/// pauses that is soft singing: most phrases sung in one breath were said to
+/// be badly recorded.
+///
+/// The noise is the median loudness of the pauses: stretches with no pitch,
+/// too long for a consonant. It is under the singing too, as the part of it
+/// that doesn't repeat from period to period (a share 1 − periodicity of its
+/// power), which is as much as the room can have. So
+/// - pauses much louder than that aren't the room's but whispered, hissed or
+///   growled;
+/// - without a pause that part is the noise, when it stays as it is while the
+///   voice swells. The breath in a breathy voice swells with it.
+fn snr_db(
+    loudness: &[f32],
+    periodicity: &[f32],
+    voiced: &[u8],
+    frames_per_second: f64,
+    half_window: usize,
+) -> f64 {
+    // Each sung frame's loudness, and that of what doesn't repeat in it.
+    let sung: Vec<(f64, f64)> = loudness
+        .iter()
+        .zip(periodicity)
+        .zip(voiced)
+        .filter(|&((db, _), &voiced)| voiced == 1 && db.is_finite())
+        .map(|((&db, &periodicity), _)| {
+            let rest = (1.0 - f64::from(periodicity)).max(1e-9);
+            (f64::from(db), f64::from(db) + 10.0 * rest.log10())
+        })
+        .collect();
+    if sung.len() < 8 {
+        return f64::NAN;
+    }
+    let sorted = |mut of: Vec<f64>| {
+        of.sort_by(|a, b| compare_f64(*a, *b));
+        of
+    };
+    let signal = sorted(sung.iter().map(|s| s.0).collect())[sung.len() / 2];
+    let under = sorted(sung.iter().map(|s| s.1).collect());
+
+    let pitched = |p: &f32| f64::from(*p) >= VOICED_CONFIDENCE;
+    let mut pauses = Vec::new();
+    let mut from = 0;
+    for stretch in periodicity.chunk_by(|a, b| pitched(a) == pitched(b)) {
+        let to = from + stretch.len();
+        if !pitched(&stretch[0]) && stretch.len() as f64 >= PAUSE_SECONDS * frames_per_second {
+            // Less the frames whose windows reach into the singing beside it.
+            let first = if from == 0 { 0 } else { from + half_window };
+            let last = if to == loudness.len() {
+                to
+            } else {
+                to.saturating_sub(half_window)
+            };
+            let room = loudness[first.min(last)..last]
+                .iter()
+                .map(|&db| f64::from(db));
+            pauses.extend(room.filter(|&db| db > NO_ROOM_DBFS));
+        }
+        from = to;
+    }
+    if !pauses.is_empty() {
+        let middle = pauses.len() / 2;
+        let pause = sorted(pauses)[middle];
+        // Its loudest tenth: a street's noise is not always as loud.
+        if pause <= under[under.len() * 9 / 10] + PAUSE_OVER_SUNG_DB {
+            return signal - pause;
+        }
+    }
+
+    let frames = sung.len() as f64;
+    let mean = |of: fn(&(f64, f64)) -> f64| sung.iter().map(of).sum::<f64>() / frames;
+    let (loud, rest) = (mean(|s| s.0), mean(|s| s.1));
+    let (mut swell, mut along) = (0.0, 0.0);
+    for s in &sung {
+        swell += (s.0 - loud).powi(2);
+        along += (s.0 - loud) * (s.1 - rest);
+    }
+    if swell < frames * SWELL_DB.powi(2) || along > SWELLS_ALONG * swell {
+        return f64::NAN;
+    }
+    signal - under[under.len() / 2]
 }
 
 /// CPP from the cepstrum's real parts [cep] over quefrencies
