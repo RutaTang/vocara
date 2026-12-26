@@ -779,3 +779,26 @@ fn the_keys_a_cards_menu_names_do_what_it_says() {
         }
     }
 }
+
+/// Escape takes the ring away, and Tab goes on from there: the next control, or
+/// with ⇧ the one before. Once the pointer has been pressed it begins
+/// again.
+#[test]
+fn tab_goes_on_from_where_escape_took_the_ring() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    user.tabs_to("Loop");
+    let at = |user: &mut User| user.stops().iter().position(|stop| stop.focused);
+    let on = at(&mut user).expect("a ring");
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), None);
+    user.tap(Named::Tab);
+    assert_eq!(at(&mut user), Some(on + 1));
+    user.tap(Named::Escape);
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    assert_eq!(at(&mut user), Some(on));
+    // The next one has nothing to do with it.
+    user.tap(Named::Escape);
+    user.clicks_at(Point::new(700.0, 20.0));
+    user.tap(Named::Tab);
+    assert_eq!(at(&mut user), Some(0));
+}

@@ -889,6 +889,7 @@ impl State {
         RING.with_borrow_mut(|ring| {
             if ring.at == At::Stop(self.number) {
                 ring.at = At::Nothing;
+                ring.from = Some(Origin::Stop(self.number));
             }
         });
     }
