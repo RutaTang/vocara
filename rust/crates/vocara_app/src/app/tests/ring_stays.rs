@@ -11,6 +11,8 @@ use super::by_keyboard::{full_technique, on_a_song, settings, song_without_audio
 use super::click_runs::{home, techniques};
 use super::keyboard_back::User;
 use super::*;
+use crate::ui::core::widgets::animated::testing::MS;
+use crate::ui::core::widgets::focus_ring::{testing as keys, RING_COLOR};
 use crate::ui::core::widgets::focus_traversal::testing::{give_to, stop_at, Stop};
 use crate::ui::song_practice_detail::widgets::left_panel::{EMPTY_SLOT, REMOVE_SEND};
 use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
@@ -360,5 +362,138 @@ fn tab_goes_on_at_the_neighbour_of_a_deleted_take() {
         assert_eq!(user.ring(), None);
         user.press(iced::keyboard::Key::Named(Named::Tab), back);
         assert!(user.on().contains(on), "{on}: on {:?}", user.on());
+    }
+}
+
+/// What a key opens over a page, and what is clicked before.
+const OPENED: [(State, &str); 11] = [
+    (state(home, &[]), "New practice"),
+    (state(|| full_technique(true), &[]), "Remove"),
+    (state(|| full_technique(true), &[]), "Rename"),
+    (on_a_song(&["Take 2"]), "Flat"),
+    (on_a_song(&["Take 2"]), EMPTY_SLOT),
+    (on_a_song(&[]), "Interpretation 1"),
+    (on_a_song(&[]), TRACK_MENU),
+    (on_a_song(&[]), "Add note at playhead"),
+    (on_a_song(&[]), "Add technique at playhead"),
+    (on_a_song(&["Take 1", "Notes"]), "Breath"),
+    (on_a_song(&[]), "Enter focus view"),
+];
+
+/// Pages, what is on them, and what a key brings in there.
+const COMING_IN: [(State, &str); 11] = [
+    (state(home, &[]), "Techniques"),
+    (state(home, &[]), "Settings"),
+    (state(|| full_technique(false), &[]), "Edit"),
+    (state(|| full_technique(true), &[]), "Cancel"),
+    (state(|| full_technique(true), &[]), "Save"),
+    (on_a_song(&[]), "Back"),
+    (on_a_song(&[]), "Show analysis panel"),
+    (on_a_song(&["Show analysis panel"]), "Pitch"),
+    (on_a_song(&["Show analysis panel"]), "Mixer"),
+    (on_a_song(&["Hide inspector"]), "Show inspector"),
+    (on_a_song(&["Hide side panel"]), "Show side panel"),
+];
+
+impl User {
+    /// Space, on what is at `on`.
+    fn opens(&mut self, on: Rectangle) {
+        let n = stop_at(&self.stops(), on.center());
+        give_to(n, |operation| self.screen.operate(operation));
+        self.tap(Named::Space);
+    }
+}
+
+/// The first and the last eight of what the keys go through there.
+fn ends(mut of: Vec<usize>) -> Vec<usize> {
+    of.sort_unstable();
+    if of.len() > 16 {
+        of.drain(8..of.len() - 8);
+    }
+    of
+}
+
+/// Whatever has the ring in it as it closes: what is gone with it had been to
+/// have the ring again, before what opened it (review 26, 1).
+#[test]
+fn escape_anywhere_in_what_a_key_opened_gives_the_ring_back() {
+    for (state, opener) in &OPENED {
+        let mut user = state.user();
+        let shown = user.screen.all(opener);
+        let on = *shown.last().unwrap_or_else(|| panic!("{opener}"));
+        user.opens(on);
+        user.settles();
+        let reached = ends(user.walk().0);
+        user = state.user();
+        for n in reached {
+            user.opens(on);
+            user.settles();
+            if !user.stops()[n].field {
+                give_to(n, |operation| user.screen.operate(operation));
+            }
+            let from = user.on();
+            user.tap(Named::Escape);
+            user.settles();
+            let ring = user.ring();
+            let back = ring.is_some_and(|ring| ring.contains(on.center()));
+            assert!(back, "{opener}: from {n} {from:?} to {ring:?}");
+        }
+    }
+}
+
+/// The ring that comes to a page or a dialog before it is all in is there once
+/// it is (review 26, 7).
+#[test]
+fn what_comes_in_keeps_the_ring_that_comes_to_it_on_the_way() {
+    for (state, opener) in OPENED.iter().chain(&COMING_IN) {
+        for tabs in [1, 2, 4, 9] {
+            let mut user = state.user();
+            let shown = user.screen.all(opener);
+            let on = *shown.last().unwrap_or_else(|| panic!("{opener}"));
+            user.opens(on);
+            for _ in 0..tabs {
+                let at = user.screen.now + 16 * MS;
+                user.screen.feed_in(&[keys::key(Named::Tab)], at);
+            }
+            let has_it = |user: &mut User| user.stops().iter().position(|stop| stop.focused);
+            let (on, name) = (has_it(&mut user), user.on());
+            assert!(on.is_some(), "{opener}, {tabs}");
+            user.settles();
+            assert_eq!(
+                (has_it(&mut user), user.on()),
+                (on, name),
+                "{opener}, {tabs}"
+            );
+        }
+    }
+}
+
+/// What is out of a zoomed timeline's view is no stop: the ring went to a note
+/// or a technique there, where nothing showed (review 26, 2).
+#[test]
+fn the_keys_come_to_nothing_out_of_view_on_a_zoomed_timeline() {
+    const LANES: &str = "Show analysis lanes";
+    let whole = on_a_song(&[LANES, LANES, "Loop"]);
+    let zoomed = on_a_song(&[LANES, LANES, "Loop", "Zoom in", "Zoom in", "Zoom in"]);
+    let as_it_was: Vec<_> = whole.user().stops().iter().map(|stop| stop.drawn).collect();
+    for key in [Named::Home, Named::End] {
+        let mut user = zoomed.user();
+        // The view's bar, long and flat, which the keys move it by.
+        let bar = |stop: &Stop| stop.drawn.height <= 10.0 && stop.drawn.width > 200.0;
+        let bar = user.stops().iter().position(bar).expect("its bar");
+        give_to(bar, |operation| user.screen.operate(operation));
+        user.tap(key);
+        user.settles();
+        let mut looked = 0;
+        user.walk_and(|user, at| {
+            let stop = user.stops()[at];
+            if stop.field || as_it_was.contains(&stop.drawn) {
+                return;
+            }
+            looked += 1;
+            let ring = user.screen.painted(stop.drawn.expand(4.0), RING_COLOR);
+            assert!(ring > 12, "{key:?}: {} {:?}", user.on(), stop.drawn);
+        });
+        assert!(looked > 3, "{key:?}: {looked}");
     }
 }

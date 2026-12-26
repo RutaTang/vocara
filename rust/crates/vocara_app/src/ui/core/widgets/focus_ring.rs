@@ -132,6 +132,16 @@ struct Sought {
     frame: Option<Instant>,
 }
 
+impl Sought {
+    /// Whether it may be there yet, with `event`.
+    fn may_come(&self, event: &Event) -> bool {
+        let Some(frame) = self.frame else {
+            return true;
+        };
+        matches!(event, Event::Window(window::Event::RedrawRequested(now)) if *now == frame)
+    }
+}
+
 #[derive(Debug)]
 struct Ring {
     at: At,
@@ -139,13 +149,14 @@ struct Ring {
     numbers: u64,
     /// What the scopes that came up took the ring off.
     taken: Vec<Taken>,
-    /// Those whose scope has gone since: the last has the ring again.
+    /// Those whose scope has gone since: the last that is there still has the
+    /// ring again.
     back: Vec<Covered>,
     /// What a field was given the focus over (a dialog's, as it opens: before
     /// the dialog's scope has had an event to take the ring by), or what had the
     /// ring until the menu that opened the dialog took it, or what it goes to
-    /// next.
-    left: Option<Covered>,
+    /// next. The last that is there still, as in `back`.
+    left: Vec<Covered>,
     from: Option<Origin>,
     sought: Option<Sought>,
     /// How many presses of the pointer the window has had.
@@ -156,6 +167,9 @@ struct Ring {
     closes: bool,
     /// How what it lies in is lined up, if the arrow keys go along that.
     along: Option<Along>,
+    /// The stop whose Return asks for the field its value is typed in, until
+    /// that comes up ([`takes_asked`]).
+    asks: Option<u64>,
     /// Whether Tab stops on controls ([`navigates`]).
     navigates: bool,
 }
@@ -166,13 +180,14 @@ thread_local! {
         numbers: 0,
         taken: Vec::new(),
         back: Vec::new(),
-        left: None,
+        left: Vec::new(),
         from: None,
         sought: None,
         presses: 0,
         unheard: None,
         closes: false,
         along: None,
+        asks: None,
         navigates: true,
     }) };
 }
@@ -182,9 +197,10 @@ impl Ring {
     /// back, and Tab goes on from what has it.
     fn settle(&mut self) {
         self.back.clear();
-        self.left = None;
+        self.left.clear();
         self.from = None;
         self.sought = None;
+        self.asks = None;
     }
 
     /// The stop `number`, called `names`, is a stop no more, or is another now.
@@ -199,25 +215,21 @@ impl Ring {
         if self.from == Some(Origin::Stop(number)) {
             self.from = Some(Origin::Place);
         }
-        let it = Covered::Stop(number);
-        let mut gone = false;
-        let mut keep = |from: &mut Covered| {
-            if *from != it {
-                return true;
+        // Whether it is to have the ring again under its name, if at all.
+        let keep = |from: &mut Covered| {
+            if *from == Covered::Stop(number) {
+                let Some(names) = names else {
+                    return false;
+                };
+                *from = Covered::Named(names.clone());
             }
-            let Some(names) = names else {
-                gone = true;
-                return false;
-            };
-            *from = Covered::Named(names.clone());
             true
         };
+        let had = self.taken.len() + self.back.len();
         self.taken.retain_mut(|taken| keep(&mut taken.from));
-        self.back.retain_mut(&mut keep);
-        if self.left == Some(Covered::Stop(number)) {
-            self.left = names.cloned().map(Covered::Named);
-        }
-        if gone {
+        self.back.retain_mut(keep);
+        self.left.retain_mut(keep);
+        if self.taken.len() + self.back.len() < had {
             self.from = Some(Origin::Place);
         }
     }
@@ -275,12 +287,10 @@ pub fn sought(event: &Event) -> Vec<Id> {
         let Some(sought) = ring.sought.as_mut().filter(|_| ring.unheard.is_none()) else {
             return Vec::new();
         };
-        let here = match event {
-            Event::Window(window::Event::RedrawRequested(now)) => {
-                sought.frame.get_or_insert(*now) == now
-            }
-            _ => sought.frame.is_none(),
-        };
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            sought.frame.get_or_insert(*now);
+        }
+        let here = sought.may_come(event);
         let names = sought.names.each().filter(|_| here);
         names.cloned().collect()
     })
@@ -324,7 +334,7 @@ pub fn saw(event: &Event) -> bool {
 /// test's) lets go as well.
 fn let_go(event: &Event) -> bool {
     if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
-        RING.with_borrow_mut(|ring| ring.left = None);
+        RING.with_borrow_mut(|ring| ring.left.clear());
     }
     if !matches!(pressed(event), Some((_, true))) {
         return false;
@@ -372,12 +382,11 @@ pub struct Typing(u64);
 pub fn typing() -> Rc<Typing> {
     let n = number();
     RING.with_borrow_mut(|ring| {
-        let left = match ring.at {
-            At::Stop(stop) => Some(Covered::Stop(stop)),
-            _ => {
-                let sought = ring.sought.take().map(|it| Covered::Named(it.names));
-                ring.back.pop().or(sought).or(ring.left.take())
-            }
+        let left = match (ring.at, ring.sought.take()) {
+            (At::Stop(stop), _) => vec![Covered::Stop(stop)],
+            _ if !ring.back.is_empty() => std::mem::take(&mut ring.back),
+            (_, Some(sought)) => vec![Covered::Named(sought.names)],
+            _ => std::mem::take(&mut ring.left),
         };
         ring.settle();
         ring.left = left;
@@ -447,7 +456,7 @@ impl Scope {
     /// ring if that is not in it, nor is to go to something there. `has` says
     /// whether the stop of a name is in it, or the one with the ring. Whether
     /// it took it.
-    pub fn enter(&mut self, mut has: impl FnMut(Option<&Id>) -> bool) -> bool {
+    pub fn enter(&mut self, event: &Event, mut has: impl FnMut(Option<&Id>) -> bool) -> bool {
         if self.entered || is_unheard() {
             return false;
         }
@@ -456,12 +465,14 @@ impl Scope {
         // opened, takes in turn; and the field in it may have the focus
         // already.
         let given = RING.with_borrow_mut(|ring| match ring.at {
-            At::Field(_) => ring.back.pop(),
-            _ => None,
+            At::Field(_) => std::mem::take(&mut ring.back),
+            _ => Vec::new(),
         });
-        give_back();
-        let (at, left, sought) =
-            RING.with_borrow_mut(|ring| (ring.at, ring.left.take(), ring.sought.take()));
+        give_back(event);
+        let (at, left, sought) = RING.with_borrow_mut(|ring| {
+            let left = std::mem::take(&mut ring.left);
+            (ring.at, left, ring.sought.take())
+        });
         if matches!(at, At::Stop(_)) && has(None) {
             return false;
         }
@@ -482,31 +493,32 @@ impl Scope {
             });
             return false;
         }
-        let from = match (at, left, sought) {
-            (At::Stop(stop), _, _) => Covered::Stop(stop),
-            (At::Field(_), left, _) => match given.or(left) {
-                Some(from) => from,
-                None => return false,
-            },
+        let from = match (at, sought) {
+            (At::Stop(stop), _) => vec![Covered::Stop(stop)],
+            (At::Field(_), _) if given.is_empty() => left,
+            (At::Field(_), _) => given,
             // Pressed, it is another widget at once with what it brought up,
             // or gone with its page, which has it again on the way back.
-            (At::Nothing, _, Some(sought)) if here(&sought.names) => {
+            (At::Nothing, Some(sought)) if here(&sought.names) => {
                 RING.with_borrow_mut(|ring| ring.sought = Some(sought));
                 return false;
             }
-            (At::Nothing, _, Some(sought)) => Covered::Named(sought.names),
-            _ => return false,
+            (At::Nothing, Some(sought)) => vec![Covered::Named(sought.names)],
+            (At::Nothing, None) => Vec::new(),
         };
         RING.with_borrow_mut(|ring| {
-            if matches!(ring.at, At::Stop(_)) {
+            // What waits to have it again, should that not be there, is under
+            // this one now.
+            let scope = self.number;
+            let all = std::mem::take(&mut ring.back).into_iter().chain(from);
+            let had = ring.taken.len();
+            (ring.taken).extend(all.map(|from| Taken { scope, from }));
+            let took = ring.taken.len() > had;
+            if took && matches!(ring.at, At::Stop(_)) {
                 ring.at = At::Nothing;
             }
-            ring.taken.push(Taken {
-                scope: self.number,
-                from,
-            });
-        });
-        true
+            took
+        })
     }
 
     /// Hands an event to what is in it; `closes` where Escape closes it, so
@@ -532,13 +544,16 @@ pub enum Along {
 }
 
 impl Along {
-    /// `key` goes from one of them to the next, and is no slider's among them.
+    /// `key` is none of a slider's among them. In a row, only ↑ and ↓ are: Home
+    /// and End go to its ends from a slider too, as from what lies beside it.
+    /// (Home, to get back to the start of a take's header, had silenced the take
+    /// from its fader.)
     fn goes_on(self, key: &keyboard::Key) -> bool {
         let keyboard::Key::Named(key) = key else {
             return false;
         };
         match self {
-            Self::Row => matches!(key, Named::ArrowLeft | Named::ArrowRight),
+            Self::Row => !matches!(key, Named::ArrowUp | Named::ArrowDown),
             Self::Column => matches!(key, Named::ArrowUp | Named::ArrowDown),
         }
     }
@@ -553,30 +568,50 @@ impl Along {
 }
 
 /// Gives the ring back to what had it before a scope that is gone took it, if
-/// nothing has it now. Whether something has it again.
-pub fn give_back() -> bool {
+/// nothing has it now, as a widget that is there with `event` asks. Whether
+/// something has it again, or is to by the next frame.
+pub fn give_back(event: &Event) -> bool {
     RING.with_borrow_mut(|ring| {
         if ring.unheard.is_some() || ring.back.is_empty() {
             return false;
         }
-        let last = ring.back.pop();
-        ring.back.clear();
-        // What has just lost it goes before what lost it to a scope.
-        if ring.sought.is_some() {
+        if ring.at != At::Nothing {
+            ring.back.clear();
             return false;
         }
-        match (ring.at, last) {
-            (At::Nothing, Some(Covered::Stop(stop))) => {
+        // What has just lost it goes before what lost it to a scope, if it is
+        // there under its name: a picker's row is not, once the picker is gone,
+        // and what opened that has the ring.
+        if ring.sought.as_ref().is_some_and(|it| it.may_come(event)) {
+            return true;
+        }
+        ring.sought = None;
+        match ring.back.pop() {
+            Some(Covered::Stop(stop)) => {
+                ring.back.clear();
                 ring.at = At::Stop(stop);
                 ring.from = None;
-                true
             }
-            (At::Nothing, Some(Covered::Named(names))) => {
+            Some(Covered::Named(names)) => {
                 ring.sought = Some(Sought { names, frame: None });
-                true
             }
-            _ => false,
+            None => {}
         }
+        true
+    })
+}
+
+/// Whether the stop `number`, which has the ring, asked for the field its value
+/// is typed in: once. The ring keeps it, not the two widgets, whose view may be
+/// another by the time the field's is asked: that Return ends a run of the arrow
+/// keys, and saves what they set.
+pub(super) fn takes_asked(number: u64) -> bool {
+    RING.with_borrow_mut(|ring| {
+        let asks = ring.at == At::Stop(number) && ring.asks == Some(number);
+        if asks {
+            ring.asks = None;
+        }
+        asks
     })
 }
 
@@ -605,7 +640,7 @@ impl Held {
         RING.with_borrow_mut(|ring| {
             if ring.at == At::Nothing && ring.presses == self.presses {
                 ring.at = At::Stop(self.stop);
-                ring.left = None;
+                ring.left.clear();
             }
         });
     }
@@ -1075,7 +1110,7 @@ impl Focusable for State {
         RING.with_borrow_mut(|ring| {
             if ring.at == At::Stop(self.number) {
                 ring.at = At::Nothing;
-                ring.left = Some(Covered::Stop(self.number));
+                ring.left = vec![Covered::Stop(self.number)];
             }
         });
     }
@@ -1221,6 +1256,9 @@ impl<'a, M> Stop<'a, M> {
         state.inside = self.reads;
         state.enabled = self.on_press.is_some() || self.steps.is_some() || self.reads;
         state.place = self.place;
+        if let Some(field) = &self.types {
+            field.is_of(state.number);
+        }
         let steps = self.steps.as_ref();
         state.takes_every_arrow = steps.is_some_and(Steps::takes_every_arrow);
         state.radius = self.radius;
@@ -1282,8 +1320,8 @@ impl<M: Clone> Stop<'_, M> {
         }
         match named {
             Named::Enter if self.types.is_some() && !greyed => {
-                if let (Some(field), false) = (&self.types, repeat) {
-                    field.ask();
+                if !repeat {
+                    RING.with_borrow_mut(|ring| ring.asks = Some(state.number));
                     shell.request_redraw();
                 }
                 true
@@ -1475,9 +1513,13 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Stop<'_, M> {
                     shell.publish(message(within));
                 }
             }
+            // One scrolled out of sight has no keys, though Tab goes on from
+            // it: a line of the lyrics that the song had gone on past took the
+            // Space that was to pause it, and went back there.
             if let Event::Keyboard(key) = event {
                 if !shell.is_event_captured()
                     && state.has_ring()
+                    && viewport.intersects(&layout.bounds())
                     && self.key_down(state, key, shell)
                 {
                     shell.capture_event();

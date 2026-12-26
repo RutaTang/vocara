@@ -297,10 +297,13 @@ Line height 16 px for 11–12 px text unless noted.
   licenses) is one Tab stop
   (`focus_traversal::row_of`, `column_of`): the arrow keys along it go from
   one control to the next, those across a row to the row over or under it,
-  and a slider in it keeps the other two. F6 and Shift+F6 go from panel to
-  panel (the toolbar, the inspector, the timeline, the side panel, the dock),
-  back to where the ring was in each. A new control is made from `controls`
-  and `widgets::button`, or wrapped in `focus_ring::stop`.
+  and a slider in it keeps the other two. In a row, Home and End go to its
+  first and its last control, from a slider in it too, which only ↑ and ↓
+  set; a slider that stands alone, or in an effect, keeps Home and End. F6
+  and Shift+F6 go from panel to panel (the toolbar, the inspector, the
+  timeline, the side panel, the dock), back to where the ring was in each. A
+  new control is made from `controls` and `widgets::button`, or wrapped in
+  `focus_ring::stop`.
 - **Lyrics**: rows of a 34 px time column (10 px tabular) and 13 px text
   with a 20 px line; the current line `#24242A` background radius 6, text
   white medium, its time `ACCENT_BRIGHT`; sung lines `TEXT_FAINT`, upcoming

@@ -403,15 +403,22 @@ const NOTE_REACH: f32 = NOTE_DIAMOND * std::f32::consts::FRAC_1_SQRT_2;
 /// Where a note's diamond is centred across a lane `width` wide: at its
 /// time, held a diamond's reach inside the lane's ends, so a note at the
 /// lane's edge (one at 0:00) shows whole. Centred on the edge, half of it
-/// was drawn off the lane, under the playhead. A note out of the view stays
-/// where it is, out of sight.
-fn note_x(position_ms: i64, dur: i64, view_start: i64, width: f64) -> f64 {
+/// was drawn off the lane, under the playhead. None where the note is out of
+/// the view: it has no marker, as a clip out of it has no box, or the
+/// keyboard's ring went to it where nothing shows ("Delete this note?" asked
+/// ⌫ of one not seen), and stayed as the view went on past it, so that Space
+/// opened it rather than pause the song.
+fn note_x(position_ms: i64, dur: i64, view_start: i64, width: f64) -> Option<f64> {
     let x = x_of(position_ms, dur, view_start, width);
     let reach = f64::from(NOTE_REACH);
-    if !(0.0..=width).contains(&x) || width < 2.0 * reach {
-        return x;
+    if !(0.0..=width).contains(&x) {
+        return None;
     }
-    x.clamp(reach, width - reach)
+    Some(if width < 2.0 * reach {
+        x
+    } else {
+        x.clamp(reach, width - reach)
+    })
 }
 
 /// The note marker's box (16 × 16, centred on the note's x and on its
@@ -1099,8 +1106,8 @@ impl LaneGeometry {
     fn hit(&self, at: Point, size: Size) -> Hit {
         let width = f64::from(size.width);
         for (id, position) in self.notes.iter().rev() {
-            if note_hit_box(note_x(*position, self.dur, self.view_start, width), size).contains(at)
-            {
+            let x = note_x(*position, self.dur, self.view_start, width);
+            if x.is_some_and(|x| note_hit_box(x, size).contains(at)) {
                 return Hit::Note(id.clone());
             }
         }
@@ -1410,7 +1417,10 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             }
         }
         for note in &track.notes {
-            let at = note_box(note_x(note.position_ms, dur, view_start, width), size);
+            let Some(x) = note_x(note.position_ms, dur, view_start, width) else {
+                continue;
+            };
+            let at = note_box(x, size);
             let marker = stop(note_marker())
                 .named(format!("note {}", note.id))
                 .press(vec![Message::EditNote(note.id.clone())])

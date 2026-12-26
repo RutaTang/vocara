@@ -132,6 +132,28 @@ impl Frames {
         self.run(view, events, &[], at, true, false)
     }
 
+    /// What `events` make `view` publish, and after them the frame at `at`, of
+    /// a view built anew: the run loop takes what they publish in before it
+    /// draws, so that what only the view that had them knew is gone. Those that
+    /// wait for the next pass come to it built anew too.
+    pub fn turn<'a, M>(
+        &mut self,
+        view: impl Fn() -> Element<'a, M>,
+        events: &[Event],
+        at: Instant,
+    ) -> Vec<M> {
+        let mut messages = Vec::new();
+        let mut waits = vec![move_to(self.cursor)];
+        waits.extend(events.iter().cloned());
+        while !waits.is_empty() {
+            let (sent, rest) = self.pass(view(), &waits, at);
+            messages.extend(sent);
+            waits = rest;
+        }
+        messages.extend(self.frame_messages(view(), &[], at).1);
+        messages
+    }
+
     /// [`Frames::frame_messages`] for `sent`: events, each wheel event's
     /// with the gesture the run loop hands along with it
     /// (`pan_zoom::testing`), dispatched as the run loop does.

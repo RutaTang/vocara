@@ -1334,7 +1334,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
             if state.scope.leaves() {
                 focus_ring::let_go_in(content);
             }
-            let came_from_keys = state.scope.enter(|name| {
+            let came_from_keys = state.scope.enter(event, |name| {
                 let mut find = Find { name, found: false };
                 let widget = self.content.as_widget_mut();
                 widget.operate(content, layout, renderer, &mut find);
@@ -1349,7 +1349,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusScope<'_, M> {
                     go(content.0, content.1, layout, renderer, &survey, row, true);
                 }
             }
-            if came_from_keys | focus_ring::give_back() {
+            if came_from_keys | focus_ring::give_back(event) {
                 shell.request_redraw();
             }
             for name in focus_ring::sought(event) {
@@ -1448,8 +1448,9 @@ pub(crate) mod testing {
     use crate::ui::core::widgets::animated::testing::Frames;
     use crate::ui::core::widgets::pan_zoom::testing::set_event_time;
 
-    /// A window whose view is built anew for each event, as the app's is, and
-    /// which is used from the keyboard.
+    /// A window whose view is built anew for each event and again for the frame
+    /// after it, as the app's is ([`Frames::turn`]), and which is used from the
+    /// keyboard.
     pub struct Window<F> {
         pub frames: Frames,
         view: F,
@@ -1487,7 +1488,7 @@ pub(crate) mod testing {
             F: Fn() -> Element<'a, M>,
         {
             set_event_time(Some(self.at));
-            self.frames.frame_messages((self.view)(), events, self.at).1
+            self.frames.turn(&self.view, events, self.at)
         }
 
         /// What it publishes by itself, `time` later.
@@ -1508,6 +1509,14 @@ pub(crate) mod testing {
             set_event_time(Some(self.at));
             self.frames.pass((self.view)(), events, self.at);
             self.frames.next(self.at) == Some(self.at + Duration::from_millis(16))
+        }
+
+        /// Runs `operation` over its widgets.
+        pub fn operate<'a, M: 'a>(&mut self, operation: &mut dyn Operation)
+        where
+            F: Fn() -> Element<'a, M>,
+        {
+            self.frames.operate((self.view)(), operation);
         }
 
         /// What the ring goes round.

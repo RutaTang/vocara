@@ -1739,3 +1739,48 @@ fn the_ring_stays_with_its_clip_as_another_scrolls_out_of_view() {
         "on b, still in view; and on a, gone from it"
     );
 }
+
+// Review 26, 2: a clip out of the view is no stop; a note out of it was one. The
+// ring went to where nothing shows, and Space there opened the note.
+#[test]
+fn a_note_out_of_the_view_is_no_stop() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let note = |id: &str, position_ms| PracticeNote {
+        id: id.into(),
+        position_ms,
+        end_ms: None,
+        content: "breath".into(),
+        created_at: created(),
+        updated_at: created(),
+    };
+    let track = AudioTrack {
+        notes: vec![note("n1", 2000), note("n2", 15000)],
+        ..clips_take(&[("b".into(), 4000)])
+    };
+    let on_n1 = Point::new(
+        TRACK_HEADER_W + 0.2 * LANE_W,
+        TRACK_ROW_HEIGHT - 1.0 - 1.0 - 8.0,
+    );
+    let from = |at: Point, view_start: i64, press: Named| {
+        let shown = Cell::new(0);
+        let mut window = Window::new(WINDOW, || {
+            page_scope(row_of(&track).view_start_ms(shown.get()))
+        });
+        window.reach(at);
+        let before = window.ring();
+        assert!(before.is_some());
+        shown.set(view_start);
+        let does = window.does(key(press));
+        (does, window.ring() == before)
+    };
+    // The clip is the last that shows: the view ends at 10 s, n2 is at 15.
+    let on_b = from(clip_center(4000, 1000), 0, Named::ArrowRight);
+    assert_eq!(on_b, (vec![], true), "the ring stays on the clip");
+    // On n1, and the view goes on past it, as it does while the song plays.
+    let (does, _) = from(on_n1, 3000, Named::Space);
+    assert_eq!(does, [], "Space is the song's");
+}

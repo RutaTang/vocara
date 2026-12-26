@@ -1297,9 +1297,11 @@ impl Screen for SettingsScreen {
             focus_scope(licenses.view().map(Message::Licenses))
         };
         // Settings is the first of a stack whether a license page slides
-        // over it or not: iced keeps a widget's state only while the view
-        // keeps its place, so Settings bare once the page had slid out was
-        // a new scroll view, at the top, and the scroll put back was lost.
+        // over it or not, and that page the second: iced keeps a widget's
+        // state only while the view keeps its place, so Settings bare once
+        // the page had slid out was a new scroll view, at the top, and the
+        // scroll put back was lost; and the page bare once it had slid in
+        // lost the keyboard's ring that had come to it on the way.
         let page: Element<'_, Message> = match (&self.licenses, &self.closed_licenses, route) {
             // Sliding in over Settings, which slides a third of the way out.
             (Some(licenses), _, Some((moving, covered, shadow))) => stack![
@@ -1307,7 +1309,11 @@ impl Screen for SettingsScreen {
                 slide(over(licenses), moving).shadow(shadow),
             ]
             .into(),
-            (Some(licenses), ..) => over(licenses),
+            (Some(licenses), ..) => stack![
+                Space::new().width(Length::Fill).height(Length::Fill),
+                slide(over(licenses), 0.0),
+            ]
+            .into(),
             // Sliding back out after its Back, Settings sliding back in.
             (None, Some(closed), Some((moving, covered, shadow))) => stack![
                 slide(settings(), covered),

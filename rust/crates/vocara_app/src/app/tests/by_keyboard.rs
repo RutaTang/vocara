@@ -467,7 +467,12 @@ impl User {
     /// Which of all the stops the keys go to, from the first that Tab lands on
     /// round to it again, and how many of them Tab does: the arrow keys go on
     /// from there where more lie in line with it.
-    fn walk(&mut self) -> (Vec<usize>, usize) {
+    pub(super) fn walk(&mut self) -> (Vec<usize>, usize) {
+        self.walk_and(|_, _| ())
+    }
+
+    /// [`User::walk`], and `on` each of them, while it has the ring.
+    pub(super) fn walk_and(&mut self, mut on: impl FnMut(&mut Self, usize)) -> (Vec<usize>, usize) {
         let mut walked = Vec::new();
         let mut tabs = 0;
         loop {
@@ -477,6 +482,7 @@ impl User {
             }
             assert!(!walked.contains(&has_it), "round to the first");
             walked.push(has_it);
+            on(self, has_it);
             tabs += 1;
             let group = self.stops()[has_it].group;
             let Some((_, along)) = group else {
@@ -499,6 +505,7 @@ impl User {
                 }
                 assert!(!walked.contains(&next), "to the end");
                 walked.push(next);
+                on(self, next);
             }
         }
     }
@@ -1045,4 +1052,72 @@ fn the_technique_pickers_ring_and_its_highlight_are_on_one_row() {
     user.settles();
     assert_eq!(user.screen.all("Hum").len(), 0, "closed");
     assert!(!user.screen.all("Cry").is_empty(), "added");
+}
+
+/// Review 26, 1: closed from its search field, the picker gave the ring back to
+/// what opened it; from a row of its list, by Return or by Escape, it left it
+/// nowhere, and the next Space played the song.
+#[test]
+fn the_technique_picker_gives_the_ring_back_from_its_list_too() {
+    const ADD: &str = "Add technique at playhead";
+    for close in [Named::Enter, Named::Escape] {
+        let mut user = on_a_song(&["Take 2"]).user();
+        // In the first take's header.
+        let opener = user.screen.all(ADD)[0];
+        user.tabs_into(opener);
+        user.tap(Named::Space);
+        user.settles();
+        assert_eq!(user.ring(), None, "in its search field");
+        user.tap(Named::Tab);
+        assert!(user.is_on_the_last("Twang"), "its row: on {}", user.on());
+        user.tap(close);
+        user.settles();
+        let ring = user.ring();
+        let ring = ring.unwrap_or_else(|| panic!("{close:?}: no ring"));
+        assert!(ring.contains(opener.center()), "{close:?}: {ring:?}");
+    }
+}
+
+/// Review 26, 5: Delete asked about the selected clip, whatever had the ring: on
+/// one take's header, about another's.
+#[test]
+fn delete_is_about_what_has_the_ring() {
+    let mut user = on_a_song(&["Take 2"]).user();
+    let menus = user.screen.all("Track menu");
+    user.tabs_into(menus[0]);
+    // The first take's clip, which Space selects.
+    user.tap(Named::Tab);
+    user.tap(Named::Space);
+    let asks = |user: &mut User| {
+        user.tap(Named::Backspace);
+        let asks = user.dialogs() == 1;
+        if asks {
+            assert!(!user.screen.all("Delete this clip?").is_empty());
+            user.tap(Named::Escape);
+            user.settles();
+        }
+        asks
+    };
+    assert!(asks(&mut user), "on the clip");
+    user.tap(Named::Tab);
+    assert!(user.on().contains("Take 2"), "its header: {}", user.on());
+    assert!(!asks(&mut user), "on a take's header");
+    user.tap(Named::ArrowRight);
+    assert!(!asks(&mut user), "and on what is in it: {}", user.on());
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), None);
+    assert!(asks(&mut user), "the selected clip's");
+}
+
+/// Review 26, 7: what had come to the licenses as they slid in was gone once
+/// they were in.
+#[test]
+fn the_ring_that_comes_to_the_licenses_on_their_way_in_stays() {
+    let mut user = state(settings, &[]).user();
+    user.press(iced::keyboard::Key::Named(Named::Tab), true);
+    user.tap(Named::Space);
+    user.tap(Named::Tab);
+    assert_eq!(user.on(), "Back", "as they slide in");
+    user.settles();
+    assert_eq!(user.on(), "Back", "they are in");
 }

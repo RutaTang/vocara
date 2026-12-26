@@ -1046,7 +1046,14 @@ fn markers_are_culled_past_a_margin_and_ranges_keep_their_label_in_view() {
         Some(MarkerBox::Point { left: -15.0 })
     );
     assert_eq!(marker_box(-250, None, 10000, 0, 1000.0), None);
-    assert_eq!(marker_box(10250, None, 10000, 0, 1000.0), None);
+    // At the lane's end the pill is held inside it; past it, nothing of it
+    // would show.
+    assert_eq!(
+        marker_box(10000, None, 10000, 0, 1000.0),
+        Some(MarkerBox::Point { left: 1000.0 })
+    );
+    assert_eq!(marker_box(10010, None, 10000, 0, 1000.0), None);
+    assert_eq!(marker_box(10000, Some(11000), 10000, 0, 1000.0), None);
     // A range beginning off-screen keeps its left edge (icon and label) at
     // the viewport's edge.
     assert_eq!(
@@ -1070,6 +1077,47 @@ fn markers_are_culled_past_a_margin_and_ranges_keep_their_label_in_view() {
         Some(MarkerBox::Point { left: 100.0 })
     );
     assert_eq!(marker_box(-9000, Some(-3000), 10000, 0, 1000.0), None);
+}
+
+/// The chips were matched by their place in the lane: as the view followed the
+/// playhead past one, the ring went on to the next, and Space opened that; and
+/// one begun just past the lane's end was a stop, unseen.
+#[test]
+fn the_ring_stays_with_its_chip_as_another_leaves_the_view() {
+    use crate::ui::core::widgets::focus_ring::testing::key;
+    use crate::ui::core::widgets::focus_traversal::{page_scope, testing::Window};
+    use iced::keyboard::key::Named;
+    use std::cell::Cell;
+
+    let t = AudioTrack {
+        technique_markers: vec![
+            marker("a", 1000, None, "Twang"),
+            marker("b", 5000, Some(6000), "Belt"),
+            marker("c", 9000, None, "Cry"),
+            // Ten pixels past a lane of 1000.
+            marker("d", 10_100, None, "Hum"),
+        ],
+        ..track(0, 12_000)
+    };
+    // What Space does on the `n`th, once the view starts at 3 s.
+    let after = |n: usize| {
+        let view_start = Cell::new(0);
+        let mut window = Window::new(Size::new(TRACK_HEADER_W + 1000.0, 40.0), || {
+            page_scope(technique_lane(&t, 10_000, view_start.get(), 0))
+        });
+        let stops = window.stops::<Message>();
+        // (A range's bar and its label.)
+        assert_eq!(stops.len(), 4, "a, b and c: {stops:?}");
+        window.reach(stops[n].drawn.center());
+        view_start.set(3000);
+        let sent = window.does(key(Named::Space));
+        sent.into_iter().map(|message| match message {
+            Message::EditTechnique(id) => id,
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(after(3).collect::<Vec<_>>(), ["c"], "in view still");
+    assert_eq!(after(0).count(), 0, "gone from it");
 }
 
 #[test]

@@ -11,8 +11,9 @@
 //!
 //! A text that is no number has a red outline, and Return leaves it there,
 //! selected, to be typed over: gone with its field and the value as it was,
-//! nothing said that it had not been understood. Left with a click or Tab, it
-//! goes with the field.
+//! nothing said that it had not been understood. One that may become a number
+//! (nothing yet, or its sign) has it from that Return to the next key. Left
+//! with a click or Tab, it goes with the field.
 //!
 //! A control with no number beside it (the pan knob, a take's fader in its
 //! header) has the field over itself, on Return alone ([`typed_over`]).
@@ -46,19 +47,20 @@ use crate::ui::core::theme::{self, radius, type_scale, Studio};
 #[cfg(test)]
 mod tests;
 
-/// Asks for the field from the control beside it: its Return key
-/// (`focus_ring::Stop::types`), which is another widget. The two share it for
-/// one view.
+/// Which control's Return asks for the field (`focus_ring::Stop::types`): the
+/// one beside the number, another widget. The two share it for one view, each
+/// with its own, and the ring keeps what was asked from one to the next.
 #[derive(Debug, Clone, Default)]
-pub struct Ask(Rc<Cell<bool>>);
+pub struct Ask(Rc<Cell<Option<u64>>>);
 
 impl Ask {
-    pub fn ask(&self) {
-        self.0.set(true);
+    /// It is the stop of this number's.
+    pub(super) fn is_of(&self, stop: u64) {
+        self.0.set(Some(stop));
     }
 
     fn take(&self) -> bool {
-        self.0.take()
+        self.0.get().is_some_and(focus_ring::takes_asked)
     }
 }
 
@@ -150,6 +152,8 @@ enum Edit {
 struct State {
     /// What is in the field, while it is up.
     text: Option<String>,
+    /// Return has not set that: it is no number.
+    refused: bool,
     /// The control that had the ring as it came up.
     held: Option<Held>,
     last: Option<Click>,
@@ -189,6 +193,7 @@ impl<M> TypedValue<'_, M> {
         let state = tree.state.downcast_mut::<State>();
         if state.text.is_none() {
             state.text = Some(self.reading.clone());
+            state.refused = false;
             state.held = focus_ring::held();
             state.last = None;
             // The field is made as it is laid out.
@@ -265,8 +270,9 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
         let size = face.size();
         let mut nodes = vec![face];
         self.field = None;
-        if let Some(text) = &tree.state.downcast_ref::<State>().text {
-            let read = self.reads(text) || begins_a_number(text);
+        let state = tree.state.downcast_ref::<State>();
+        if let Some(text) = &state.text {
+            let read = self.reads(text) || begins_a_number(text) && !state.refused;
             let mut field = field(text, read);
             let new = tree.children.len() == 1;
             if new {
@@ -383,6 +389,12 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
                 shell,
                 viewport,
             );
+            // By this key: the next may come before a frame, and is the
+            // field's.
+            if self.ask.take() {
+                self.open(tree, shell);
+                return;
+            }
             let press = matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -439,7 +451,9 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
         for edit in edits {
             match edit {
                 Edit::Input(text) => {
-                    tree.state.downcast_mut::<State>().text = Some(text);
+                    let state = tree.state.downcast_mut::<State>();
+                    state.text = Some(text);
+                    state.refused = false;
                     shell.invalidate_layout();
                     // The page has no message of it, for which it would be
                     // drawn anew.
@@ -459,6 +473,8 @@ impl<M> Widget<M, Theme, Renderer> for TypedValue<'_, M> {
         if set && !text.is_some_and(|text| self.reads(text)) {
             let state = tree.children[1].state.downcast_mut::<input::State>();
             state.select_all();
+            tree.state.downcast_mut::<State>().refused = true;
+            shell.invalidate_layout();
             shell.request_redraw();
         } else if set || !typing(tree) {
             self.close(tree, !escape, shell);
