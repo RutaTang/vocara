@@ -522,9 +522,10 @@ fn a_take_fader_held_then_slid_saves_its_level(hold: Duration) {
     };
     step(&mut ui, &mut volume, &mut all, press());
     assert!((volume - 0.3).abs() < 0.02, "the press lands on the fader");
-    std::thread::sleep(hold);
+    let [frame, next] = frames_after(hold);
     for event in [
-        redraw(),
+        frame,
+        next,
         move_to(at.x + 10.0, at.y),
         // 20 px past a click's 4.
         move_to(at.x + 24.0, at.y),
@@ -1255,10 +1256,15 @@ fn the_row_draws_everything_it_can_show() {
 
 // ------------------------------------------------------- reordering
 
-/// Holds the press past the long-press timeout and lets a frame find it.
+/// Two frames, the first `held` from now: what is held so long is in them.
+fn frames_after(held: Duration) -> [Event; 2] {
+    let at = Instant::now() + held;
+    [at, at + Duration::from_millis(16)].map(|at| Event::Window(window::Event::RedrawRequested(at)))
+}
+
+/// Holds the press for the long-press timeout and lets the frames find it.
 fn hold(ui: &mut LiveUi, view: impl FnOnce() -> Element<'static, Message>) -> Vec<Message> {
-    std::thread::sleep(LONG_PRESS_TIMEOUT + Duration::from_millis(40));
-    ui.run(view(), [redraw()])
+    ui.run(view(), frames_after(LONG_PRESS_TIMEOUT))
 }
 
 /// A reorderable take, leaked so the views can be rebuilt freely.
@@ -1289,6 +1295,26 @@ fn a_long_press_on_a_reorderable_lane_starts_a_reorder_drag() {
     assert_eq!(ui.run(view(), [release()]), vec![Message::LaneDragEnd]);
 }
 
+// The app was busy as the button came up: the frame after found the press
+// older than the long press's half a second, and a click lifted its take
+// instead of selecting it.
+#[test]
+fn a_click_that_a_slow_frame_held_apart_is_no_long_press() {
+    let track = leaked(clips_take(&[("a".into(), 4000)]));
+    let view = || Element::from(row_of(track).reorderable(true));
+    let mut ui = LiveUi::new(WINDOW);
+    ui.point_at(Point::new(100.0, 20.0));
+    assert!(ui.run(view(), [press()]).is_empty());
+    let [slow, next] = frames_after(2 * LONG_PRESS_TIMEOUT);
+    assert!(ui.run(view(), [slow]).is_empty());
+    assert_eq!(ui.run(view(), [release(), next]), vec![Message::Select]);
+    // The next press waits for two frames of its own.
+    assert!(ui.run(view(), [press()]).is_empty());
+    let [slow, next] = frames_after(2 * LONG_PRESS_TIMEOUT);
+    assert!(ui.run(view(), [slow]).is_empty());
+    assert_eq!(ui.run(view(), [next]), vec![Message::LaneDragStart]);
+}
+
 #[test]
 fn a_clip_held_still_then_dragged_moves_and_reorders_nothing() {
     // Held for half a second to aim (common on a trackpad), the press
@@ -1300,8 +1326,7 @@ fn a_clip_held_still_then_dragged_moves_and_reorders_nothing() {
     let at = clip_center(4000, 1000);
     ui.point_at(at);
     assert!(ui.run(view(), [press()]).is_empty());
-    std::thread::sleep(LONG_PRESS_TIMEOUT + Duration::from_millis(100));
-    let mut all = ui.run(view(), [redraw()]);
+    let mut all = hold(&mut ui, view);
     for dx in [10.0, 20.0, 30.0] {
         all.extend(ui.run(view(), [move_to(at.x + dx, at.y)]));
     }
@@ -1431,9 +1456,11 @@ fn a_lane_dropped_on_another_reports_the_move_to_the_one_below_the_pointer() {
     let mut ui = LiveUi::new(WINDOW);
     ui.point_at(Point::new(100.0, 20.0));
     ui.run(two_lanes(&t1, &t2, None, None), [press()]);
-    std::thread::sleep(LONG_PRESS_TIMEOUT + Duration::from_millis(40));
     assert_eq!(
-        ui.run(two_lanes(&t1, &t2, None, None), [redraw()]),
+        ui.run(
+            two_lanes(&t1, &t2, None, None),
+            frames_after(LONG_PRESS_TIMEOUT)
+        ),
         vec![tagged("t1", Message::LaneDragStart)]
     );
     // The screen marks t1 as dragged on every row. Over t1 itself: nothing

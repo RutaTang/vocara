@@ -1618,7 +1618,12 @@ struct LaneDrag<'a> {
 /// A long press in flight, or the reorder drag it became.
 #[derive(Debug, Default)]
 struct LaneDragState {
+    /// Where the button went down, and when.
     press: Option<(Point, Instant)>,
+    /// A frame has found it held long enough. Only the next lifts the lane:
+    /// the button may have come up while the app was busy, and that be heard
+    /// between the two.
+    due: bool,
     /// The long press won: the lane is being dragged.
     dragging: bool,
     /// Where the pointer took the lane, from the row's top-left: where the
@@ -1627,13 +1632,23 @@ struct LaneDragState {
 }
 
 impl LaneDragState {
-    /// Accepts the long press once it has been held long enough.
-    fn check(&mut self, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
+    /// Accepts the long press once the frames show it held long enough. Read
+    /// off the clock at any event, a click that a slow frame held apart lifted
+    /// its take and did nothing.
+    fn check(&mut self, event: &Event, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
         let Some((at, time)) = self.press else {
             return;
         };
-        if time.elapsed() < LONG_PRESS_TIMEOUT {
-            shell.request_redraw_at(time + LONG_PRESS_TIMEOUT);
+        let held = time + LONG_PRESS_TIMEOUT;
+        match event {
+            Event::Window(window::Event::RedrawRequested(now)) if *now >= held => {}
+            _ => {
+                shell.request_redraw_at(held);
+                return;
+            }
+        }
+        if !std::mem::replace(&mut self.due, true) {
+            shell.request_redraw();
             return;
         }
         self.press = None;
@@ -1790,7 +1805,8 @@ impl Widget<Message, Theme, Renderer> for LaneDrag<'_> {
                 state.press = cursor
                     .position_over(bounds)
                     .filter(|_| !captured)
-                    .map(|p| (p, Instant::now()));
+                    .map(|p| (p, tap_time()));
+                state.due = false;
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some((at, _)) = state.press {
@@ -1806,9 +1822,7 @@ impl Widget<Message, Theme, Renderer> for LaneDrag<'_> {
             }
             _ => {}
         }
-        // Any event may be the one that finds the press held long enough —
-        // the redraw it asked for at the deadline, if nothing else.
-        state.check(bounds, shell);
+        state.check(event, bounds, shell);
     }
 
     fn mouse_interaction(
