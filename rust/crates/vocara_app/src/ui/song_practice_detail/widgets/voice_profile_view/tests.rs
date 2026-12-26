@@ -219,6 +219,36 @@ fn the_range_says_that_it_is_of_most_of_the_singing_not_of_every_note() {
     assert!(lane.starts_with("A3 – A4 \u{00b7} avg"), "{lane}");
 }
 
+// The range was rounded by itself: it read 10 dB beside a softest of −24
+// and a loudest of −13.
+#[test]
+fn the_dynamic_range_is_that_of_the_levels_beside_it() {
+    assert_eq!(whole_dynamic_range(-23.6, -13.2), 11);
+    assert_eq!(whole_dynamic_range(-23.4, -13.6), 9);
+    // On the page: two levels, the span between them no whole number.
+    let level = |gain: f32| {
+        let tone = sine(SR as usize * 2, 220.0, SR as f64);
+        tone.into_iter().map(move |s| s * gain)
+    };
+    let number = |shown: &[String], unit: &str, n: usize| -> i64 {
+        let level = shown.iter().filter(|t| t.ends_with(unit)).nth(n);
+        let level = level.expect("a level").trim_end_matches(unit);
+        level.replace('\u{2212}', "-").parse().expect("a number")
+    };
+    let mut apart = 0;
+    for step in 0..8 {
+        let quiet = 0.2 + 0.013 * step as f32;
+        let src = analyzed(&level(quiet).chain(level(0.9)).collect::<Vec<_>>());
+        let shown = texts(&mut simulator(dynamics, &src));
+        let range = number(&shown, " dB", 0);
+        let (softest, loudest) = (number(&shown, " dBFS", 0), number(&shown, " dBFS", 1));
+        assert_eq!(range, loudest - softest, "{shown:?}");
+        let own = src.profile.as_ref().expect("a profile").dynamic_range_db();
+        apart += usize::from(round_to_i64(own) != range);
+    }
+    assert!(apart > 0, "none that rounds by itself to another number");
+}
+
 // Softest and Loudest (below full scale, so negative) were labelled
 // "-12 dBFS" with a hyphen under the "−12" they showed.
 #[test]

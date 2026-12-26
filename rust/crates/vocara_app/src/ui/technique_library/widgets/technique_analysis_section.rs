@@ -638,6 +638,8 @@ pub struct GapRow {
     pub reference: f64,
     pub you: f64,
     pub unit: &'static str,
+    /// How many decimals it is read to.
+    pub digits: usize,
     /// Within this the gap reads as close (green).
     pub tolerance: f64,
 }
@@ -649,6 +651,7 @@ impl GapRow {
             reference,
             you,
             unit: "dB",
+            digits: 1,
             tolerance: 2.0,
         }
     }
@@ -658,16 +661,25 @@ impl GapRow {
         self.reference.is_finite() && self.you.is_finite()
     }
 
-    /// Whether the gap is within the tolerance.
+    /// The gap (you − reference) between the two values as they are read, so
+    /// that the three add up: taken before they were rounded, −12.0 and
+    /// −12.1 stood beside a gap of +0.0.
+    fn gap(&self) -> f64 {
+        let read = |v| to_string_as_fixed(v, self.digits).parse().unwrap_or(v);
+        read(self.you) - read(self.reference)
+    }
+
+    /// Whether the gap, as it is read, is within the tolerance.
     pub fn close(&self) -> bool {
-        self.has() && (self.you - self.reference).abs() <= self.tolerance
+        // Tenths are not exact: 12.1 − 10.1 is a hair over 2.
+        self.has() && self.gap().abs() <= self.tolerance + 1e-6
     }
 
     /// A value with its unit (`—` when unknown), with a true minus as the
     /// gap beside it has: a Tilt read "-12.0 dB" beside "−0.5 dB".
     pub fn value_text(&self, v: f64) -> String {
         let shown = if v.is_finite() {
-            minus_sign(to_string_as_fixed(v, 1))
+            minus_sign(to_string_as_fixed(v, self.digits))
         } else {
             "—".to_string()
         };
@@ -681,8 +693,7 @@ impl GapRow {
         if !self.has() {
             return "—".to_string();
         }
-        let delta = self.you - self.reference;
-        format!("{} {}", signed_fixed(delta, 1), self.unit)
+        format!("{} {}", signed_fixed(self.gap(), self.digits), self.unit)
     }
 }
 
@@ -712,17 +723,19 @@ pub fn gap_rows(r: &TechniqueAnalysis, p: &TechniqueAnalysis) -> Vec<GapRow> {
     if r.profile.has_range() && p.profile.has_range() {
         rows.push(GapRow {
             unit: "st",
+            digits: 0,
             ..GapRow::new("Range", span(r), span(p))
         });
     }
+    // In whole dB, the number the Dynamics tab above reads.
+    let dynamics = |a: &TechniqueAnalysis| {
+        voice_profile_view::whole_dynamic_range(a.profile.soft_db, a.profile.loud_db) as f64
+    };
     if r.profile.has_dynamics() && p.profile.has_dynamics() {
         rows.push(GapRow {
+            digits: 0,
             tolerance: 4.0,
-            ..GapRow::new(
-                "Dynamics",
-                r.profile.dynamic_range_db(),
-                p.profile.dynamic_range_db(),
-            )
+            ..GapRow::new("Dynamics", dynamics(r), dynamics(p))
         });
     }
     rows

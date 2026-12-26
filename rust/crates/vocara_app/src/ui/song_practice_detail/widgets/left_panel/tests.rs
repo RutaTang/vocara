@@ -1855,6 +1855,14 @@ fn the_register_bar_splits_by_whole_tenths() {
     };
     assert_eq!(register_widths(&none, 100.0), [0.0; 3]);
     assert_eq!(register_line(&reg), "chest 40 · mix 35 · head 25");
+    // Whole percents of one voice: 100 in all, not 99.
+    let thirds = RegisterMap {
+        chest_pct: 100.0 / 3.0,
+        mix_pct: 100.0 / 3.0,
+        head_pct: 100.0 / 3.0,
+        ..register()
+    };
+    assert_eq!(register_line(&thirds), "chest 34 · mix 33 · head 33");
     let [chest, mix, head] = Register::ALL.map(register_color);
     assert!((mix.r - (chest.r + head.r) / 2.0).abs() < 1e-6);
 }

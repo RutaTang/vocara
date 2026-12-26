@@ -75,7 +75,7 @@ use vocara_model::models::voice_metrics::{
     analyze_vibrato_live, note_label, note_of, register_score, Ltas, Register, RegisterMap,
     RegisterOptions, Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
 };
-use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, round_to_i64};
+use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
 use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 
@@ -970,11 +970,7 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
         let range = pitch_range_of(&m);
         let span_ms = src.analysis_duration_ms();
         let start_ms = src.analysis_start_ms();
-        let swatches = register_legend(
-            round_to_i64(reg.chest_pct),
-            round_to_i64(reg.mix_pct),
-            round_to_i64(reg.head_pct),
-        );
+        let swatches = register_legend(register_shares(&reg));
         let map = stack![
             canvas_widget(RegisterMapPainter {
                 metrics: Arc::clone(&m),
@@ -998,9 +994,30 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     })
 }
 
+/// The chest, mix and head shares of `reg` in whole percents, as every view
+/// reads them ([`whole_shares`]).
+pub fn register_shares(reg: &RegisterMap) -> [i64; 3] {
+    whole_shares([reg.chest_pct, reg.mix_pct, reg.head_pct])
+}
+
+/// `shares` of a whole, in percent, as whole numbers that add up to it: each
+/// rounded down, then what is missing given to those that lost the most.
+/// Each rounded by itself, three thirds read 33% each, 99 in all.
+pub fn whole_shares(shares: [f64; 3]) -> [i64; 3] {
+    let mut whole = shares.map(floor_to_i64);
+    let missing = round_to_i64(shares.iter().sum()) - whole.iter().sum::<i64>();
+    let lost = |i: &usize| shares[*i] - shares[*i].floor();
+    let mut most_first = [0, 1, 2];
+    most_first.sort_by(|a, b| compare_f64(lost(b), lost(a)));
+    for i in most_first.into_iter().take(missing.max(0) as usize) {
+        whole[i] += 1;
+    }
+    whole
+}
+
 /// The chest / mix / head key: a swatch and its share each, in the
 /// register colours.
-fn register_legend<'a>(chest: i64, mix: i64, head: i64) -> Element<'a, Message> {
+fn register_legend<'a>([chest, mix, head]: [i64; 3]) -> Element<'a, Message> {
     legend(vec![
         (
             Swatch::Dot(register_color(Register::Chest)),
@@ -1415,14 +1432,14 @@ fn live_register_panel<'a>(m: &MonitorState) -> Element<'a, Message> {
             TAB_PADDING,
         );
     }
-    let pct = |n: usize| round_to_i64(n as f64 * inv);
+    let pct = |n: usize| n as f64 * inv;
     let swatches = row![
         live_dot(),
-        register_legend(
+        register_legend(whole_shares([
             pct(m.register_chest()),
             pct(m.register_mix()),
             pct(m.register_head()),
-        ),
+        ])),
     ]
     .spacing(14)
     .align_y(Vertical::Center);

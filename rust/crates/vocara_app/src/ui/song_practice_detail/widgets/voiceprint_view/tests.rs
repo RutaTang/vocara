@@ -349,6 +349,12 @@ fn the_register_curve_the_legend_and_the_shares_agree() {
             (head, reg.head_pct.round()),
         ]
     );
+    // Whole percents that add up: each rounded by itself, the legend read
+    // 41, 40 and 20.
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    for share in ["Chest 41%", "Mix 39%", "Head 20%"] {
+        assert!(shown.iter().any(|t| t == share), "{shown:?}");
+    }
     assert!(reg.chest_pct > 30.0 && reg.mix_pct > 30.0 && reg.head_pct > 10.0);
 }
 

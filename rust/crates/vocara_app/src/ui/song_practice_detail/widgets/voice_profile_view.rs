@@ -227,7 +227,7 @@ pub fn dynamics_view<'a, M: 'a>(src: &dyn AnalysisSource) -> Element<'a, M> {
             );
             column![
                 header_row("Loudness over time", None, 0.0),
-                dynamics_stats(p.dynamic_range_db(), p.soft_db, p.loud_db),
+                dynamics_stats(p.soft_db, p.loud_db),
                 Space::new().height(12),
                 curve,
                 Space::new().height(10),
@@ -272,13 +272,18 @@ fn span_row<'a, M: 'a>(soft_db: f64, loud_db: f64) -> Element<'a, M> {
     .into()
 }
 
+/// How far apart the softest and the loudest are, in whole dB as each of
+/// them reads: rounded by itself, the range read 10 dB beside −24 and −13.
+/// The Summary and the technique page's table read this one too.
+pub fn whole_dynamic_range(soft_db: f64, loud_db: f64) -> i64 {
+    round_to_i64(loud_db) - round_to_i64(soft_db)
+}
+
 /// The dynamic range / softest / loudest readouts, rounded to whole dB.
-fn dynamics_stats<'a, M: 'a>(range_db: f64, soft_db: f64, loud_db: f64) -> Element<'a, M> {
+fn dynamics_stats<'a, M: 'a>(soft_db: f64, loud_db: f64) -> Element<'a, M> {
+    let range_db = whole_dynamic_range(soft_db, loud_db);
     row![
-        readout(
-            Readout::new("Dynamic range", format!("{} dB", round_to_i64(range_db)))
-                .sub("soft → loud"),
-        ),
+        readout(Readout::new("Dynamic range", format!("{range_db} dB")).sub("soft → loud")),
         readout(
             Readout::new("Softest", format!("{} dBFS", round_to_i64(soft_db))).sub("5th pct"),
         ),
@@ -335,7 +340,7 @@ fn live_dynamics_panel<'a, M: 'a>(monitor: &MonitorService) -> Element<'a, M> {
     scrolls_when_short("dock-dynamics-live", move || {
         column![
             header_row("Loudness (live)", Some(live_badge()), 0.0),
-            dynamics_stats(d.range_db, d.soft_db, d.loud_db),
+            dynamics_stats(d.soft_db, d.loud_db),
             Space::new().height(12),
             dbfs_plot(
                 canvas_widget(LiveLoudnessPainter { loud: loud.clone() })

@@ -79,7 +79,7 @@ use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
 use super::track_row::{bus_color, take_color};
-use super::voice_profile_view::{semitones_label, RANGE_SHARE};
+use super::voice_profile_view::{semitones_label, whole_dynamic_range, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
@@ -734,7 +734,8 @@ pub fn summary_cells(
         SummaryCell {
             label: "Dynamics",
             value: if profile.has_dynamics() {
-                whole_db(profile.dynamic_range_db())
+                let range = whole_dynamic_range(profile.soft_db, profile.loud_db);
+                format!("{range} dB")
             } else {
                 "—".to_string()
             },
@@ -791,12 +792,8 @@ pub fn range_line(p: &VoiceProfile) -> Option<(String, String)> {
 
 /// "chest 40 · mix 35 · head 25".
 pub fn register_line(reg: &RegisterMap) -> String {
-    format!(
-        "chest {} · mix {} · head {}",
-        round_to_i64(reg.chest_pct),
-        round_to_i64(reg.mix_pct),
-        round_to_i64(reg.head_pct)
-    )
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
+    format!("chest {chest} · mix {mix} · head {head}")
 }
 
 /// The register bar's three widths on a bar `width` wide: each share's
@@ -2187,19 +2184,11 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
         .align_y(Vertical::Center)
         .into()
     };
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
     let legend = row![
-        swatch(
-            register_color(Register::Chest),
-            format!("Chest {}%", round_to_i64(reg.chest_pct))
-        ),
-        swatch(
-            register_color(Register::Mix),
-            format!("Mix {}%", round_to_i64(reg.mix_pct))
-        ),
-        swatch(
-            register_color(Register::Head),
-            format!("Head {}%", round_to_i64(reg.head_pct))
-        ),
+        swatch(register_color(Register::Chest), format!("Chest {chest}%")),
+        swatch(register_color(Register::Mix), format!("Mix {mix}%")),
+        swatch(register_color(Register::Head), format!("Head {head}%")),
     ]
     .spacing(14)
     .align_y(Vertical::Center);
