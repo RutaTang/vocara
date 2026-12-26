@@ -1256,7 +1256,9 @@ impl<M: Clone> Stop<'_, M> {
             return false;
         };
         if !modifiers.is_empty() {
-            return false;
+            // Its Return with another key is not what it does, nor is it the
+            // default button's of the dialog it lies in.
+            return *named == Named::Enter && (greyed || self.on_press.is_some());
         }
         match named {
             Named::Enter if self.types.is_some() && !greyed => {

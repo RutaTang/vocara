@@ -2,7 +2,7 @@
 //! (`focus_ring`), where the arrow keys and Tab take it, and what its keys do.
 
 use iced::keyboard::key::Named;
-use iced::{Point, Rectangle};
+use iced::{mouse, Point, Rectangle};
 use vocara_model::models::audio_fx::TrackFx;
 use vocara_model::models::audio_track::{AudioTrack, AudioTrackKind};
 use vocara_model::models::fx_bus::FxBus;
@@ -22,11 +22,12 @@ use crate::ui::core::widgets::focus_ring::{self, testing as keys};
 use crate::ui::core::widgets::focus_traversal::testing::{ring, stop_at, stops, Stop};
 use crate::ui::core::widgets::slide;
 use crate::ui::home::home_screen;
+use crate::ui::settings::settings_screen;
 use crate::ui::song_practice_detail;
 
 impl User {
     /// What the ring goes round.
-    fn ring(&mut self) -> Option<Rectangle> {
+    pub(super) fn ring(&mut self) -> Option<Rectangle> {
         let at = self.later();
         self.screen.drawn(at);
         ring(|operation| self.screen.operate(operation))
@@ -46,11 +47,11 @@ impl User {
         self.screen.feed_in(&[keys::repeat(key)], at);
     }
 
-    fn dialogs(&self) -> usize {
+    pub(super) fn dialogs(&self) -> usize {
         self.screen.app.dialogs()
     }
 
-    fn routes(&self) -> usize {
+    pub(super) fn routes(&self) -> usize {
         self.screen.app.routes().len()
     }
 }
@@ -233,7 +234,7 @@ fn the_card_the_arrow_keys_reach_is_scrolled_into_view() {
 /// A practice with something of everything on its page: takes long enough to
 /// analyze, with notes, techniques and effects, a backing track, a bus, and
 /// lyrics, some of them timed.
-fn full_song() -> Opened {
+pub(super) fn full_song() -> Opened {
     let library = Arc::new(Library::in_memory());
     let created = library.song_repo.create_practice("Song").expect("created");
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -308,7 +309,7 @@ fn full_song() -> Opened {
 }
 
 /// A technique with everything filled in, and an example of each kind.
-fn full_technique(edit: bool) -> Opened {
+pub(super) fn full_technique(edit: bool) -> Opened {
     let library = Arc::new(Library::in_memory());
     let dir = tempfile::tempdir().expect("a temp dir");
     let example = |n: i64, file: &str, kind: TechniqueMediaKind| {
@@ -345,20 +346,20 @@ fn full_technique(edit: bool) -> Opened {
 }
 
 /// The page `open` opens, and what is clicked on it, one after another.
-struct State {
-    open: fn() -> Opened,
-    clicks: &'static [&'static str],
+pub(super) struct State {
+    pub(super) open: fn() -> Opened,
+    pub(super) clicks: &'static [&'static str],
 }
 
-const fn state(open: fn() -> Opened, clicks: &'static [&'static str]) -> State {
+pub(super) const fn state(open: fn() -> Opened, clicks: &'static [&'static str]) -> State {
     State { open, clicks }
 }
 
-const fn on_a_song(clicks: &'static [&'static str]) -> State {
+pub(super) const fn on_a_song(clicks: &'static [&'static str]) -> State {
     state(full_song, clicks)
 }
 
-fn settings() -> Opened {
+pub(super) fn settings() -> Opened {
     techniques(|_| crate::router::SETTINGS.to_string())
 }
 
@@ -391,7 +392,7 @@ const OPEN_OVER: [State; 10] = [
 ];
 
 impl State {
-    fn user(&self) -> User {
+    pub(super) fn user(&self) -> User {
         let mut user = User::of((self.open)().app);
         focus_ring::set_navigates(true);
         for label in self.clicks {
@@ -404,9 +405,14 @@ impl State {
 
 impl User {
     /// All that comes of the last thing done has: the page is in.
-    fn settles(&mut self) {
+    pub(super) fn settles(&mut self) {
         let slid = std::time::Instant::now() + slide::PAGE_TRANSITION;
         self.screen.take_in(vec![Message::Frame(slid)]);
+        if let Some((id, Page::Settings(_))) = self.screen.app.top() {
+            // The licenses, which slide over them.
+            let slid = settings_screen::Message::Frame(slid);
+            self.screen.take_in(vec![Message::Settings(id, slid)]);
+        }
         for _ in 0..2 {
             let at = self.later();
             self.screen.drawn(at);
@@ -414,14 +420,14 @@ impl User {
     }
 
     /// Clicks the last `label`: what is over the page comes after it.
-    fn clicks_the_last(&mut self, label: &str) {
+    pub(super) fn clicks_the_last(&mut self, label: &str) {
         self.settles();
         let shown = self.screen.all(label);
         let on = shown.last().unwrap_or_else(|| panic!("no {label}"));
         self.clicks_at(on.center());
     }
 
-    fn stops(&mut self) -> Vec<Stop> {
+    pub(super) fn stops(&mut self) -> Vec<Stop> {
         stops(|operation| self.screen.operate(operation))
     }
 
@@ -710,4 +716,23 @@ fn what_a_key_presses_has_the_ring_still() {
     for on in on {
         assert!(presses(&song, on), "{on:?} is where it was");
     }
+}
+
+/// A control takes Return alone, and a dialog's default button any Return:
+/// ⇧Return on Cancel created the practice.
+#[test]
+fn return_with_shift_on_cancel_is_not_the_default_buttons() {
+    let Opened { app, left } = home();
+    let mut user = User::of(app);
+    focus_ring::set_navigates(true);
+    let before = left();
+    user.tabs_to("New practice");
+    user.tap(Named::Enter);
+    user.settles();
+    assert_eq!(user.dialogs(), 1);
+    user.types("Song");
+    user.tabs_to("Cancel");
+    user.press(iced::keyboard::Key::Named(Named::Enter), true);
+    user.settles();
+    assert_eq!(left(), before, "nothing created");
 }
