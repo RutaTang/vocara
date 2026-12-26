@@ -30,7 +30,9 @@ use vocara_services::recording_finalizer::Imports;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::WaveformResult;
 
-use super::super::analysis_cache::file_at;
+use crate::ui::core::widgets::waveform_painter::mark_time_phrase;
+
+use super::super::analysis_cache::{file_at, AnalysisLane};
 use super::super::playback_controller::PlaybackController;
 use super::super::recording_controller::RecordingOp;
 use super::files::Measured;
@@ -38,7 +40,7 @@ use super::jobs::{self, Failure, JoinedFile, Output, ProgressCell};
 use super::persist::{Pending, SaveKind, SaveThen};
 use super::{
     clamp_marker_end, clamp_note_end, clips_overlap_at, normalize_marker_range,
-    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply,
+    techniques_marked_at, uncovered_spans, Call, ClipRiders, Effect, JobKind, Reply, RightTab,
     SelectionBefore, SongPracticeDetailViewModel, Started,
 };
 
@@ -3350,7 +3352,29 @@ impl SongPracticeDetailViewModel {
         // As a note's (see add_note).
         self.c.settle_clip_owners();
         self.save(SaveThen::Nothing);
+        // A note shows on its clip at once; a technique only where the
+        // take's techniques are listed. Where none are, adding one looked
+        // as if it had failed, and was done again.
+        if !self.lists_techniques_of(&track_id) {
+            let at = mark_time_phrase(s, e);
+            self.c
+                .toast(&format!("Added \u{201c}{technique_name}\u{201d} {at}."));
+        }
         self.finish()
+    }
+
+    /// Whether the page lists the techniques of `track_id`: in the right
+    /// panel's Techniques tab, or in the take's own lane.
+    fn lists_techniques_of(&self, track_id: &str) -> bool {
+        let in_tab = self.c.lyrics_open
+            && self.c.right_tab == RightTab::Techniques
+            && self.selected_track_id() == Some(track_id);
+        let in_lane = self.analysis.is_track_expanded(track_id)
+            && self
+                .analysis
+                .lanes_for(track_id)
+                .contains(&AnalysisLane::Technique);
+        in_tab || in_lane
     }
 
     #[must_use]
