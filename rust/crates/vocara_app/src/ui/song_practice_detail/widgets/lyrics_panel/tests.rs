@@ -44,6 +44,8 @@ struct PanelUi {
     renderer: TestRenderer,
     size: Size,
     cursor: mouse::Cursor,
+    /// The pointer the last event left.
+    pointer: mouse::Interaction,
 }
 
 impl PanelUi {
@@ -59,6 +61,7 @@ impl PanelUi {
             renderer,
             size,
             cursor: mouse::Cursor::Unavailable,
+            pointer: mouse::Interaction::None,
         }
     }
 
@@ -87,13 +90,19 @@ impl PanelUi {
             if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
                 self.cursor = mouse::Cursor::Available(position);
             }
-            let _ = ui.update(
+            let (state, _) = ui.update(
                 std::slice::from_ref(&event),
                 self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
+            if let user_interface::State::Updated {
+                mouse_interaction, ..
+            } = state
+            {
+                self.pointer = mouse_interaction;
+            }
         }
         self.cache = Some(ui.into_cache());
         messages
@@ -236,6 +245,7 @@ struct Vm {
     revision: u64,
     track: Option<AudioTrack>,
     all_notes: Vec<NoteRef>,
+    all_techniques: Vec<TechniqueRef>,
     technique_names: TechniqueNames,
 }
 
@@ -271,6 +281,7 @@ impl Vm {
             revision: 0,
             track: None,
             all_notes: Vec::new(),
+            all_techniques: Vec::new(),
             technique_names: TechniqueNames::default(),
         }
     }
@@ -343,6 +354,7 @@ impl Vm {
             selected_track_techniques: self.track.as_ref().map_or(&[], |t| &t.technique_markers),
             technique_names: &self.technique_names,
             all_notes: &self.all_notes,
+            all_techniques: &self.all_techniques,
             under_dialog: self.under_dialog,
             revision: self.revision,
         }
@@ -567,6 +579,128 @@ fn an_unsaved_edit_survives_collapsing_the_panel() {
     vm.open = true;
     sync(&mut ui, &mut state, &vm);
     assert_eq!(editor_text(&state), "user typed draft");
+}
+
+// The editor's well was wider than its field by 5 on the left and the right
+// and 7 at the top and the bottom: a press there, beside the text, did
+// nothing but take the keyboard from it, and the pointer was the arrow.
+#[test]
+fn a_press_anywhere_in_the_editors_well_is_one_in_its_text() {
+    use crate::ui::core::widgets::animated::testing::{move_to, Frames};
+    use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, tick};
+    const LINES: [&str; 3] = ["First line", "Second", "Third"];
+    let mut vm = Vm::reading(vec![LyricLine::new("la", None)]);
+    vm.text = LINES.join("\n");
+    vm.set_lyrics_mode(LyricsMode::Edit);
+    // A tall panel's, and a short one's with less around the text.
+    for (height, above) in [(400.0, 13.0), (110.0, 9.0)] {
+        let size = Size::new(300.0, height);
+        let mut state = LyricsPanelState::new();
+        let mut ui = PanelUi::new(size);
+        sync(&mut ui, &mut state, &vm);
+        let mut frames = Frames::in_software(size);
+        with_data!(vm, data, {
+            frames.frame(right_panel(&state, data), &[], Instant::now());
+        });
+        let well = frames.filled_around(Point::new(250.0, height / 2.0), above - 2.0);
+        // Inside its outline, a pixel wide.
+        let text = Point::new(well.x + 14.0, well.y + above - 1.0);
+
+        let send = |ui: &mut PanelUi, state: &mut LyricsPanelState, events: Vec<Event>| -> usize {
+            let messages = with_data!(vm, data, { ui.run(right_panel(state, data), events) });
+            let actions = messages.into_iter().filter_map(|message| match message {
+                Message::EditorAction(action) => Some(action),
+                _ => None,
+            });
+            actions.map(|action| state.perform(action)).count()
+        };
+        let button = |pressed: bool| {
+            let left = mouse::Button::Left;
+            Event::Mouse(if pressed {
+                mouse::Event::ButtonPressed(left)
+            } else {
+                mouse::Event::ButtonReleased(left)
+            })
+        };
+        let place = |state: &LyricsPanelState| {
+            let at = state.editor.as_ref().expect("open").content.cursor();
+            (at.position.line, at.position.column)
+        };
+        let end_of = |line: usize| (line, LINES[line].len());
+
+        let (width, down) = (well.width as usize, well.height as usize);
+        // Beside the text, where no letter is, and over it.
+        let beside = (0..16).chain(width - 100..width);
+        for x in beside.chain([40]).map(|x| x as f32 + 0.5) {
+            for y in (0..down).step_by(3).chain([down - 1]) {
+                let at = Point::new(well.x + x, well.y + y as f32 + 0.5);
+                let why = format!("{at:?} of {well:?}, {height} high");
+                let editor = state.editor.as_mut().expect("open");
+                editor.content.move_to(text_editor::Cursor {
+                    position: text_editor::Position { line: 1, column: 2 },
+                    selection: None,
+                });
+                // Long after the last press: not a double click.
+                for _ in 0..9 {
+                    tick();
+                }
+                set_event_time(Some(tick()));
+                let moved = send(&mut ui, &mut state, vec![move_to(at)]);
+                assert_eq!((moved, ui.pointer), (0, mouse::Interaction::Text), "{why}");
+                let clicked = send(&mut ui, &mut state, vec![button(true), button(false)]);
+                assert_eq!(clicked, 1, "{why}");
+                // Above the text, its first row; below it, its end. The
+                // short panel shows less than a row, scrolled to the caret.
+                let there = place(&state);
+                let row = if height > 200.0 {
+                    ((at.y - text.y) / 20.0).max(0.0) as usize
+                } else {
+                    there.0
+                };
+                if at.y < well.y + well.height - above {
+                    let line = row.min(LINES.len() - 1);
+                    let past = row >= LINES.len();
+                    if past || at.x > text.x + 90.0 {
+                        assert_eq!(there, end_of(line), "{why}");
+                    } else if at.x < text.x {
+                        assert_eq!(there, (line, 0), "{why}");
+                    } else {
+                        assert_eq!(there.0, line, "{why}");
+                    }
+                }
+                // The keyboard is still the field's.
+                assert_eq!(
+                    send(&mut ui, &mut state, typewrite("x").collect()),
+                    1,
+                    "{why}"
+                );
+                let _ = state.perform(Action::Edit(Edit::Backspace));
+                assert_eq!(editor_text(&state), vm.text, "{why}");
+            }
+        }
+        // A drag from one side to the other marks from the row's start there
+        // to the other's end, either way.
+        if height < 200.0 {
+            continue;
+        }
+        let (left, right) = (well.x + 0.5, well.x + well.width - 0.5);
+        let ends = [
+            Point::new(left, text.y + 10.0),
+            Point::new(right, text.y + 30.0),
+        ];
+        for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+            for _ in 0..9 {
+                tick();
+            }
+            set_event_time(Some(tick()));
+            for event in [move_to(from), button(true), move_to(to), button(false)] {
+                send(&mut ui, &mut state, vec![event]);
+            }
+            let marked = state.editor.as_ref().expect("open").content.selection();
+            assert_eq!(marked.as_deref(), Some("First line\nSecond"), "{from:?}");
+        }
+    }
+    set_event_time(None);
 }
 
 // The editor came back with its caret at the start of the text, scrolled to
@@ -2281,17 +2415,96 @@ fn with_nothing_selected_the_tabs_say_what_to_do() {
         &mut ui,
         &state,
         &vm,
-        "Select a take and pin notes on the timeline."
+        "Record or select a take to pin notes to it."
     )
     .is_some());
     vm.tab = RightTab::Techniques;
+    assert!(bounds_of(&mut ui, &state, &vm, "All techniques").is_some());
     assert!(bounds_of(
         &mut ui,
         &state,
         &vm,
-        "Select a take to see the techniques it uses."
+        "Record or select a take to pin techniques to it."
     )
     .is_some());
+}
+
+// The take under a card was cut at its end, where one take's name differs
+// from its copy's, with no way to read the rest.
+#[test]
+fn a_long_take_name_under_a_card_reads_whole_in_a_tooltip() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    let long = "A take with a very long name from Friday evening";
+    let of = |track_name: &str, position_ms: i64| {
+        let mut take = annotated_take(AudioTrackKind::Vocal);
+        let mut marker = take.technique_markers.remove(0);
+        marker.position_ms = position_ms;
+        TechniqueRef {
+            track_id: track_name.into(),
+            track_name: track_name.into(),
+            marker,
+        }
+    };
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Techniques;
+    vm.all_techniques = vec![of(long, 0), of("Take 1", 9_000)];
+    let state = LyricsPanelState::new();
+    let size = Size::new(300.0, 600.0);
+    let mut ui = PanelUi::new(size);
+    let mut at = |name: &str| {
+        let found = bounds_of(&mut ui, &state, &vm, name).expect("the take");
+        found.bounds().center()
+    };
+    let (cut, whole) = (at(long), at("Take 1"));
+    let text = vm.text.clone();
+    let as_text = move || text.clone();
+    let view = || right_panel(&state, vm.data(&as_text));
+    assert!(tip_fades_in(size, cut, view), "cut: whole in a tip");
+    assert!(!tip_fades_in(size, whole, view), "whole: none");
+}
+
+// With a bus selected (no take) Notes listed every take's notes and
+// Techniques said to select a take, as if there were none.
+#[test]
+fn every_technique_of_the_song_is_listed_as_its_notes_are() {
+    let mut take = annotated_take(AudioTrackKind::Vocal);
+    take.notes.clear();
+    let marker = take.technique_markers[0].clone();
+    let at = Duration::from_millis(marker.position_ms as u64);
+    let name = marker.technique_name.clone();
+    let mut vm = Vm::reading(Vec::new());
+    vm.tab = RightTab::Techniques;
+    vm.all_techniques = vec![TechniqueRef {
+        track_id: "t1".into(),
+        track_name: "Take 1".into(),
+        marker,
+    }];
+    let state = LyricsPanelState::new();
+    let mut ui = PanelUi::new(Size::new(300.0, 600.0));
+    for label in ["All techniques", "Take 1", "1"] {
+        assert!(bounds_of(&mut ui, &state, &vm, label).is_some(), "{label}");
+    }
+    let to_it = bounds_of(&mut ui, &state, &vm, &name)
+        .expect("the tile")
+        .bounds()
+        .center();
+    let tapped = with_data!(vm, data, {
+        ui.run(
+            right_panel(&state, data),
+            [
+                Event::Mouse(mouse::Event::CursorMoved { position: to_it }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        )
+    });
+    assert_eq!(
+        tapped,
+        [Message::SelectTrack("t1".into()), Message::Seek(at)]
+    );
+    // The backing, which takes none, counts none, as Notes does.
+    vm.track = Some(annotated_take(AudioTrackKind::Accompaniment));
+    assert!(bounds_of(&mut ui, &state, &vm, "1").is_none());
 }
 
 #[test]

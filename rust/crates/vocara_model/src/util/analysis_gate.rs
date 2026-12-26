@@ -7,8 +7,15 @@
 //! its turn, with the same FIFO order and the same slot hand-off. It has no
 //! GUI or async-runtime dependency.
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+
+thread_local! {
+    /// The gate a slot of which the job on this thread holds, by its
+    /// address; 0 with none.
+    static HELD: Cell<usize> = const { Cell::new(0) };
+}
 
 struct GateState {
     running: usize,
@@ -77,25 +84,63 @@ impl AnalysisGate {
     /// Runs [work] once a slot is free, blocking the caller until then. The
     /// slot is freed when [work] returns or panics.
     pub fn run<T>(&self, work: impl FnOnce() -> T) -> T {
-        {
-            let mut s = self.lock();
-            if s.running < self.limit {
-                s.running += 1;
-            } else {
-                // Woken with the slot of the job that finished, never counted free in
-                // between: counted free, a caller reaching here before the waiter
-                // resumed took it, and the waiter queued again behind everyone after it
-                // (a selected take waited out the lane merges queued after it).
-                let ticket = s.next_ticket;
-                s.next_ticket += 1;
-                s.waiters.push_back(ticket);
-                while !s.granted.remove(&ticket) {
-                    s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
-                }
+        self.take_slot();
+        let _slot = Slot {
+            gate: self,
+            outer: HELD.replace(self.address()),
+        };
+        work()
+    }
+
+    fn take_slot(&self) {
+        let mut s = self.lock();
+        if s.running < self.limit {
+            s.running += 1;
+        } else {
+            // Woken with the slot of the job that finished, never counted free in
+            // between: counted free, a caller reaching here before the waiter
+            // resumed took it, and the waiter queued again behind everyone after it
+            // (a selected take waited out the lane merges queued after it).
+            let ticket = s.next_ticket;
+            s.next_ticket += 1;
+            s.waiters.push_back(ticket);
+            while !s.granted.remove(&ticket) {
+                s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
             }
         }
-        let _slot = Slot(self);
-        work()
+    }
+
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// Whether the job on this thread runs in one of the slots.
+    fn is_held_here(&self) -> bool {
+        HELD.get() == self.address()
+    }
+
+    /// Whether a job other than the one on this thread runs, or waits to.
+    pub fn has_others(&self) -> bool {
+        let own = usize::from(self.is_held_here());
+        let s = self.lock();
+        s.running > own || !s.waiters.is_empty()
+    }
+
+    /// Runs [wait] with the slot of the job on this thread given back, for
+    /// the others to run in. If it says that the job goes on, a slot is taken
+    /// again, in its turn. A job outside the gate only waits.
+    pub fn step_aside(&self, wait: impl FnOnce() -> bool) -> bool {
+        let held = self.is_held_here();
+        if held {
+            HELD.set(0);
+            self.release();
+        }
+        let goes_on = wait();
+        if held && goes_on {
+            self.take_slot();
+            HELD.set(self.address());
+        }
+        goes_on
     }
 
     fn release(&self) {
@@ -111,13 +156,21 @@ impl AnalysisGate {
     }
 }
 
-/// Frees its gate's slot on drop (Dart's `finally`): a job that panics does
-/// not wedge the gate.
-struct Slot<'a>(&'a AnalysisGate);
+/// Frees its gate's slot on drop (Dart's `finally`), unless the job stepped
+/// aside for good: a job that panics does not wedge the gate.
+struct Slot<'a> {
+    gate: &'a AnalysisGate,
+    /// What the thread held before.
+    outer: usize,
+}
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.release();
+        let held = self.gate.is_held_here();
+        HELD.set(self.outer);
+        if held {
+            self.gate.release();
+        }
     }
 }
 
@@ -224,6 +277,29 @@ mod tests {
         waiter.join().unwrap();
         assert_eq!(*order.lock().unwrap(), ["L0", "W", "L1", "L2", "L3"]);
         assert_eq!(gate.running(), 0);
+    }
+
+    #[test]
+    fn a_job_that_steps_aside_leaves_its_slot_to_the_others() {
+        let gate = AnalysisGate::new(1);
+        let others = |gate: &AnalysisGate| thread::scope(|s| s.spawn(|| gate.run(|| 7)).join());
+        gate.run(|| {
+            assert!(!gate.has_others(), "itself is no other");
+            assert!(gate.step_aside(|| {
+                assert_eq!(gate.running(), 0);
+                assert_eq!(others(&gate).unwrap(), 7, "in the only slot");
+                true
+            }));
+            assert_eq!(gate.running(), 1, "in a slot again");
+        });
+        assert_eq!(gate.running(), 0);
+        // One that ends so has no slot to free, and one outside none to give.
+        let ended = gate.run(|| gate.step_aside(|| false));
+        assert!(!ended);
+        assert!(gate.step_aside(|| true));
+        assert_eq!(gate.running(), 0);
+        let seen = gate.run(|| thread::scope(|s| s.spawn(|| gate.has_others()).join()));
+        assert!(seen.unwrap(), "from another thread it is one");
     }
 
     #[test]

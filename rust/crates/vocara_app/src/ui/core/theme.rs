@@ -181,6 +181,9 @@ pub mod clip {
     pub const WAVEFORM: f32 = 0.92;
     /// A muted clip's waveform (the clip itself at [`MUTED_OPACITY`]).
     pub const WAVEFORM_MUTED: f32 = 0.45;
+    /// The waveform of a clip whose audio file is missing: a trace of what
+    /// is not there to be heard, under the words that say so.
+    pub const WAVEFORM_MISSING: f32 = 0.12;
     /// A muted clip's opacity.
     pub const MUTED_OPACITY: f32 = 0.60;
 }
@@ -658,22 +661,6 @@ pub fn prose_field(_: &Theme, status: text_editor::Status) -> text_editor::Style
             Studio::TEXT_PRIMARY
         },
         selection: SELECTION,
-    }
-}
-
-/// The well around something that is not a field but looks like one:
-/// [`field`]'s, focused or not.
-pub fn field_well(focused: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        boxed(
-            Some(Studio::WELL),
-            radius::WELL,
-            Some(if focused {
-                FIELD_FOCUS
-            } else {
-                Studio::BORDER_STRONG
-            }),
-        )
     }
 }
 

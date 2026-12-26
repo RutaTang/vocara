@@ -186,7 +186,7 @@ fn both_views_render_a_normal_take() {
     pump_views(&src);
     let mut ui = simulator(range, &src);
     let shown = texts(&mut ui);
-    for label in ["Range", "Tessitura", "A3 – A3"] {
+    for label in ["Range", "Tessitura", "A3"] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
     let mut ui = simulator(dynamics, &src);
@@ -211,12 +211,42 @@ fn the_range_says_that_it_is_of_most_of_the_singing_not_of_every_note() {
     sung.extend(sine(SR as usize * 3 / 10, 440.0, SR as f64));
     let src = analyzed(&sung);
     let shown = texts(&mut simulator(range, &src));
-    for label in ["A3 – A3", "0 semitones \u{00b7} 90% of singing"] {
+    for label in ["A3", "one note \u{00b7} 90% of singing"] {
         assert!(shown.iter().any(|t| t == label), "{label} in {shown:?}");
     }
     let notes = pitch_notes_of(src.metrics.as_ref().expect("metrics"));
     let lane = pitch_summary(&notes).expect("sung");
     assert!(lane.starts_with("A3 – A4 \u{00b7} avg"), "{lane}");
+}
+
+// The range was rounded by itself: it read 10 dB beside a softest of −24
+// and a loudest of −13.
+#[test]
+fn the_dynamic_range_is_that_of_the_levels_beside_it() {
+    assert_eq!(whole_dynamic_range(-23.6, -13.2), 11);
+    assert_eq!(whole_dynamic_range(-23.4, -13.6), 9);
+    // On the page: two levels, the span between them no whole number.
+    let level = |gain: f32| {
+        let tone = sine(SR as usize * 2, 220.0, SR as f64);
+        tone.into_iter().map(move |s| s * gain)
+    };
+    let number = |shown: &[String], unit: &str, n: usize| -> i64 {
+        let level = shown.iter().filter(|t| t.ends_with(unit)).nth(n);
+        let level = level.expect("a level").trim_end_matches(unit);
+        level.replace('\u{2212}', "-").parse().expect("a number")
+    };
+    let mut apart = 0;
+    for step in 0..8 {
+        let quiet = 0.2 + 0.013 * step as f32;
+        let src = analyzed(&level(quiet).chain(level(0.9)).collect::<Vec<_>>());
+        let shown = texts(&mut simulator(dynamics, &src));
+        let range = number(&shown, " dB", 0);
+        let (softest, loudest) = (number(&shown, " dBFS", 0), number(&shown, " dBFS", 1));
+        assert_eq!(range, loudest - softest, "{shown:?}");
+        let own = src.profile.as_ref().expect("a profile").dynamic_range_db();
+        apart += usize::from(round_to_i64(own) != range);
+    }
+    assert!(apart > 0, "none that rounds by itself to another number");
 }
 
 // Softest and Loudest (below full scale, so negative) were labelled
@@ -304,7 +334,10 @@ fn both_views_render_a_silent_take() {
     let src = analyzed(&[0.0; 48000]);
     assert!(src.metrics.as_ref().unwrap().frames > 0);
     pump_views(&src);
-    assert!(simulator(range, &src).find(RANGE_EMPTY_HINT).is_ok());
+    let silent = super::super::analysis_lanes::SILENT_HINT;
+    for tab in [range as View, dynamics] {
+        assert!(simulator(tab, &src).find(silent).is_ok());
+    }
 }
 
 // An empty take read "Sing a passage…" on Range and Dynamics, as if it had
@@ -534,7 +567,17 @@ fn profile(low: Option<i64>, high: Option<i64>) -> VoiceProfile {
 fn a_range_reads_its_width_in_semitones_singular_at_one() {
     assert_eq!(semitones_label(19), "19 semitones");
     assert_eq!(semitones_label(1), "1 semitone");
-    assert_eq!(semitones_label(0), "0 semitones");
+    assert_eq!(semitones_label(0), "one note");
+}
+
+/// A take of one note read "A3 – A3, 0 semitones", its tessitura "A3 – A3".
+#[test]
+fn a_take_of_one_note_is_said_to_be_of_one_note() {
+    let src = analyzed(&sine(48000, 220.0, SR as f64));
+    let shown = texts(&mut simulator(range, &src));
+    assert_eq!(shown.iter().filter(|t| *t == "A3").count(), 2, "{shown:?}");
+    let of_itself = |t: &&String| t.contains("A3 – A3") || t.contains("0 semitones");
+    assert_eq!(shown.iter().find(of_itself), None, "{shown:?}");
 }
 
 #[test]

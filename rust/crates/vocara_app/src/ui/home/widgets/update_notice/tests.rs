@@ -339,12 +339,12 @@ fn it_is_answered_in_the_smallest_window_however_much_it_says() {
 #[test]
 fn the_url_wraps_in_its_well_inside_the_card() {
     // The 480-wide card centred in the 1024-wide window, 20 inside its
-    // inset outline; the well's text 10 in from its sides; the text at its
-    // 12 px lines, as many as it takes.
+    // inset outline; the field is the whole well; the text at its 12 px
+    // lines, as many as it takes, 8 in from the well's top and bottom.
     use crate::ui::core::widgets::confirm_dialog::CARD_PADDING;
     crate::ui::core::widgets::studio_text::testing::load_fonts();
     let card_left = (1024.0 - DIALOG_WIDTH) / 2.0;
-    let width = DIALOG_WIDTH - 2.0 * CARD_PADDING - 2.0 * 10.0;
+    let width = DIALOG_WIDTH - 2.0 * CARD_PADDING;
     let dialog = |url: &str| {
         let mut info = release(None);
         info.url = url.into();
@@ -358,15 +358,73 @@ fn the_url_wraps_in_its_well_inside_the_card() {
     assert_eq!(title.bounds().x, card_left + CARD_PADDING);
     assert_eq!(
         (url.x, url.width, url.height),
-        (card_left + CARD_PADDING + 10.0, width, 12.0)
+        (card_left + CARD_PADDING, width, 12.0 + 16.0)
     );
-    assert!(url.y > title.bounds().y + 18.0 + 12.0, "under the reason");
+    assert!(
+        url.y + 8.0 > title.bounds().y + 18.0 + 12.0,
+        "under the reason"
+    );
 
     let long = format!("https://example.com/releases/{}", "a".repeat(120));
     let long_dialog = dialog(&long);
     let mut ui = iced_test::simulator(long_dialog.view());
     let url = ui.find(long.as_str()).expect("the URL").bounds();
-    assert!(url.height >= 24.0 && url.height % 12.0 == 0.0, "{url:?}");
+    let lines = url.height - 16.0;
+    assert!(lines >= 24.0 && lines % 12.0 == 0.0, "{url:?}");
+}
+
+// The link's field was smaller than its well by 10 at the sides and 8 at the
+// top and bottom: a drag that began beside the address marked nothing, and
+// the pointer there was the arrow.
+#[test]
+fn a_drag_from_anywhere_in_the_links_well_marks_the_address() {
+    use crate::ui::core::widgets::animated::testing::{move_to, Frames};
+    use crate::ui::core::widgets::pan_zoom::testing::{set_event_time, tick};
+    use iced::{mouse, Event, Point, Size};
+    let mut info = release(None);
+    info.url = "https://example.com/2".into();
+    let button = |pressed: bool| {
+        let left = mouse::Button::Left;
+        Event::Mouse(if pressed {
+            mouse::Event::ButtonPressed(left)
+        } else {
+            mouse::Event::ButtonReleased(left)
+        })
+    };
+    fn view(dialog: &UpdateDownloadDialog) -> Element<'_, DialogMessage> {
+        container(dialog.url_well()).padding(20).into()
+    }
+    let mut dialog = UpdateDownloadDialog::new(info.clone(), unavailable());
+    let mut frames = Frames::in_software(Size::new(440.0, 90.0));
+    let now = std::time::Instant::now();
+    frames.frame(view(&dialog), &[], now);
+    let well = frames.filled_around(Point::new(400.0, 34.0), 6.0);
+
+    let (left, right) = (well.x + 0.5, well.x + well.width - 0.5);
+    let middle = well.center_y();
+    for (from, to) in [
+        ((left, middle), (right, middle)),
+        ((right, middle), (left, middle)),
+        ((left, well.y + 0.5), (right, middle)),
+        ((right, well.y + well.height - 0.5), (left, middle)),
+    ] {
+        dialog = UpdateDownloadDialog::new(info.clone(), unavailable());
+        let from = Point::new(from.0, from.1);
+        let to = Point::new(to.0, to.1);
+        for _ in 0..9 {
+            tick();
+        }
+        set_event_time(Some(tick()));
+        frames.point_at(from);
+        frames.frame(view(&dialog), &[move_to(from), button(true)], now);
+        assert_eq!(frames.interaction(), mouse::Interaction::Text, "{from:?}");
+        frames.point_at(to);
+        frames.frame(view(&dialog), &[move_to(to)], now);
+        frames.frame(view(&dialog), &[button(false)], now);
+        let marked = dialog.url.selection();
+        assert_eq!(marked.as_deref(), Some(info.url.as_str()), "{from:?}");
+    }
+    set_event_time(None);
 }
 
 #[test]

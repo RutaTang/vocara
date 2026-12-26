@@ -427,7 +427,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
         }
 
         // vocara: the place after what is put in.
-        cursor.drawn = Drawn::LetterBefore;
+        cursor.drawn = Drawn::AsItsLine;
 
         let change_item = self.with_buffer_mut(|buffer| {
             // Save cursor for change tracking
@@ -645,6 +645,16 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                 | Action::Indent
                 | Action::Unindent
         );
+        // vocara: what an edit changes: the caret's place, or, for what is
+        // deleted after it, how much text there is.
+        let place_and_text = |editor: &Self| {
+            let Cursor { line, index, .. } = editor.cursor;
+            editor.with_buffer(|buffer| {
+                let length = buffer.lines.get(line).map(|line| line.text().len());
+                (line, index, buffer.lines.len(), length)
+            })
+        };
+        let before = place_and_text(self);
 
         match action {
             Action::Motion(motion) => {
@@ -948,10 +958,10 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             }
         }
 
-        // vocara: after what was put in or taken out, where the letter
-        // before it ends.
-        if edits && (old_cursor.line, old_cursor.index) != (self.cursor.line, self.cursor.index) {
-            self.cursor.drawn = Drawn::LetterBefore;
+        // vocara: no longer where a click had it drawn, in what was another
+        // text.
+        if edits && before != place_and_text(self) {
+            self.cursor.drawn = Drawn::AsItsLine;
         }
 
         if old_cursor != self.cursor {

@@ -11,6 +11,7 @@
 //! screen, which serves them as its answers come in.
 
 mod export;
+mod files;
 mod interpretations;
 mod lyrics;
 mod lyrics_cursor;
@@ -811,6 +812,7 @@ enum Msg {
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
     SaveRetry,
+    LookAtFiles,
     /// A quit asks something of the recording (the quit waker fired).
     QuitAsked,
 }
@@ -899,6 +901,12 @@ impl Screen {
                 }
                 // No wait: the timing is the screen's timer's.
                 Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
+                // Its wait is what keeps a file that is written to all the time
+                // from being read all the time.
+                Effect::LookAtFiles { after } => self.spawn(move || {
+                    thread::sleep(after);
+                    Msg::LookAtFiles
+                }),
                 // The screen's to show.
                 Effect::TakeAdded { .. } => {}
                 Effect::Toast(m) | Effect::ToastAfter(m) => self.toasts.push(m),
@@ -928,6 +936,7 @@ impl Screen {
             Msg::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Msg::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
             Msg::SaveRetry => self.vm.save_retry_due(),
+            Msg::LookAtFiles => self.vm.look_at_files(),
             Msg::QuitAsked => self.vm.serve_quit_requests(),
         };
         self.run(fx);

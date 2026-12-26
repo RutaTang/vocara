@@ -20,7 +20,7 @@ use vocara_model::util::dart_num::pow_f64;
 use super::*;
 use crate::ui::core::theme::app_theme;
 use crate::ui::core::widgets::painter::testing::assert_alike;
-use crate::ui::song_practice_detail::widgets::track_row::TRACK_HEADER_W;
+use crate::ui::core::widgets::studio_text;
 
 const SR: i64 = 48000;
 const HOP: i64 = 512;
@@ -79,8 +79,8 @@ fn notes_and_cents_read_as_the_dart_labels() {
     assert_eq!(semi_name(-13), "B-2");
     assert_eq!(cents_str(12.4), "+12¢");
     assert_eq!(cents_str(-7.5), "−8¢");
-    assert_eq!(cents_str(-0.4), "+0¢");
-    assert_eq!(cents_str(0.0), "+0¢");
+    assert_eq!(cents_str(-0.4), "0¢");
+    assert_eq!(cents_str(0.0), "0¢");
 }
 
 #[test]
@@ -186,11 +186,12 @@ fn bars(midi: &[f64]) -> Vec<(usize, usize, i64)> {
 }
 
 /// A note held three seconds with ±40 to ±150 cents read as a dozen bars, or
-/// as none, each swing leaving the band round its semitone.
+/// as none, each swing leaving the band round its semitone. (A swing slower
+/// than these can be two notes in turn: see the next test.)
 #[test]
 fn a_held_note_is_one_bar_whatever_its_vibrato() {
     for extent in [0.4, 0.6, 0.8, 1.0, 1.25, 1.5] {
-        for hz in [4.0, 5.5, 7.0, 8.0] {
+        for hz in [4.5, 5.5, 7.0, 8.0] {
             for off in [-0.4, 0.0, 0.2, 0.4] {
                 let sung = with_vibrato(&[60.0 + off; 281], extent, hz);
                 let notes = segment_pitch_notes(&singing(&sung), MIN_NOTE_FRAMES, MAX_NOTE_GAP);
@@ -201,6 +202,38 @@ fn a_held_note_is_one_bar_whatever_its_vibrato() {
                 assert!((note.median_cents - 100.0 * off).abs() < 5.0, "{what}");
             }
         }
+    }
+}
+
+/// A semitone's or a whole tone's two notes in turn, seven a second and the
+/// voice gliding from each to the next all the time, were one note between
+/// them, out of tune with both.
+#[test]
+fn a_quick_trill_has_a_bar_for_each_note() {
+    for apart in [1.0, 2.0] {
+        let sung = with_vibrato(&[60.0 + apart / 2.0; 260], apart / 2.0, 93.75 / 26.0);
+        let notes = segment_pitch_notes(&singing(&sung), MIN_NOTE_FRAMES, MAX_NOTE_GAP);
+        for semitone in [60, 60 + apart as i64] {
+            let of = notes.iter().filter(|n| n.semitone == semitone);
+            assert_eq!(of.clone().count(), 10, "{apart} apart: {notes:?}");
+            assert!(of.clone().all(PitchNote::in_tune), "{notes:?}");
+        }
+    }
+}
+
+/// Short notes one after another, each with the time for a swing and a half of
+/// a wide vibrato, were two bars each or none.
+#[test]
+fn short_notes_under_a_wide_vibrato_have_a_bar_each() {
+    let rest = [f64::NAN; 8];
+    for extent in [0.8, 1.0, 1.5] {
+        let note = with_vibrato(&[62.0; 26], extent, 5.75);
+        let sung = [&note[..], &rest, &note, &rest, &note].concat();
+        assert_eq!(
+            bars(&sung),
+            [(0, 25, 62), (34, 59, 62), (68, 93, 62)],
+            "±{extent}"
+        );
     }
 }
 
@@ -866,17 +899,23 @@ fn the_pitch_lane_names_the_note_the_frame_under_it_sings() {
     // The last A3 frame's centre (224 ms): a start-anchored mapping reads two
     // hops ahead, into the C4 frames.
     let at_last_a3 = (centre_seconds(19) * 1000.0).round() as i64;
-    assert_eq!(playhead_note_text(&step, &notes, 0, at_last_a3), "A3 +0¢");
+    assert_eq!(
+        playhead_note_text(&step, &notes, 0, at_last_a3),
+        "A3 0¢ median"
+    );
     // Inside the LAST frame's cell, past its centre, is still over the take.
     let in_last_cell = (step.cell_end(39) * 1000.0).floor() as i64;
-    assert_eq!(playhead_note_text(&step, &notes, 0, in_last_cell), "C4 +0¢");
+    assert_eq!(
+        playhead_note_text(&step, &notes, 0, in_last_cell),
+        "C4 0¢ median"
+    );
     // Off the take either side: no note (frame_at_time would clamp).
     assert_eq!(playhead_note_text(&step, &notes, 0, 1000), "—");
     assert_eq!(playhead_note_text(&step, &notes, 300, 100), "—");
     // Placed later on the timeline, the take reads from its start.
     assert_eq!(
         playhead_note_text(&step, &notes, 5000, 5000 + at_last_a3),
-        "A3 +0¢"
+        "A3 0¢ median"
     );
 
     // And the lane shows it.
@@ -891,20 +930,21 @@ fn the_pitch_lane_names_the_note_the_frame_under_it_sings() {
         ))
     };
     let mut ui = iced_test::simulator(lane(at_last_a3));
-    assert!(ui.find("A3 +0¢").is_ok());
+    assert!(ui.find("A3 0¢ median").is_ok());
     assert!(ui.find("Pitch").is_ok());
     let mut ui = iced_test::simulator(lane(in_last_cell));
-    assert!(ui.find("C4 +0¢").is_ok());
+    assert!(ui.find("C4 0¢ median").is_ok());
 }
 
 /// The note under the playhead sits beside its label in a track's lane and
 /// under it in the Pitch tab's narrower column: inside the column either
-/// way, at its whole width (it ran on past the column into the well).
+/// way, at its whole width (it ran on past the column into the well). The
+/// column's label took two lines, a dash between them beside it.
 #[test]
 fn the_note_at_the_playhead_stays_inside_the_header_column() {
     let step = step_metrics();
     let at = (centre_seconds(19) * 1000.0).round() as i64;
-    let bounds = |header_width: f32, height: f32| {
+    let bounds = |at: i64, reads: &str, header_width: f32, height: f32| {
         let mut ui = iced_test::simulator(Element::<()>::from(
             pitch_lane(
                 &track(0, 500),
@@ -916,13 +956,14 @@ fn the_note_at_the_playhead_stays_inside_the_header_column() {
             )
             .height(height),
         ));
-        let label = ui.find(NOTE_AT_PLAYHEAD).expect("the label").bounds();
-        let value = ui.find("A3 +0¢").expect("the note").bounds();
+        let label = ui.find(AT_PLAYHEAD).expect("the label").bounds();
+        let value = ui.find(reads).expect("the note").bounds();
         (label, value)
     };
     // A track's lane: beside the label, within the lane's height (its
     // bottom padding 10) and the column (its right padding 10 and line 1).
-    let (label, beside) = bounds(TRACK_HEADER_W, PITCH_LANE_HEIGHT);
+    let a3 = "A3 0¢ median";
+    let (label, beside) = bounds(at, a3, TRACK_HEADER_W, PITCH_LANE_HEIGHT);
     assert_eq!(beside.y, label.y);
     assert!(
         beside.x + beside.width <= TRACK_HEADER_W - 11.0,
@@ -932,10 +973,24 @@ fn the_note_at_the_playhead_stays_inside_the_header_column() {
         beside.y + beside.height <= PITCH_LANE_HEIGHT - 10.0,
         "{beside:?}"
     );
-    // The Pitch tab's 132 px column (`pitch_tab`): under the label.
-    let (label, under) = bounds(132.0, 400.0);
-    assert!(under.y >= label.y + label.height, "{label:?} {under:?}");
-    assert_eq!(under.x, label.x);
+    // As would the widest there is.
+    let widest = studio_text::line(
+        "A♯3 −50¢ median",
+        type_scale::LABEL,
+        iced::Pixels(type_scale::LINE).into(),
+        font::REGULAR,
+        true,
+    );
+    assert!(
+        beside.x + widest.1.width <= TRACK_HEADER_W - 11.0,
+        "{widest:?}"
+    );
+    // The Pitch tab's 132 px column (`pitch_tab`): under the label, which
+    // takes one line, whatever it reads.
+    let (label, dash) = bounds(2_000, "—", 132.0, 400.0);
+    assert_eq!((dash.x, dash.y), (label.x, label.y + type_scale::LINE));
+    let (label, under) = bounds(at, a3, 132.0, 400.0);
+    assert_eq!((under.x, under.y), (label.x, label.y + type_scale::LINE));
     assert_eq!(under.width, beside.width);
     assert!(under.x + under.width <= 132.0 - 11.0, "{under:?}");
     assert!(label.x + label.width <= 132.0 - 11.0, "{label:?}");

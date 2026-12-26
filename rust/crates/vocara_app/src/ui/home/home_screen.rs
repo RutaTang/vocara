@@ -91,7 +91,7 @@ use crate::ui::core::widgets::confirm_dialog::{
 };
 use crate::ui::core::widgets::controls::icon_button;
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
-use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_UNREADABLE, REVEAL_LIBRARY};
+use crate::ui::core::widgets::fatal_open_screen::{list_unread, REVEAL_LIBRARY};
 use crate::ui::core::widgets::focus_ring::control;
 use crate::ui::core::widgets::focus_traversal::card_grid;
 use crate::ui::core::widgets::holds_keyboard::holds_keyboard;
@@ -764,7 +764,8 @@ impl HomeScreen {
         // collapse into the empty state — otherwise a load failure looks
         // like "No practices yet".
         if vm.load().error() && vm.projects().is_empty() {
-            return just_placed(("error", banner), error_state());
+            let why = list_unread(vm.load().failure());
+            return just_placed(("error", banner), error_state(why));
         }
         if vm.projects().is_empty() {
             return just_placed(("empty", banner), empty_state());
@@ -1346,11 +1347,11 @@ fn empty_state<'a>() -> Element<'a, Message> {
 /// state so a read error is never mistaken for a lost library. Offers a
 /// Retry that re-runs the load, and the library folder, which a backup would
 /// go back into.
-fn error_state<'a>() -> Element<'a, Message> {
+fn error_state<'a>(why: &'static str) -> Element<'a, Message> {
     state_message(
         Icon::TriangleAlert,
         "Couldn\u{2019}t load your practices",
-        LIBRARY_UNREADABLE,
+        why,
         Some(
             row![
                 studio_button(REVEAL_LIBRARY, Message::RevealLibrary),

@@ -674,14 +674,15 @@ fn the_caret_in_a_name_read_from_the_right_stands_where_the_next_letter_goes() {
         assert!(close(x, edge), "after {places}: {x} for {edge}");
     }
     // Hebrew in a name read from the left: past its first letter, the caret
-    // is on that letter's left.
+    // is on that letter's left; past its last, where the name goes on, as in
+    // Chrome.
     let mixed = "Take שיר ok";
     let (take, word) = (width("Take "), width("שיר"));
     for (places, edge) in [
         (0, 0.0),
         (5, take),
         (6, take + word - width("ש")),
-        (8, take),
+        (8, take + word),
         (9, take + word + width(" ")),
         (11, width(mixed)),
     ] {
@@ -812,13 +813,26 @@ fn both_ways_position(line: usize, letters: usize) -> Position {
 }
 
 /// Checks that the caret in a field of several lines holding [`BOTH_WAYS`]
-/// is drawn once, `letters` letters into the line `line`: where the letter
-/// before it ends, or the line's first starts.
+/// is drawn once, `letters` letters into the line `line`, where Chrome draws
+/// it: beside the letter that reads as the line does, the one before it if
+/// both do, and at the line's start and end there.
 fn assert_caret_after(window: &Window, line: usize, letters: usize, why: &str) {
     let placed = both_ways_letters(line);
-    let edge = match letters.checked_sub(1) {
-        Some(before) => placed[before].1,
-        None => placed[0].0,
+    let from_the_right = ![0, 2].contains(&line);
+    let as_the_line = |letter: &&(f32, f32)| (letter.1 < letter.0) == from_the_right;
+    let ends = |letter: &(f32, f32)| [letter.0, letter.1];
+    let right_end = placed.iter().flat_map(ends).fold(0.0, f32::max);
+    let left_end = placed.iter().flat_map(ends).fold(BOX, f32::min);
+    let edge = if letters == 0 || letters == placed.len() {
+        if from_the_right == (letters == 0) {
+            right_end
+        } else {
+            left_end
+        }
+    } else {
+        let (before, after) = (&placed[letters - 1], &placed[letters]);
+        let after = Some(after).filter(|after| as_the_line(after) && !as_the_line(&before));
+        after.map_or(before.1, |after| after.0)
     };
     let y = (LINE_TOP + LINE * line as f32 + LINE / 2.0) as u32;
     let drawn = drawn_along(window, y, |pixel| near(pixel, Studio::ACCENT));
@@ -828,8 +842,7 @@ fn assert_caret_after(window: &Window, line: usize, letters: usize, why: &str) {
     };
     // On the edge, to its nearest pixel; from it on after the letter at the
     // line's right end.
-    let end = placed.iter().fold(0.0, |end: f32, l| end.max(l.0).max(l.1));
-    let middle = if edge > end - 0.1 {
+    let middle = if edge > right_end - 0.1 {
         edge + caret::WIDTH / 2.0
     } else {
         edge
@@ -1164,10 +1177,15 @@ fn a_row_of_latin_letters_in_a_hebrew_paragraph_has_its_caret_at_them() {
                 let why = (row, letters);
                 let (on, at) = caret_of(&window, &why);
                 assert_eq!(on, drawn_on, "{why:?}");
-                let edge = x(letters) - caret::WIDTH / 2.0;
+                // At the ends of the row as its paragraph reads, as in Chrome.
+                let edge = if letters < row.len() {
+                    x(letters)
+                } else {
+                    left
+                };
+                let edge = edge - caret::WIDTH / 2.0;
                 assert!((at - edge).abs() <= 1.6, "{why:?}: {at} for {edge}");
             }
-            // At the ends of the row as its paragraph reads, as in Chrome.
             for (named, x) in [(Named::Home, right), (Named::End, left)] {
                 press_each(&mut window, &mut content, &[named], false);
                 let why = format!("{row}, {named:?}");
@@ -1286,14 +1304,13 @@ fn up_and_down_go_to_the_place_nearest_to_the_carets() {
                 } else if x > left + 1.0 && x < right - 1.0 {
                     let away = |x_there: f32| (x_there - x).abs();
                     let nearest = there.iter().map(|(_, x)| away(*x)).fold(BOX, f32::min);
-                    let (_, came) = there
-                        .iter()
-                        .find(|(column, _)| *column == position.column)
-                        .unwrap_or_else(|| panic!("{why}: inside a letter"));
+                    let inside = there.iter().all(|(column, _)| *column != position.column);
+                    assert!(!inside, "{why}: inside a letter");
+                    let (_, came) = caret_of(&window, &why);
                     // The caret is drawn on whole pixels, and a pixel to
                     // the right at the line's right end.
                     assert!(
-                        away(*came) <= nearest + 2.0,
+                        away(came) <= nearest + 2.0,
                         "{why}: from {x} to {came}, {nearest} away"
                     );
                 }
@@ -1970,6 +1987,133 @@ fn the_keys_that_go_to_an_end_of_a_row_draw_the_caret_there() {
             field.send((-40.0, 0.0), &events);
             assert_caret_at(caret_of(&field.window, &why), (row, edge), &why);
         }
+    }
+}
+
+// What is typed at the end of such a row, and taken out again, leaves the
+// caret at the row's end, as in Chrome: after "!" and ⌫ it was at the other
+// side of the last word from where End had put it.
+#[test]
+fn typing_and_deleting_at_the_end_of_a_row_leave_the_caret_at_its_end() {
+    let changed = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
+    let command = |letter: &str| {
+        let mut events = command_letter(letter).to_vec();
+        events.push(changed(keyboard::Modifiers::default()));
+        events
+    };
+    // A field of one line knows ⇧ by what changed, one of several by the key.
+    let marking = |arrow| {
+        let mut events = vec![changed(keyboard::Modifiers::SHIFT)];
+        events.extend(with_shift(arrow, true));
+        events.push(changed(keyboard::Modifiers::default()));
+        events
+    };
+    for (text, one_line, row, left) in rows_with_a_turned_end() {
+        let from_the_right = !text.starts_with("Hello");
+        let last = text.rfind("baby").unwrap_or(0);
+        let right = left + width(&text[last..]);
+        // Where the row ends once it shows `shown`.
+        let end = |shown: &str| match (from_the_right, one_line) {
+            (false, _) => width(shown),
+            (true, true) => 0.0,
+            (true, false) => right - width(shown),
+        };
+        let check = |field: &Held, now: &str, why: &str| {
+            let why = format!("{text}, one line {one_line}, {why}");
+            assert_eq!(field.text(), now, "{why}");
+            assert_caret_at(
+                caret_of(&field.window, &why),
+                (row, end(&now[last..])),
+                &why,
+            );
+        };
+        let at_the_end = |text: &str| {
+            let mut field = Held::new(text, one_line);
+            field.send((left + 5.0, LINE * (row as f32 + 0.5)), &click());
+            field.press_key(Named::ArrowDown);
+            field
+        };
+        let back = if from_the_right {
+            Named::ArrowRight
+        } else {
+            Named::ArrowLeft
+        };
+        for letter in ["!", "x", "ש", " "] {
+            let longer = format!("{text}{letter}");
+            let mut field = at_the_end(&text);
+            field.send((-40.0, 0.0), &[typed(letter)]);
+            check(&field, &longer, &format!("{letter:?} typed"));
+            field.press_key(Named::Backspace);
+            check(&field, &text, &format!("{letter:?} typed, ⌫"));
+            field.send((-40.0, 0.0), &[typed(letter)]);
+            field.send((-40.0, 0.0), &command("z"));
+            check(&field, &text, &format!("{letter:?} typed, ⌘Z"));
+
+            let mut field = at_the_end(&longer);
+            field.press_key(back);
+            field.press_key(Named::Delete);
+            check(&field, &text, &format!("⌦ before {letter:?}"));
+
+            let mut field = at_the_end(&longer);
+            field.send((-40.0, 0.0), &marking(back));
+            field.send((-40.0, 0.0), &command("x"));
+            check(&field, &text, &format!("{letter:?} cut"));
+        }
+        // Clicked at the last letter's side of the word, which a letter more
+        // goes on in: ⌦ leaves the caret at the place, not at that side.
+        if text == "Hello שיר" {
+            let mut field = Held::new("Hello שירא", one_line);
+            field.send((width("Hello א") + 1.0, LINE / 2.0), &click());
+            let at = caret_of(&field.window, &"clicked").1;
+            assert!(
+                (at + caret::WIDTH / 2.0 - width("Hello א")).abs() <= 1.6,
+                "{at}"
+            );
+            field.press_key(Named::Delete);
+            check(&field, &text, "clicked, ⌦");
+        }
+        let mut field = at_the_end(&text);
+        field.press_key(Named::Backspace);
+        let less = text.char_indices().next_back().expect("a letter").0;
+        check(&field, &text[..less], "⌫");
+    }
+}
+
+// Spaces typed after a word that fills its row stay on that row, whether it
+// has room to show them or not, and the caret with them, as in Chrome: the
+// third without room began the next row, and the word typed after them stood
+// in from its margin.
+#[test]
+fn spaces_typed_at_the_end_of_a_full_row_begin_no_row() {
+    for (letter, from_the_right) in [("W", false), ("ש", true)] {
+        let room = BOX - caret::MARGIN;
+        let word = letter.repeat((room / width(letter)) as usize);
+        let whole = width(&word);
+        assert!(whole + 3.0 * width(" ") > room, "{whole} of {room}");
+        let mut field = Held::new(&word, false);
+        field.send((BOX / 2.0, LINE / 2.0), &click());
+        field.press_key(Named::ArrowDown);
+        for spaces in 1..=6 {
+            field.send((-40.0, 0.0), &[typed(" ")]);
+            let why = format!("{letter}, {spaces} spaces");
+            let (row, at) = caret_of(&field.window, &why);
+            assert_eq!(row, 0, "{why}");
+            let past = if from_the_right {
+                room - whole - at
+            } else {
+                at - whole
+            };
+            // After the spaces shown, of which one may stick out.
+            let most = room - whole + width(" ") + 2.0;
+            assert!(-2.0 <= past && past <= most, "{why}: {past}");
+        }
+        field.send((-40.0, 0.0), &[typed(letter)]);
+        let x = if from_the_right {
+            room - width(letter)
+        } else {
+            width(letter)
+        };
+        assert_caret_at(caret_of(&field.window, &letter), (1, x), letter);
     }
 }
 

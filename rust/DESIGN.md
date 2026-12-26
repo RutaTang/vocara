@@ -75,7 +75,8 @@ for the 3 px header stripe, the clip and its waveform:
 (master). A clip is filled with the colour at 10 % (16 % selected), outlined
 1 px at 32 % (selected: `#E8A99D`, 1 px), with a 13 px header band at 22 %
 (34 % selected) holding the name at 10 px; its waveform is the colour at
-92 % (45 % when muted; the clip at 60 % opacity).
+92 % (45 % when muted; the clip at 60 % opacity). A clip whose audio file
+is missing says so, over its waveform at 12 %.
 
 ## Type
 
@@ -205,9 +206,10 @@ Line height 16 px for 11–12 px text unless noted.
   20 px icon buttons. Selected: `PANEL_SELECTED`.
 - **Section rows** in the arrange ("Backing track", "Vocal takes", "FX
   buses", "Master"): 30 px, 11 px semibold `TEXT_SECONDARY`, controls on the
-  right (segmented control, ghost and pop-up buttons).
+  right (segmented control, ghost and pop-up buttons), both 14 px in, clear
+  of the scrollbar.
 - **Drop zone** (an empty Backing track or Vocal takes section): a 52 px
-  box inset 14 / 10, radius 6, a 1 px dashed outline (4 on, 3 off) in
+  box, 14 px in on either side, radius 6, a 1 px dashed outline (4 on, 3 off) in
   `BORDER_STRONG`, a 14 px icon and a 12 px line in `TEXT_FAINT`; while a
   file is dragged over it, the outline `ACCENT` at 70 %, the box `ACCENT`
   at 6 % and the line `ACCENT_BRIGHT`.

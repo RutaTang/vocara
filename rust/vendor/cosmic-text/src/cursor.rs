@@ -24,7 +24,7 @@ impl Cursor {
             line,
             index,
             affinity,
-            drawn: Drawn::LetterBefore,
+            drawn: Drawn::AsItsLine,
         }
     }
 }
@@ -33,12 +33,17 @@ impl Cursor {
 /// reads the other way than its row, one place of the text is in several
 /// of what is seen: in "Hello" with a Hebrew word after it, the place
 /// between the two is after the space and at the far end of the Hebrew
-/// word. A click names the one it was made at, and a key that goes to an
-/// end of a row that end; whatever else moves the caret leaves the first.
+/// word. A click names the one it was made at; whatever else moves the caret
+/// leaves the first.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Drawn {
-    /// Where the letter before it ends, or its row's first starts.
+    /// Beside the letter that reads the way its line does, and where its row
+    /// starts or ends for a place that is one of the two, as in Chrome: where
+    /// the words of the line itself go on. The same place of the text is in
+    /// one place of the row, whatever took the caret to it.
     #[default]
+    AsItsLine,
+    /// Where the letter before it ends, or its row's first starts.
     LetterBefore,
     /// Where the letter after it starts.
     LetterAfter,

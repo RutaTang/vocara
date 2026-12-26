@@ -159,6 +159,9 @@ struct State {
     /// The committed graph's topology signature (paths, routing, bus set); a
     /// change triggers a rebuild, otherwise a sync only pushes live values.
     committed_sig: String,
+    /// The next sync rebuilds the graph whatever its signature
+    /// ([`GraphAudioPlaybackService::restage`]).
+    restage: bool,
     track_index: HashMap<String, i32>,
     /// Each committed track's chain owner: its own index, or for a clip that
     /// plays through an earlier clip's chain (see [`TrackPlayback::lane_id`])
@@ -210,6 +213,7 @@ impl State {
         State {
             is_playing: false,
             committed_sig: String::new(),
+            restage: false,
             track_index: HashMap::new(),
             chain_owner: HashMap::new(),
             chain_sent: HashMap::new(),
@@ -931,7 +935,7 @@ fn do_sync(shared: &Arc<Shared>, model: SyncModel, retry: bool) -> Result<(), Sy
         ),
     };
     let sig = topology_sig(&tracks, &buses);
-    if sig == st.committed_sig {
+    if !std::mem::take(&mut st.restage) && sig == st.committed_sig {
         // No structural change: re-push every live parameter. Pushing only
         // volume/mute here was a silent divergence: the signature deliberately
         // excludes pan, FX settings and send levels (a knob tick must not
@@ -1635,6 +1639,13 @@ impl GraphAudioPlaybackService {
     }
 
     // --- Sync -----------------------------------------------------------------
+
+    /// Has the next sync rebuild the graph, and so open every file anew, with
+    /// the topology unchanged: another file lies at a path it plays. The
+    /// engine keeps the file it opened, and played on from the one replaced.
+    pub fn restage(&self) {
+        self.shared.state().restage = true;
+    }
 
     /// Queues a sync of the engine to `tracks` and `buses` and returns at once
     /// with its handle (Dart's `sync()` returned its future the same way).

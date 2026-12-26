@@ -23,6 +23,7 @@ use vocara_model::config::environment::AppEnvironment;
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::id::new_id;
 use vocara_services::audio_dsp::write_wav_mono;
+use vocara_services::persistence::RepairOutcome;
 use vocara_store::repositories::TechniqueRepository;
 use vocara_store::sync::sync_hashes::Loaded;
 
@@ -32,6 +33,7 @@ use crate::app::{self, App, Boot, LibraryEvent, Page};
 use crate::router::PageId;
 use crate::services::ServicesFactory;
 use crate::ui::core::widgets::confirm_dialog;
+use crate::ui::core::widgets::fatal_open_screen::{LIBRARY_DAMAGED, LIBRARY_UNREADABLE};
 use crate::ui::home::testing::run_task;
 use crate::ui::home::widgets::update_notice::testing::{image, release, updates_waiting_on};
 use crate::ui::technique_library::technique_library_screen::CREATE_FAILED as LIBRARY_CREATE_FAILED;
@@ -217,6 +219,63 @@ fn a_technique_opened_to_edit_shows_its_form_once_loaded() {
     let app = boot(library, &gone.location());
     assert!(!technique(&app).1.editing());
     assert!(shows(&app, NOT_LOADED));
+}
+
+// Only the song's page said that a repair finds what keeps it from opening. The
+// technique's said that it couldn't be loaded, and the lists of both to put
+// back a backup of the whole library.
+#[test]
+fn a_page_that_a_repair_would_open_says_so() {
+    let start = |app: &App, id: &str| match app.routes().last() {
+        Some(Some(Route::Home)) => shows(app, LIBRARY_DAMAGED),
+        Some(Some(Route::Techniques)) => shows(app, LIBRARY_DAMAGED),
+        Some(Some(Route::Technique { id: open })) if open == id => shows(app, DETAILS_UNREAD),
+        other => panic!("{other:?}"),
+    };
+    for (table, damage, page) in [
+        (
+            "techniques",
+            "tags_json = '[\"a\"2]'",
+            Route::Technique { id: String::new() },
+        ),
+        (
+            "techniques",
+            "created_at = ''",
+            Route::Technique { id: String::new() },
+        ),
+        ("techniques", "created_at = ''", Route::Techniques),
+        ("practices", "timeline_duration_ms = ''", Route::Home),
+    ] {
+        let (library, id) = seeded();
+        library
+            .song_repo
+            .create_practice("Hallelujah")
+            .expect("a song");
+        let page = match page {
+            Route::Technique { .. } => Route::Technique { id: id.clone() },
+            page => page,
+        };
+        let open = || boot(library.clone(), &page.location());
+        assert!(!start(&open(), &id), "{damage}");
+        let db = library.persistence().db();
+        db.execute(&format!("UPDATE {table} SET {damage}"), [])
+            .expect("damaged");
+        let app = open();
+        assert!(start(&app, &id), "{table}: {damage}");
+        assert!(!shows(&app, NOT_LOADED) && !shows(&app, LIBRARY_UNREADABLE));
+
+        let repair = |agreed| library.persistence().repair_library(agreed).expect("run");
+        if let RepairOutcome::Asks { repairs, .. } = repair(None) {
+            repair(Some(&repairs));
+        }
+        let app = open();
+        assert!(!start(&app, &id), "{table}: {damage}");
+        let there = match page {
+            Route::Home => "Hallelujah",
+            _ => "Twang",
+        };
+        assert!(shows(&app, there), "{table}: {damage}");
+    }
 }
 
 // A deep link (`VOCARA_START=/techniques/<id>`) opens the technique as the

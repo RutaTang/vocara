@@ -228,3 +228,85 @@ fn the_folder_of_the_audio_files_missing_is_all_that_is_said_of_them() {
     fs::rename(m.root.join("elsewhere"), &assets).unwrap();
     assert_eq!(repair(&m), RepairReport::default(), "put back, all is well");
 }
+
+/// [file] with the whole of its folder away, behind a link to a disk that isn't
+/// there: nobody can tell whether the file is, root included.
+#[cfg(unix)]
+fn put_out_of_reach(file: &Path) {
+    let folder = file.parent().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    std::os::unix::fs::symlink("/no-such-disk/vocara", folder).unwrap();
+}
+
+// It said that not every audio file could be read, and not which.
+#[test]
+#[cfg(unix)]
+fn what_a_file_that_can_not_be_read_is_of_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Memory::new();
+    let song = song_of(&m, "Song", 0);
+    put_out_of_reach(file_of(&song.vocal_tracks[0]));
+    let unreadable = FilesOf {
+        files: 1,
+        named: vec!["the take \u{201c}Take 1\u{201d} of \u{201c}Song\u{201d}".into()],
+        ..FilesOf::default()
+    };
+    let expected = RepairReport {
+        unreadable,
+        ..RepairReport::default()
+    };
+    assert_eq!(repair(&m), expected);
+
+    // Another, that nothing in use has, was not said to be left unchecked.
+    let loose = m.root.join("assets/zz");
+    fs::create_dir(&loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens it all the same.
+    let shut = fs::read_dir(&loose).is_err();
+    let report = repair(&m);
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+    let expected = RepairReport {
+        unverified: shut,
+        ..expected
+    };
+    assert_eq!(report, expected);
+}
+
+// The practice alone had it, and nothing was said.
+#[test]
+fn the_original_a_backing_was_extracted_from_is_named_once() {
+    let m = Memory::new();
+    let title = "\u{201c}Song\u{201d}";
+    let original = track(&m, AudioTrackKind::Reference, "Hallelujah", 7);
+    let song = song_of(&m, "Song", 0);
+    let saved = |reference: Option<Arc<AudioTrack>>, source: Option<String>| {
+        let song = SongPractice {
+            reference,
+            separation_source: source,
+            ..reload(&m, &song.id)
+        };
+        m.song_repo().save_practice(&song).unwrap();
+        reload(&m, &song.id)
+    };
+    let source = Some(text(file_of(&original)));
+    let with_both = saved(Some(Arc::clone(&original)), source);
+    let kept = with_both.separation_source.clone().expect("it is kept");
+    assert_eq!(repair(&m), RepairReport::default());
+    let bytes = fs::read(&kept).unwrap();
+    fs::remove_file(&kept).unwrap();
+    let missing = || repair(&m).missing.named;
+    assert_eq!(
+        missing(),
+        [format!(
+            "the original \u{201c}Hallelujah\u{201d} of {title}"
+        )]
+    );
+
+    // With no track of its own any more.
+    fs::write(&kept, bytes).unwrap();
+    let kept = saved(None, Some(kept)).separation_source.expect("kept");
+    assert_eq!(repair(&m), RepairReport::default());
+    fs::remove_file(&kept).unwrap();
+    let named = format!("the original that the backing track of {title} was extracted from");
+    assert_eq!(missing(), [named]);
+}

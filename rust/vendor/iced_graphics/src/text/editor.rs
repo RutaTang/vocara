@@ -570,7 +570,7 @@ impl editor::Editor for Editor {
                 line: cursor.position.line,
                 index: cursor.position.column,
                 affinity: cosmic_text::Affinity::Before,
-                drawn: cosmic_text::Drawn::LetterBefore,
+                drawn: cosmic_text::Drawn::AsItsLine,
             });
 
             if let Some(selection) = cursor.selection {
@@ -581,7 +581,7 @@ impl editor::Editor for Editor {
                             line: selection.line,
                             index: selection.column,
                             affinity: cosmic_text::Affinity::Before,
-                            drawn: cosmic_text::Drawn::LetterBefore,
+                            drawn: cosmic_text::Drawn::AsItsLine,
                         },
                     ));
             }

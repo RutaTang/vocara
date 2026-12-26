@@ -722,6 +722,21 @@ fn moving_a_clip_to_another_lane_rebuilds_the_graph() {
     assert_eq!(fake.s().lanes, [(1, 0)]);
 }
 
+// A file replaced under its name leaves the topology as it was: the graph
+// played on from the one it had opened.
+#[test]
+fn a_restage_rebuilds_the_same_topology_once() {
+    let fake = Fake::new();
+    let svc = service(&fake, instant());
+    let sync = || {
+        svc.sync_checked(vec![track("a", "a.wav")], vec![]).unwrap();
+        fake.s().commits.len()
+    };
+    assert_eq!((sync(), sync()), (1, 1));
+    svc.restage();
+    assert_eq!((sync(), sync()), (2, 2));
+}
+
 #[test]
 fn a_refused_decode_skips_just_that_track_and_it_restages_on_the_next_topology_change() {
     let fake = Fake::new();

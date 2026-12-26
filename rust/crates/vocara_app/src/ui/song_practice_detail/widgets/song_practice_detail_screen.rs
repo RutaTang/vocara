@@ -123,7 +123,7 @@ use super::bottom_dock::{self, SummaryData};
 use super::detail_transport_bar;
 use super::fx_panel;
 use super::left_panel::{self, InspectorMenu};
-use super::lyrics_panel::{self, LyricsPanelState, NoteRef};
+use super::lyrics_panel::{self, LyricsPanelState, NoteRef, TechniqueRef};
 use super::note_editor::{self, NoteEditor};
 use super::ruler_bar;
 use super::technique_picker::{self, TechniquePicker};
@@ -505,6 +505,7 @@ pub enum Message {
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
     SaveRetry,
+    LookAtFiles,
     MonitorPermission(bool),
     CleanedUp(VersionsOp, BusyOutcome<String>),
 
@@ -522,6 +523,8 @@ pub enum Message {
     QuitRequests,
     /// Sync applied remote changes (`Persistence.remoteApplied`).
     RemoteApplied(RemoteApplied),
+    /// The window got its focus back.
+    WindowFocused,
     /// The showing snack bar's time is up.
     SnackExpired(u64),
     /// A frame while the snack bar enters or leaves.
@@ -656,6 +659,7 @@ struct Shown {
     /// The library's names, as last read (the markers read them).
     technique_names: TechniqueNames,
     all_notes: Vec<NoteRef>,
+    all_techniques: Vec<TechniqueRef>,
     summary: SummaryData,
     /// The FX panel's EQ analyzer input, for the selected take.
     eq_input: Option<EqInputColumn>,
@@ -770,6 +774,9 @@ fn work_task(effect: Effect) -> Task<Message> {
             Task::perform(async move { tokio::time::sleep(after).await }, |()| {
                 Message::SaveRetry
             })
+        }
+        Effect::LookAtFiles { after } => {
+            Task::perform(tokio::time::sleep(after), |()| Message::LookAtFiles)
         }
         Effect::MonitorMicPermission => Task::perform(blocking(mic_permission::request), |r| {
             Message::MonitorPermission(r.unwrap_or(false))
@@ -1019,10 +1026,14 @@ impl SongPracticeDetailScreen {
         (screen, step)
     }
 
-    /// [`Screen::returned`]: the library's names read again.
+    /// [`Screen::returned`]: the library's names read again, and the song's
+    /// files looked at (Settings' Repair may have moved some).
     fn on_returned(&mut self) -> Step {
         let mut step = Step::new();
         self.read_technique_names(&mut step);
+        let effects = self.vm.look_at_files();
+        self.absorb(effects, &mut step);
+        self.refresh(&mut step);
         step
     }
 
@@ -1099,6 +1110,11 @@ impl Screen for SongPracticeDetailScreen {
                 .subscription()
                 .map(Message::RemoteApplied),
             feeds::wakes(&self.quit_feed).map(|()| Message::QuitRequests),
+            // The song's files may have changed while another app had it.
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused),
+                _ => None,
+            }),
         ];
         // The playhead moves every frame while playing; paused, the engine's
         // own events wake the page (a seek, the flip to playing).
@@ -1200,6 +1216,14 @@ impl Screen for SongPracticeDetailScreen {
         let mut step = Step::new();
         self.settle_owed(true, &mut step);
         step.into_update()
+    }
+
+    /// The song, a take being recorded, or the microphone seen or heard live.
+    fn sounds(&self) -> bool {
+        self.engine.is_playing()
+            || self.vm.take_in_flight()
+            || self.vm.analysis().live_monitor()
+            || self.vm.recording().input_monitor_enabled()
     }
 
     /// The page left the stack: a drag whose release will never come is

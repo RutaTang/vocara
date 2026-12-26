@@ -85,11 +85,12 @@ fn assert_untouched(midi: &[f64], what: &str) {
 }
 
 /// Three seconds held, at every size, rate and place between two semitones:
-/// all of it at its centre, from its first frame to its last.
+/// all of it at its centre, from its first frame to its last. (One slower than
+/// these may be two notes in turn: see `a_slow_swing_between_two_notes_is_them`.)
 #[test]
 fn a_held_vibrato_is_at_its_centre_throughout() {
     for extent in [0.2, 0.4, 0.6, 0.8, 1.0, 1.25, 1.5] {
-        for hz in [4.0, 5.0, 5.5, 6.0, 7.0, 8.0] {
+        for hz in [4.5, 5.0, 5.5, 6.0, 7.0, 8.0] {
             for off in [0.0, 0.2, 0.4, 0.5] {
                 let mut midi = vec![f64::NAN; 20];
                 midi.extend(with_vibrato(&vec![60.0 + off; 281], extent, hz));
@@ -152,18 +153,69 @@ fn what_is_sung_straight_keeps_its_own_pitch() {
     assert_untouched(&turn, "a turn");
 }
 
+/// A note so short that its vibrato swings once and a half was two or three
+/// notes: a cycle alone is as often a passing note and back. Here it is all
+/// there is between two silences.
+#[test]
+fn a_short_note_under_a_vibrato_is_at_its_centre() {
+    for extent in [0.6, 0.8, 1.0, 1.25, 1.5] {
+        for hz in [5.0, 5.5, 6.0, 7.0] {
+            let frames = (1.6 * FRAMES_PER_SECOND / hz) as usize;
+            let mut midi = vec![f64::NAN; 10];
+            midi.extend(with_vibrato(&vec![60.0; frames], extent, hz));
+            midi.extend([f64::NAN; 10]);
+            let line = centre_of(&midi);
+            for fr in 10..10 + frames {
+                let away = (line.midi[fr] - 60.0).abs();
+                let what = format!("±{extent} at {hz} Hz, frame {fr} of {frames}");
+                assert!(line.vibrato[fr], "{what}: in no vibrato");
+                assert!(away < 0.1 + 0.2 * extent, "{what}: {away} away");
+            }
+        }
+    }
+}
+
+/// The same cycle with something sung before or after it is a passing note and
+/// back, as are three quick notes between two silences, which the voice stays
+/// on, and any so slow that it had the time to.
+#[test]
+fn a_note_and_back_is_no_short_vibrato() {
+    let rest = [f64::NAN; 10];
+    let figure = |notes: &[(f64, usize)], glide| [&rest, &melody(notes, glide)[..], &rest].concat();
+    for apart in [1.0, 2.0] {
+        for frames in [7, 8, 10, 13] {
+            let quick = [(60.0, frames), (60.0 + apart, frames), (60.0, frames)];
+            assert_untouched(&figure(&quick, 3), &format!("{quick:?}"));
+        }
+        let slow = with_vibrato(&[60.0; 39], apart / 2.0, 3.9);
+        assert_untouched(&[&rest, &slow[..], &rest].concat(), "a slow one");
+        let held = [vec![60.0; 40], with_vibrato(&[60.0; 27], apart / 2.0, 5.5)].concat();
+        assert_untouched(&[&rest, &held[..], &rest].concat(), "one after a held note");
+    }
+}
+
 /// Where a trill ends and a vibrato begins: two notes a semitone or a tone
-/// apart, sung in turn, stay two while the voice stays on each for more than
-/// half of it, and are a vibrato's two ends once it only swings through.
+/// apart, sung in turn, stay two while the voice stays on each for two fifths
+/// of it or more, and are a vibrato's two ends once it only swings through.
 #[test]
 fn a_trill_is_two_notes_while_the_voice_stays_on_each() {
     for apart in [1.0, 2.0] {
-        for frames in [8, 10, 12] {
+        for frames in [8, 9, 10, 11] {
             let notes: Vec<_> = (0..16)
                 .map(|i| (60.0 + apart * f64::from(i % 2), frames))
                 .collect();
             let what = format!("{apart} apart, {frames} frames each");
             assert_untouched(&melody(&notes, 2 * frames / 5), &format!("a trill {what}"));
+            // Quicker ones measure as much as some singers' vibratos.
+            if frames > 8 {
+                assert_untouched(
+                    &melody(&notes, 3 * frames / 5),
+                    &format!("a soft one {what}"),
+                );
+            }
+            if frames == 11 {
+                continue;
+            }
             let swung = centre_of(&melody(&notes, frames));
             let within = 3 * frames..13 * frames;
             assert!(
@@ -172,6 +224,53 @@ fn a_trill_is_two_notes_while_the_voice_stays_on_each() {
             );
             for midi in &swung.midi[within] {
                 assert!((midi - 60.0 - apart / 2.0).abs() < 0.15, "{midi}, {what}");
+            }
+        }
+    }
+}
+
+/// Eight notes a second or fewer, the voice gliding from each to the next all
+/// the time, were one note with a vibrato in the middle of them. A swing that
+/// slow is one only when it doesn't go between two notes: by its size, by
+/// where its ends are, or, whatever those are, by the note it begins from.
+#[test]
+fn a_slow_swing_between_two_notes_is_them() {
+    for frames in [12, 13] {
+        let swing = |low: f64, apart: f64| {
+            let notes: Vec<_> = (0..17)
+                .map(|i| (low + apart * f64::from(i % 2), frames))
+                .collect();
+            // Without the first, which nothing glides to.
+            melody(&notes, frames).split_off(frames)
+        };
+        let after = |held: f64, swing: &[f64]| {
+            let mut midi = vec![held; 60];
+            midi.extend(swing);
+            midi
+        };
+        for (low, apart) in [(60.0, 1.0), (60.1, 1.0), (60.0, 2.0), (59.9, 2.1)] {
+            assert_untouched(&swing(low, apart), &format!("{apart} up from {low}"));
+        }
+        // From one of its notes, sung flat; and from the middle of the swing.
+        assert_untouched(&after(60.4, &swing(60.4, 1.0)), "a flat trill");
+        assert_untouched(&after(60.5, &swing(60.5, 2.0)), "a flat trill of a tone");
+        for (what, midi, centre) in [
+            ("too small", swing(59.7, 0.6), 60.0),
+            ("of no size of notes", swing(59.2, 1.6), 60.0),
+            ("round a note", swing(59.5, 1.0), 60.0),
+            ("round a quarter tone", swing(59.5, 2.0), 60.5),
+            ("from its middle", after(60.5, &swing(60.0, 1.0)), 60.5),
+            (
+                "wide, from its middle",
+                after(61.0, &swing(60.0, 2.0)),
+                61.0,
+            ),
+        ] {
+            let line = centre_of(&midi);
+            for fr in midi.len() - 13 * frames..midi.len() - 3 * frames {
+                assert!(line.vibrato[fr], "{what}, {frames}: frame {fr}");
+                let away = (line.midi[fr] - centre).abs();
+                assert!(away < 0.15, "{what}, {frames}: frame {fr} is {away} away");
             }
         }
     }

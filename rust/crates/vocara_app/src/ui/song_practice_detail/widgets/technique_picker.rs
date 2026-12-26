@@ -33,10 +33,11 @@
 //!
 //! The keyboard picks too, as a macOS search list does: one row is
 //! highlighted (the first match, while the search changes), Up and Down
-//! move the highlight, and Return picks it. Like a menu's disabled items,
-//! the rows already added are passed over. The card's top stays put while
-//! the list grows and shrinks under the search, so the field does not move
-//! under the caret as the user types.
+//! move the highlight, and Return picks it. The pointer moves the same
+//! highlight to the row it comes to ([`Message::Point`]). Like a menu's
+//! disabled items, the rows already added are passed over. The card's top
+//! stays put while the list grows and shrinks under the search, so the
+//! field does not move under the caret as the user types.
 
 use crate::ui::core::text;
 use crate::ui::core::text::isolated;
@@ -47,8 +48,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{center, column, container, row, stack, Column, Space};
 use iced::{
-    keyboard, mouse, widget, Element, Event, Length, Padding, Pixels, Rectangle, Renderer, Size,
-    Task, Theme, Vector,
+    keyboard, mouse, widget, window, Element, Event, Length, Padding, Pixels, Rectangle, Renderer,
+    Size, Task, Theme, Vector,
 };
 use vocara_model::models::technique::Technique;
 use vocara_model::util::name::{NameOrder, Search};
@@ -93,6 +94,8 @@ pub enum Message {
     Previous,
     /// Down: the highlight moves to the row below.
     Next,
+    /// The pointer came to this row: the highlight goes to it.
+    Point(usize),
     /// Return: the highlighted technique is picked.
     PickHighlighted,
     /// A tap on the barrier, or Escape.
@@ -115,6 +118,9 @@ pub struct TechniquePicker {
     failed: bool,
     /// The highlighted row, in the list as filtered (Return picks it).
     highlight: usize,
+    /// How often the keyboard has moved the highlight (a new search does
+    /// too): a wheel turned before that no longer moves it.
+    keyed: usize,
     search: widget::Id,
     /// The list, its scroll offset, and where it is to scroll next so the
     /// highlight shows ([`Self::take_reveal`]).
@@ -139,6 +145,7 @@ impl TechniquePicker {
             all: None,
             failed: false,
             highlight: 0,
+            keyed: 0,
             search: widget::Id::unique(),
             list: widget::Id::unique(),
             list_offset: 0.0,
@@ -249,7 +256,8 @@ impl TechniquePicker {
     }
 
     /// The highlighted technique: the first match that can be picked until
-    /// Up or Down moves the highlight; none when every match is added.
+    /// Up, Down or the pointer moves the highlight; none when every match is
+    /// added.
     pub fn highlighted(&self) -> Option<&Technique> {
         let filtered = self.filtered();
         let last = filtered.len().checked_sub(1)?;
@@ -290,18 +298,29 @@ impl TechniquePicker {
                 // A new search highlights its first match, at the top.
                 self.query = query;
                 self.highlight = self.first_highlight();
+                self.keyed += 1;
                 self.reveal = Some(0.0);
                 None
             }
             Message::Previous => {
                 self.highlight = self.step_from(self.highlight, false);
+                self.keyed += 1;
                 self.reveal = self.reveal_highlight();
                 None
             }
             Message::Next => {
                 let last = self.filtered().len().saturating_sub(1);
                 self.highlight = self.step_from(self.highlight.min(last), true);
+                self.keyed += 1;
                 self.reveal = self.reveal_highlight();
+                None
+            }
+            // As the list lies: a row shown in part is not scrolled into view
+            // under the pointer on it.
+            Message::Point(row) => {
+                if self.filtered().get(row).is_some_and(|t| !self.is_marked(t)) {
+                    self.highlight = row;
+                }
                 None
             }
             Message::Scrolled(y) => {
@@ -394,6 +413,8 @@ impl TechniquePicker {
             return hint("No techniques match.");
         }
         let highlight = self.highlight.min(filtered.len() - 1);
+        let heights: Vec<f32> = filtered.iter().map(|t| row_height(t)).collect();
+        let (offset, keyed) = (self.list_offset, self.keyed);
         let rows = Column::with_children(filtered.into_iter().enumerate().map(|(i, t)| {
             // A row Return cannot pick is never drawn as the one it
             // would: with every match added, the first one stood
@@ -403,15 +424,44 @@ impl TechniquePicker {
         }))
         .width(Length::Fill)
         .padding(LIST_PADDING);
-        container(
-            scrollable(rows)
-                .id(self.list.clone())
-                .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
-                .fading(),
-        )
-        .width(Length::Fill)
-        .max_height(LIST_MAX_HEIGHT)
-        .into()
+        let list = scrollable(rows)
+            .id(self.list.clone())
+            .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
+            .fading();
+        // The pointer moves the one highlight, as in the Mac's lists: a row
+        // under it lit up by itself beside the one Return picks, in the same
+        // shade, and the two read as both chosen. Only a pointer that moves,
+        // or that the wheel scrolls the list under: at rest, it leaves the
+        // highlight to Up and Down.
+        let pointed = Wrap::<Message, Wheel>::new(
+            list,
+            Box::new(move |wheel, event, bounds, cursor, shell| {
+                let looks = match event {
+                    Event::Mouse(mouse::Event::CursorMoved { .. }) => true,
+                    Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                        wheel.turned = Some(keyed);
+                        false
+                    }
+                    // The list says where the wheel left it a frame later.
+                    Event::Window(window::Event::RedrawRequested(_)) => {
+                        let scrolled = std::mem::replace(&mut wheel.offset, offset) != offset;
+                        scrolled && wheel.turned == Some(keyed)
+                    }
+                    _ => false,
+                };
+                let row = cursor
+                    .position_over(bounds)
+                    .filter(|_| looks)
+                    .and_then(|at| row_at(&heights, at.y - bounds.y + offset));
+                if let Some(row) = row.filter(|row| *row != highlight) {
+                    shell.publish(Message::Point(row));
+                }
+            }),
+        );
+        container(pointed)
+            .width(Length::Fill)
+            .max_height(LIST_MAX_HEIGHT)
+            .into()
     }
 }
 
@@ -458,13 +508,6 @@ fn search_field(query: &str, id: widget::Id) -> Element<'_, Message> {
 /// 14 px glyph and a 7 px gap.
 pub const SEARCH_TEXT_INSET: f32 = 9.0 + 14.0 + 7.0;
 
-/// `_TechniqueRow`: a list row (`HOVER` under the pointer and while
-/// `highlighted`, radius 4), 10 px in: a 14 px `TEXT_SECONDARY` waypoints
-/// glyph, the name (12 px medium) and, when it has tags, the first of them
-/// and how many more ([`tag_line`]) under it (11 px `TEXT_FAINT`) — one
-/// line each. One already
-/// `added` here ends in a check and "Added" (11 px `TEXT_FAINT`) and takes
-/// no tap, with no hover.
 /// A row's height, as [`technique_row`] lays it out: its 6 px padding above
 /// and below, the name's line, and the tags' line when it has tags.
 fn row_height(t: &Technique) -> f32 {
@@ -496,6 +539,34 @@ fn reveal(heights: &[f32], index: usize, offset: f32, viewport: f32) -> Option<f
     }
 }
 
+/// What the list knows of the wheel turned over it.
+#[derive(Default)]
+struct Wheel {
+    /// How far the list was scrolled at the last frame.
+    offset: f32,
+    /// [`TechniquePicker::keyed`] as the wheel was last turned.
+    turned: Option<usize>,
+}
+
+/// The row of rows `heights` tall that lies `y` down their list, or `None`
+/// over the list's padding.
+fn row_at(heights: &[f32], y: f32) -> Option<usize> {
+    let mut bottom = LIST_PADDING;
+    if y < bottom {
+        return None;
+    }
+    heights.iter().position(|height| {
+        bottom += height;
+        y < bottom
+    })
+}
+
+/// `_TechniqueRow`: a list row (`HOVER` while `highlighted`, radius 4),
+/// 10 px in: a 14 px `TEXT_SECONDARY` waypoints glyph, the name (12 px
+/// medium) and, when it has tags, the first of them and how many more
+/// ([`tag_line`]) under it (11 px `TEXT_FAINT`), one line each. One already
+/// `added` here ends in a check and "Added" (11 px `TEXT_FAINT`) and takes
+/// no tap.
 fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, Message> {
     let mut labels = column![name_tooltip(
         studio_text(t.name.as_str())
@@ -532,7 +603,7 @@ fn technique_row(t: &Technique, highlighted: bool, added: bool) -> Element<'_, M
     button(content)
         .width(Length::Fill)
         .padding([6, 10])
-        .style(move |theme, status| row_style(theme, status, highlighted))
+        .style(move |_, _| row_style(highlighted))
         .on_press_maybe((!added).then(|| Message::Pick(t.id.clone())))
         .into()
 }
@@ -595,12 +666,10 @@ const TAG_COUNT_GAP: f32 = 4.0;
 /// What a row already marked where the picked one lands says.
 pub const ADDED: &str = "Added";
 
-/// A list row's face: `HOVER` under the pointer at once, and while it is
-/// the highlighted row, radius 4.
-fn row_style(_: &iced::Theme, status: button::Status, highlighted: bool) -> button::Style {
-    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+/// A list row's face: `HOVER` while it is the highlighted row, radius 4.
+fn row_style(highlighted: bool) -> button::Style {
     button::Style {
-        background: (hovered || highlighted).then_some(Studio::HOVER.into()),
+        background: highlighted.then_some(Studio::HOVER.into()),
         text_color: Studio::TEXT_PRIMARY,
         border: iced::Border {
             radius: theme::radius::SMALL.into(),

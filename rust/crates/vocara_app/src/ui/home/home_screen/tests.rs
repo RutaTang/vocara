@@ -20,6 +20,7 @@ use super::*;
 use crate::app::library::Library;
 use crate::router::Navigation;
 use crate::ui::core::widgets::confirm_dialog::{Dialog, DialogResult};
+use crate::ui::core::widgets::fatal_open_screen::LIBRARY_UNREADABLE;
 use crate::ui::core::widgets::trouble_notice::OPEN_SETTINGS;
 use crate::ui::home::testing::{remote_applied, run_task, spawn_task, summary, FakePractices};
 use crate::ui::home::widgets::update_notice::testing as update_testing;

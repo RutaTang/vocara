@@ -24,15 +24,15 @@ use vocara_store::sync::sync_writer::SyncWriter;
 use super::*;
 
 /// One test's library: the store, and a screen's collaborators over it.
-struct Library {
+pub(super) struct Library {
     _tmp: tempfile::TempDir,
     db: Arc<AppDatabase>,
-    root: std::path::PathBuf,
-    repo: Arc<SongPracticeRepositoryDrift>,
+    pub root: std::path::PathBuf,
+    pub repo: Arc<SongPracticeRepositoryDrift>,
 }
 
 impl Library {
-    fn new() -> Library {
+    pub(super) fn new() -> Library {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let db = Arc::new(AppDatabase::open_in_memory().expect("a database"));
         let root = tmp.path().to_path_buf();
@@ -73,7 +73,13 @@ impl Library {
         (repo, fail)
     }
 
-    fn load(&self, id: &str) -> Loaded<SongPractice> {
+    /// Has the store take no write from now on.
+    pub(super) fn refuse_writes(&self) {
+        let refused = self.db.execute_batch("PRAGMA query_only = ON");
+        refused.expect("refused");
+    }
+
+    pub(super) fn load(&self, id: &str) -> Loaded<SongPractice> {
         self.repo.load_practice(id).expect("a practice")
     }
 
@@ -111,24 +117,32 @@ impl Library {
 
     /// A practice with a take of `take_ms` under a backing of `backing_ms`,
     /// each over a file of its own, persisted.
-    fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
+    pub(super) fn seed_with_backing(&self, take_ms: i64, backing_ms: i64) -> SongPractice {
+        self.seed_of_files(
+            ("take", take_ms, Vec::new()),
+            ("backing", backing_ms, Vec::new()),
+        )
+    }
+
+    /// The same, of files that hold these words, as long and with the
+    /// waveforms as given.
+    pub(super) fn seed_of_files(
+        &self,
+        take: (&str, i64, Vec<f64>),
+        backing: (&str, i64, Vec<f64>),
+    ) -> SongPractice {
         let created = self.repo.create_practice("Song").expect("created");
         let dir = self.root.join("sources");
         std::fs::create_dir_all(&dir).expect("a source folder");
-        let file = |name: &str| {
-            let path = dir.join(format!("{name}.wav"));
-            std::fs::write(&path, name.as_bytes()).expect("a source file");
-            path.to_string_lossy().into_owned()
+        let track = |kind, name, (holds, ms, peaks): (&str, i64, Vec<f64>)| {
+            let path = dir.join(format!("{holds}.wav"));
+            std::fs::write(&path, holds.as_bytes()).expect("a source file");
+            let path = path.to_string_lossy().into_owned();
+            AudioTrack::new(new_id(), kind, name, at()).with_audio(path, 0, ms, peaks)
         };
-        let mut take = AudioTrack::new(new_id(), AudioTrackKind::Vocal, "Take 1", at()).with_audio(
-            file("take"),
-            0,
-            take_ms,
-            Vec::new(),
-        );
+        let mut take = track(AudioTrackKind::Vocal, "Take 1", take);
         take.version_id = created.active_version_id.clone();
-        let backing = AudioTrack::new(new_id(), AudioTrackKind::Accompaniment, "Backing", at())
-            .with_audio(file("backing"), 0, backing_ms, Vec::new());
+        let backing = track(AudioTrackKind::Accompaniment, "Backing", backing);
         self.repo
             .save_practice(&SongPractice {
                 vocal_tracks: vec![Arc::new(take)],
@@ -142,7 +156,11 @@ impl Library {
     /// A practice with two interpretations: "Main" (active) with a take of
     /// `main_ms`, "Alt" with one of `alt_ms`, each over a file of its own,
     /// persisted. Returns it and Alt's id.
-    fn seed_two_interpretations(&self, main_ms: i64, alt_ms: i64) -> (SongPractice, String) {
+    pub(super) fn seed_two_interpretations(
+        &self,
+        main_ms: i64,
+        alt_ms: i64,
+    ) -> (SongPractice, String) {
         let created = self.repo.create_practice("Song").expect("created");
         let dir = self.root.join("sources");
         std::fs::create_dir_all(&dir).expect("a source folder");
@@ -819,7 +837,7 @@ fn reopened_after_a_move(lib: &Library, f: &Arc<RecordingFinalizer>) -> (SongPra
     (p, s)
 }
 
-fn remote(id: &str) -> vocara_store::sync::sync_engine::RemoteApplied {
+pub(super) fn remote(id: &str) -> vocara_store::sync::sync_engine::RemoteApplied {
     vocara_store::sync::sync_engine::RemoteApplied {
         rows: Vec::new(),
         practice_ids: [id.to_string()].into_iter().collect(),
@@ -873,11 +891,29 @@ fn after_a_reopen_on_a_timeline_its_row_lacks_a_lyric_edit_keeps_another_devices
 
 // --- song_practice_dispose_save_test.dart -------------------------------------------
 
-/// The store, with a gate the next save parks on (Dart's `_Parking`).
-struct Parking {
+/// The store, with a gate the next save parks on (Dart's `_Parking`), and
+/// with what happens once the next load has read it.
+pub(super) struct Parking {
     inner: Arc<SongPracticeRepositoryDrift>,
     gate: Mutex<Option<Arc<Gate>>>,
     parked: AtomicUsize,
+    after_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Parking {
+    pub(super) fn over(lib: &Library) -> Parking {
+        Parking {
+            inner: Arc::clone(&lib.repo),
+            gate: Mutex::new(None),
+            parked: AtomicUsize::new(0),
+            after_load: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn after_load(self, act: impl FnOnce() + Send + 'static) -> Parking {
+        *guard(&self.after_load) = Some(Box::new(act));
+        self
+    }
 }
 
 impl SongPracticeRepository for Parking {
@@ -894,7 +930,23 @@ impl SongPracticeRepository for Parking {
     }
 
     fn load_practice(&self, id: &str) -> vocara_store::Result<Loaded<SongPractice>> {
-        self.inner.load_practice(id)
+        let loaded = self.inner.load_practice(id);
+        if let Some(act) = guard(&self.after_load).take() {
+            act();
+        }
+        loaded
+    }
+
+    fn any_audio_here(&self, asset_ids: &[String]) -> vocara_store::Result<bool> {
+        self.inner.any_audio_here(asset_ids)
+    }
+
+    fn perhaps_altered(&self, paths: &[String]) -> vocara_store::Result<Vec<String>> {
+        self.inner.perhaps_altered(paths)
+    }
+
+    fn is_altered(&self, path: &str) -> vocara_store::Result<bool> {
+        self.inner.is_altered(path)
     }
 
     fn create_practice(&self, title: &str) -> vocara_store::Result<SongPractice> {
@@ -927,11 +979,7 @@ fn mute_then_unmute_during_one_save(leave: bool) {
     let lib = Library::new();
     let p = lib.seed(Vec::new());
     let take = p.vocal_tracks[0].id.clone();
-    let parking = Arc::new(Parking {
-        inner: Arc::clone(&lib.repo),
-        gate: Mutex::new(None),
-        parked: AtomicUsize::new(0),
-    });
+    let parking = Arc::new(Parking::over(&lib));
     let f = finalizer();
     let (_e, mut s) = lib.open(
         &p.id,
@@ -997,11 +1045,7 @@ fn a_quit_during_a_queued_practice_save_waits_for_it_to_land() {
     let lib = Library::new();
     let p = lib.seed(Vec::new());
     let take = p.vocal_tracks[0].id.clone();
-    let parking = Arc::new(Parking {
-        inner: Arc::clone(&lib.repo),
-        gate: Mutex::new(None),
-        parked: AtomicUsize::new(0),
-    });
+    let parking = Arc::new(Parking::over(&lib));
     let f = finalizer();
     let (_e, mut s) = lib.open(
         &p.id,

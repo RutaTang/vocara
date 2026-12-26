@@ -72,23 +72,25 @@ use iced::{
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::spectrogram::{AnalysisFraming, Spectrogram, LONGEST_ANALYZED};
 use vocara_model::models::voice_metrics::{
-    analyze_vibrato_live, note_label, note_of, register_score, Ltas, Register, RegisterMap,
-    RegisterOptions, Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
+    analyze_vibrato_live, note_of, register_score, Ltas, Register, RegisterMap, RegisterOptions,
+    Vibrato, VibratoOptions, VoiceMetrics, LIVE_VIBRATO_WINDOW_SEC,
 };
-use vocara_model::util::dart_num::{clamp_f64, floor_to_i64, round_to_i64};
+use vocara_model::util::dart_num::{clamp_f64, compare_f64, floor_to_i64, round_to_i64};
 use vocara_services::monitor_service::{MonitorService, MonitorState};
 use vocara_services::spectrogram_service::{NoAnalysis, ANALYZED_RATES};
 
+use super::analysis_lanes::{is_silent, SILENT_HINT};
 use super::left_panel::{draw_register_bar, register_color, split_unit};
 use super::live_spectrogram::live_spectrogram;
 use super::pitch_lane::{
-    cents_str, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of, PitchNote,
+    cents_str, longest_note_vibrato, note_vibrato_of, pitch_lane, pitch_notes_of, pitch_range_of,
+    PitchNote,
 };
 use super::vocal_tract_view::readouts::quoted_vowel;
 use crate::ui::core::theme::{self, boxed, fill, font, type_scale, Studio};
 use crate::ui::core::widgets::button::{self, button};
 use crate::ui::core::widgets::cap_label::cap_label;
-use crate::ui::core::widgets::controls::{labelled, meter_color};
+use crate::ui::core::widgets::controls::{choice_label, labelled, meter_color};
 use crate::ui::core::widgets::fading_scrollbar::{scrollable, Fading};
 use crate::ui::core::widgets::gesture::{pointer, DRAG_SLOP};
 use crate::ui::core::widgets::keyed::keyed;
@@ -185,8 +187,9 @@ const DATA_LINE: Color = Color::from_rgb8(0xC4, 0xC4, 0xCE);
 /// rounded well's corners show: see [`RoundedCorners`].
 pub const BACKDROP: Color = super::bottom_dock::CONTENT_BACKGROUND;
 
-/// The hint of a take-based tab with no recorded take selected.
-pub const SELECT_TAKE_HINT: &str = "Select a recorded take to analyze.";
+/// The hint of a take-based tab with no take selected: in a new song there
+/// is none to select.
+pub const SELECT_TAKE_HINT: &str = "Record or select a take to analyze it.";
 
 /// The hint (with a spinner) while the half of the analysis a tab reads is
 /// computing.
@@ -203,7 +206,7 @@ pub const LIVE_HINT: &str = "Switch to Live to watch your voice as you sing.";
 /// (none is made of it); under it, on a tab that shows the mic too
 /// (`live`), that the tab does, as of an empty take. The Summary said "Backing
 /// track has no voice analysis.", the Vocal tract "No take selected", the
-/// others "Select a recorded take to analyze.".
+/// others "Select a recorded take to analyze." ([`SELECT_TAKE_HINT`]).
 pub fn backing_selected(live: bool) -> String {
     if live {
         format!("{BACKING_HINT}\n{LIVE_HINT}")
@@ -262,6 +265,30 @@ pub fn nothing_to_show(track: &AudioTrack, why: Option<NoAnalysis>, live: bool) 
     } else {
         why
     }
+}
+
+/// What a tab says of a take that was analyzed and has nothing sung in it
+/// to show. Each said what to sing "to see your dynamics", "to map your
+/// range": in front of a recording, an order to sing at it.
+pub const NOTHING_SUNG_HINT: &str = "No singing found in this recording.";
+
+/// What every view says of a take with nothing in it to show, whose
+/// analysis is `m`: that it is silent, as its Loudness lane does, or that
+/// there is no singing in it. Said of a silent take, the second left a
+/// singer looking for what was wrong with their singing, not with their
+/// microphone.
+pub fn nothing_sung_in(m: &Arc<VoiceMetrics>) -> &'static str {
+    if is_silent(m) {
+        SILENT_HINT
+    } else {
+        NOTHING_SUNG_HINT
+    }
+}
+
+/// What `said` says of a take ([`nothing_sung_in`]) on a tab that shows the
+/// mic too, and that it does.
+fn or_live(said: &str) -> String {
+    format!("{said}\n{LIVE_HINT}")
 }
 
 /// What the voiceprint tabs ask their host to do.
@@ -494,6 +521,7 @@ pub fn playhead_vibrato(
 // ------------------------------------------------------------- the guards
 
 /// Hint/loading guard for take-based tabs that need the take's spectrogram.
+/// That of a silent take was an empty plot, without a word.
 fn with_spectrogram<'a>(
     src: &dyn AnalysisSource,
     build: impl FnOnce(Arc<Spectrogram>, Option<Arc<VoiceMetrics>>) -> Element<'a, Message>,
@@ -509,7 +537,10 @@ fn with_spectrogram<'a>(
     let Some(spec) = src.selected_spectrogram() else {
         return studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into();
     };
-    build(spec, src.selected_metrics())
+    match src.selected_metrics() {
+        Some(m) if is_silent(&m) => studio_hint(or_live(SILENT_HINT)).into(),
+        metrics => build(spec, metrics),
+    }
 }
 
 /// Hint/loading guard for take-based tabs that need voice metrics.
@@ -526,6 +557,10 @@ fn with_metrics<'a>(
         return studio_hint(ANALYZING_HINT).spinner(true).into();
     }
     match src.selected_metrics() {
+        // Every tab of a silent take was an empty plot and a row of dashes.
+        Some(m) if m.frames > 0 && !(0..m.frames).any(|fr| m.is_voiced(fr)) => {
+            studio_hint(or_live(nothing_sung_in(&m))).into()
+        }
         Some(m) if m.frames > 0 => build(m, track),
         _ => studio_hint(nothing_to_show(&track, src.no_analysis(), true)).into(),
     }
@@ -606,18 +641,21 @@ pub fn power_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
             &spec,
             metrics.as_deref(),
         );
-        let strip = SpectrumStrip {
-            column,
-            bin_hz: spec.bin_hz(),
-            max_hz: spec.max_hz,
-            formants,
-            min_ceil_db: None,
+        let legend = spectrum_legend(&formants);
+        // Past the end of the take, or before it: an empty plot too.
+        let body = if column.is_empty() {
+            axis_well_hint(FIND_TAKE_HINT)
+        } else {
+            spectrum_strip(SpectrumStrip {
+                column,
+                bin_hz: spec.bin_hz(),
+                max_hz: spec.max_hz,
+                formants,
+                min_ceil_db: None,
+            })
         };
         padded(
-            column![
-                tab_header("Power spectrum", Some(spectrum_legend(&strip.formants))),
-                spectrum_strip(strip),
-            ],
+            column![tab_header("Power spectrum", Some(legend)), body],
             TAB_PADDING,
         )
     })
@@ -779,7 +817,7 @@ pub fn ltas_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
         }
         match src.selected_ltas() {
             Some(ltas) if ltas.has_data() => ltas_body(&ltas, false),
-            _ => studio_hint("Sing a passage to see your average spectrum.").into(),
+            _ => studio_hint(or_live(NOTHING_SUNG_HINT)).into(),
         }
     })
 }
@@ -843,6 +881,20 @@ fn ltas_body<'a>(ltas: &Ltas, live: bool) -> Element<'a, Message> {
     .into()
 }
 
+/// The Vibrato tab with the playhead on no note long enough to measure, in a
+/// take that has one. It read "Hold a sustained note on the playhead": an
+/// order to sing, where the playhead is what is to move.
+pub const FIND_HELD_NOTE_HINT: &str =
+    "Move the playhead to a note held for a second or longer to measure its vibrato.";
+
+/// The Vibrato tab of a take with no note long enough to measure, where
+/// there is nowhere to move the playhead to.
+pub const NO_NOTE_HELD_HINT: &str = "Vibrato is measured on notes held for a second or longer. \
+                                     This recording has none.";
+
+/// The Vibrato tab on Live before the mic has heard a note long enough.
+const LIVE_VIBRATO_HINT: &str = "Sing and hold a note to measure its vibrato.";
+
 /// `VibratoTab`: the vibrato of the note under the playhead (take), or of
 /// the trailing live window.
 pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
@@ -856,11 +908,7 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
                 VibratoOptions::default(),
             )
         };
-        return vibrato_body(
-            Some(Arc::new(v)),
-            true,
-            "Hold a sustained note into the mic to measure its vibrato.",
-        );
+        return vibrato_body(Some(Arc::new(v)), true, LIVE_VIBRATO_HINT);
     }
     with_metrics(src, |m, _| {
         let v = playhead_vibrato(
@@ -869,11 +917,11 @@ pub fn vibrato_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
             src.analysis_start_ms(),
             &m,
         );
-        vibrato_body(
-            v,
-            false,
-            "Hold a sustained note on the playhead to measure its vibrato.",
-        )
+        let hint = match longest_note_vibrato(&m) {
+            Some(_) => FIND_HELD_NOTE_HINT,
+            None => NO_NOTE_HELD_HINT,
+        };
+        vibrato_body(v, false, hint)
     })
 }
 
@@ -965,16 +1013,12 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     with_metrics(src, |m, _| {
         let reg = match src.selected_register() {
             Some(reg) if reg.has_data() => reg,
-            _ => return studio_hint("Sing a passage to map your registers.").into(),
+            _ => return studio_hint(or_live(nothing_sung_in(&m))).into(),
         };
         let range = pitch_range_of(&m);
         let span_ms = src.analysis_duration_ms();
         let start_ms = src.analysis_start_ms();
-        let swatches = register_legend(
-            round_to_i64(reg.chest_pct),
-            round_to_i64(reg.mix_pct),
-            round_to_i64(reg.head_pct),
-        );
+        let swatches = register_legend(register_shares(&reg));
         let map = stack![
             canvas_widget(RegisterMapPainter {
                 metrics: Arc::clone(&m),
@@ -998,9 +1042,30 @@ pub fn register_tab<'a>(src: &'a dyn AnalysisSource) -> Element<'a, Message> {
     })
 }
 
+/// The chest, mix and head shares of `reg` in whole percents, as every view
+/// reads them ([`whole_shares`]).
+pub fn register_shares(reg: &RegisterMap) -> [i64; 3] {
+    whole_shares([reg.chest_pct, reg.mix_pct, reg.head_pct])
+}
+
+/// `shares` of a whole, in percent, as whole numbers that add up to it: each
+/// rounded down, then what is missing given to those that lost the most.
+/// Each rounded by itself, three thirds read 33% each, 99 in all.
+pub fn whole_shares(shares: [f64; 3]) -> [i64; 3] {
+    let mut whole = shares.map(floor_to_i64);
+    let missing = round_to_i64(shares.iter().sum()) - whole.iter().sum::<i64>();
+    let lost = |i: &usize| shares[*i] - shares[*i].floor();
+    let mut most_first = [0, 1, 2];
+    most_first.sort_by(|a, b| compare_f64(lost(b), lost(a)));
+    for i in most_first.into_iter().take(missing.max(0) as usize) {
+        whole[i] += 1;
+    }
+    whole
+}
+
 /// The chest / mix / head key: a swatch and its share each, in the
 /// register colours.
-fn register_legend<'a>(chest: i64, mix: i64, head: i64) -> Element<'a, Message> {
+fn register_legend<'a>([chest, mix, head]: [i64; 3]) -> Element<'a, Message> {
     legend(vec![
         (
             Swatch::Dot(register_color(Register::Chest)),
@@ -1056,16 +1121,7 @@ fn toggle_segment<'a>(
     if live_dot {
         face = face.push(dot(Studio::RECORD, 6.0));
     }
-    face = face.push(
-        studio_text(label)
-            .size(theme::type_scale::LABEL)
-            .line_height(Pixels(theme::type_scale::LINE))
-            .font(if selected {
-                font::MEDIUM
-            } else {
-                font::REGULAR
-            }),
-    );
+    face = face.push(choice_label(label, type_scale::LABEL, selected));
     button(container(face).center_y(Length::Fill))
         .padding(Padding::from([0, 9]))
         .height(SOURCE_TOGGLE_HEIGHT - 4.0)
@@ -1415,14 +1471,14 @@ fn live_register_panel<'a>(m: &MonitorState) -> Element<'a, Message> {
             TAB_PADDING,
         );
     }
-    let pct = |n: usize| round_to_i64(n as f64 * inv);
+    let pct = |n: usize| n as f64 * inv;
     let swatches = row![
         live_dot(),
-        register_legend(
+        register_legend(whole_shares([
             pct(m.register_chest()),
             pct(m.register_mix()),
             pct(m.register_head()),
-        ),
+        ])),
     ]
     .spacing(14)
     .align_y(Vertical::Center);
@@ -1494,7 +1550,7 @@ fn register_meter<'a>(score: f64) -> Element<'a, Message> {
 fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
     let content: Element<'a, Message> = match note_of(m.tuner_f0()) {
         None => center(
-            text("Sing a sustained note to tune…")
+            text(PITCH_LIVE_HINT)
                 .size(type_scale::BODY)
                 .color(Studio::TEXT_FAINT),
         )
@@ -1520,7 +1576,7 @@ fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
                     .height(Length::Fill),
                 container(
                     // As the pitch lane reads a note: signed by the whole
-                    // cents shown, so just flat of a note reads "+0¢", not
+                    // cents shown, so just flat of a note reads "0¢", not
                     // "−0¢".
                     studio_text(cents_str(cents))
                         .size(type_scale::READOUT)
@@ -1697,7 +1753,9 @@ fn f0_chip<'a>(hz: f64) -> Element<'a, Message> {
     )
     .swatch(Swatch::Dot(F0_COLOR));
     if has {
-        r = r.sub(note_label(hz));
+        // Its cents as the pitch lane reads a note's.
+        let note = note_of(hz).map(|n| format!("{} {}", n.name, cents_str(n.cents)));
+        r = r.sub(note.unwrap_or_else(|| "—".to_string()));
     }
     with_tip(readout(r), F0_TIP)
 }
@@ -1826,7 +1884,11 @@ fn axis_well_hint<'a>(hint: &'static str) -> Element<'a, Message> {
         .into()
 }
 
+/// The Power tab with the playhead outside the take.
+pub const FIND_TAKE_HINT: &str = "Move the playhead into the take to see its spectrum there.";
+
 /// The live tabs' words while the mic has given them nothing yet.
+pub const PITCH_LIVE_HINT: &str = "Sing and hold a note to see how in tune it is.";
 pub const POWER_LIVE_HINT: &str = "Sing into the mic to see your power spectrum.";
 /// Timbre on Live: its numbers are the mic's; its curves are a take's. It
 /// said only that the curves were for recorded takes, under an empty take's

@@ -130,7 +130,9 @@ comments) and the files named below; `LICENSE` is the upstream project's
   shown, a take's name stood on the next one's strip, and on a canvas, whose
   room has no end, a debug build panicked. Nor is it laid out in more than
   its room for a space that ends one of its lines and has none there
-  (`words_width`): that moved all of its lines past its right end. The app's
+  (`words_width`): that moved all of its lines past its right end. And a
+  single line that ends with a space keeps its alignment, which upstream
+  clears, so that it is aligned by its words (cosmic-text, below). The app's
   tests of it are in `ui/right_to_left.rs`.
   The caret and the selection of `src/text/editor.rs`, and of the app's
   one-line fields, stand where the letters of a line are drawn that is read
@@ -245,14 +247,16 @@ comments) and the files named below; `LICENSE` is the upstream project's
   first of its letters at its right end, where they are read from the right:
   upstream takes them from the left, the two of that "لا" the other way
   round. A cursor also says which side of its letters its caret is drawn at
-  (`Cursor::drawn`, `src/cursor.rs`), which a click names: at the edge of a
-  word that reads the other way than its row, one place of the text is in
-  two of the row, and a click past "baby" alone in a row of a Hebrew
-  paragraph drew the caret at the other side of the word. So did `Home`,
-  `End`, the moves to the text's start and end, and `Motion::Up` and `Down`
-  past a row's side (`letters::row_end_drawn`). After spaces that a full row
-  has no room for, and does not show, the caret is at the row's end
-  (`letters::caret`), not at the far side of such a last word. And a drag
+  (`Cursor::drawn`, `src/cursor.rs`), which a click and `Motion::Up` and
+  `Down` name: at the edge of a word that reads the other way than its row,
+  one place of the text is in two of the row, and a click past "baby" alone
+  in a row of a Hebrew paragraph drew the caret at the other side of the
+  word. A caret that any other move or an edit put there is drawn as Chrome
+  draws every one (`letters::caret`): at the row's start and end there, and
+  elsewhere beside the letter that reads as the line does. It was where the
+  letter before it ends, so "!" typed after "Hello שיר" and deleted again
+  left it at the other side of the word. After spaces that a full row has no
+  room for, and does not show, the caret is at the row's end. And a drag
   (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
   the two places of the text it stands for, as Chrome does
   (`letters::dragged`): while its other end is in the word, for that side of
@@ -282,7 +286,13 @@ comments) and the files named below; `LICENSE` is the upstream project's
   (`ShapeLine::set_spaces_at_the_end`, `src/shape.rs`), as Unicode has them
   (UAX #9, L1): upstream leaves them in the run of the last word, so in one
   that reads the other way than the paragraph the space was at the line's
-  margin and its words beside that.
+  margin and its words beside that. And a line is centered, or held to a
+  margin, by its words, as in a browser: upstream counts those spaces.
+  A wrapped line starts with a word, as in a browser: of the spaces before it
+  that the line above has no room for, no line shows any (`src/shape.rs`,
+  marked). Upstream leaves out two of them, or one after a word longer than
+  its line that is not broken, and begins the line with the next, or gives
+  the rest a line of their own.
   A line with a character that ends a paragraph but no line here (U+2029,
   U+0085, U+001C to U+001E) reads as one paragraph, the way it starts, and a
   row of a number nested as deep as Unicode lets it is laid out: upstream

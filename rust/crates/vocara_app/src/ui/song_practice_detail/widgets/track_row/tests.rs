@@ -1299,6 +1299,62 @@ fn the_row_draws_everything_it_can_show() {
     ui.snapshot(&app_theme()).expect("it draws");
 }
 
+// One the store had no waveform for read "Analyzing…" for good.
+#[test]
+fn a_clip_without_its_file_says_so_whatever_its_length_and_waveform() {
+    use crate::ui::core::widgets::material_tooltip::testing::tip_fades_in;
+    fn missing(track: &AudioTrack) -> TrackRow<'_, Message> {
+        row_of(track).missing_clips(vec!["t1-c0".into()])
+    }
+    for peaks in [vec![0.5; 100], Vec::new()] {
+        let track = take("t1", 5000, peaks);
+        let mut ui = sim(missing(&track));
+        assert!(ui.find(MISSING_FILE).is_ok());
+        assert!(ui.find("Analyzing…").is_err());
+    }
+    // Whole in a tooltip where the clip has no room for the words.
+    for (length_ms, tip) in [(5000, false), (400, true)] {
+        let track = &take("t1", length_ms, vec![0.5; 100]);
+        let at = clip_center(0, length_ms);
+        let shown = tip_fades_in(WINDOW, at, || Element::from(missing(track)));
+        assert_eq!(shown, tip, "{length_ms} ms");
+    }
+}
+
+// Two dots stood for the name: all that fitted of its ellipsis.
+#[test]
+fn a_clip_too_narrow_for_its_name_shows_none_of_it() {
+    crate::ui::core::theme::font::install();
+    let (color, name) = (Color::BLACK, Color::WHITE);
+    let lit = |width: f32| {
+        let size = Size::new(width, clip::HEADER_HEIGHT);
+        let frame = LiveUi::new(size).snapshot(region_header("Take 1", width, color, name));
+        (0..clip::HEADER_HEIGHT as usize)
+            .any(|y| (0..width as usize).any(|x| frame.pixel(x, y)[0] > 100))
+    };
+    assert!(lit(60.0) && lit(30.0));
+    assert!(!lit(10.0) && !lit(16.0));
+}
+
+// Its lane was blank.
+#[test]
+fn an_empty_takes_lane_says_that_it_has_no_audio_until_it_is_sung_into() {
+    crate::ui::core::theme::font::install();
+    let empty = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", created());
+    let says = |row: TrackRow<'_, Message>| sim(row).find(NO_AUDIO_HINT).is_ok();
+    assert!(says(row_of(&empty)));
+    assert!(!says(row_of(&empty).recording(&[0.5; 4], 0)), "sung into");
+    assert!(!says(row_of(&take("t1", 1000, vec![0.5]))));
+    // The playhead, in the middle of the lane, does not cross the words.
+    let row = track_row(&empty, "Take 1", VIEWPORT_MS, VIEWPORT_MS / 2, |m| m);
+    let frame = LiveUi::new(Size::new(WINDOW.width, TRACK_ROW_HEIGHT)).snapshot(row);
+    let x = (TRACK_HEADER_W + LANE_W / 2.0) as usize;
+    let lit = |y: f32| frame.pixel(x, y as usize)[..3].iter().all(|&c| c > 200);
+    assert!(lit(4.0) && lit(TRACK_ROW_HEIGHT - 6.0));
+    let words = TRACK_ROW_HEIGHT / 2.0;
+    assert!(!lit(words - 9.0) && !lit(words + 9.0));
+}
+
 // ------------------------------------------------------- reordering
 
 /// Two frames, the first `held` from now: what is held so long is in them.

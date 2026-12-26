@@ -174,6 +174,7 @@ pub(super) struct MemRepo {
 struct RepoState {
     stored: Option<SongPractice>,
     saves: usize,
+    loads: usize,
     /// When set, saves park on it.
     save_gate: Option<Arc<Gate>>,
     /// Every save fails.
@@ -228,7 +229,8 @@ impl SongPracticeRepository for MemRepo {
     }
 
     fn load_practice(&self, _id: &str) -> vocara_store::Result<Loaded<SongPractice>> {
-        let s = self.s();
+        let mut s = self.s();
+        s.loads += 1;
         if s.unreadable {
             return Err(store_error("unreadable"));
         }
@@ -666,6 +668,7 @@ struct GraphBindings {
 struct GraphState {
     buses: i32,
     staging: usize,
+    syncs: usize,
     /// The device events waiting to be claimed.
     events: u32,
     /// What the takes' compressors are said to take off (dB).
@@ -725,6 +728,14 @@ impl EngineBindings for GraphBindings {
         Ok(())
     }
 
+    fn start_monitor(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn stop_monitor(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
     fn input_stream_state(&self) -> u64 {
         0
     }
@@ -777,7 +788,9 @@ impl EngineBindings for GraphBindings {
     }
 
     fn tracks_begin(&self) -> Result<(), EngineError> {
-        guard(&self.s).staging = 0;
+        let mut s = guard(&self.s);
+        s.staging = 0;
+        s.syncs += 1;
         Ok(())
     }
 
@@ -1439,6 +1452,7 @@ impl Harness {
             }),
             // No wait: the timing is the screen's timer's.
             Effect::SaveRetry { .. } => self.spawn(|| Message::SaveRetry),
+            Effect::LookAtFiles { .. } => self.spawn(|| Message::LookAtFiles),
             Effect::MonitorMicPermission => self.spawn(|| Message::MonitorPermission(true)),
             Effect::InterpretationsCleanUp(op, run) => {
                 self.spawn(move || Message::CleanedUp(op, run.run()));
@@ -1835,6 +1849,30 @@ fn a_rows_loop_band_draws_over_what_the_row_draws_in_layers() {
         "the edge over the box"
     );
     assert_eq!(looped.pixel(outside, 30), plain.pixel(outside, 30));
+}
+
+// The timeline's scrollbar lies over the last 12 px of the lanes: it covered
+// the end of "New bus", and took a press there.
+#[test]
+fn a_section_rows_controls_end_before_the_scrollbar() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::SCROLLBAR_ROOM;
+    crate::ui::core::theme::font::install();
+    let width = 600.0;
+    let playhead = view::SectionPlayhead {
+        position_ms: 0,
+        span_ms: 10_000,
+        view_start_ms: 0,
+        loop_range: None,
+    };
+    for header in [view::buses_header, |at| view::backing_header(false, at)] {
+        let mut ui = LiveUi::new(Size::new(width, view::SECTION_ROW_HEIGHT));
+        let frame = ui.snapshot(header(playhead));
+        // Above the line under the row.
+        let drawn = |x: &usize| (0..28).any(|y| frame.pixel(*x, y) != frame.pixel(599, 0));
+        let end = (0..600).rev().find(drawn).expect("the controls");
+        assert!(end as f32 <= width - SCROLLBAR_ROOM, "they end at {end}");
+        assert!(end as f32 > width - 30.0, "they end at {end}");
+    }
 }
 
 // The playhead and the loop's edges ran through a section row's controls
@@ -2265,7 +2303,7 @@ fn a_take_with_no_analysis_says_why_in_every_tab_and_lane() {
         ),
         (
             NoAnalysis::SampleRate,
-            "Only takes of 8 to 96 kHz are analyzed.",
+            "Only takes of 8 to 384 kHz are analyzed.",
         ),
         (
             NoAnalysis::Unreadable,
@@ -4155,6 +4193,132 @@ fn a_technique_already_marked_at_the_playhead_is_not_added_twice() {
     assert_eq!(h.track("t1").technique_markers.len(), 2);
 }
 
+// A technique added from the header of a take that was not selected changed
+// nothing on the page: it looked as if it had failed. The take is selected
+// now, as its menu selects it, so that the Techniques tab lists its own; and
+// where neither the tab nor the take's lane shows them, a snack bar says it.
+#[test]
+fn adding_a_technique_from_a_header_shows_that_it_was_added() {
+    let open = || {
+        Harness::open(Setup {
+            practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+            techniques: vec![Technique::new("T1", "Twang", at(), at())],
+            ..Setup::default()
+        })
+    };
+    let add = |h: &mut Harness| {
+        h.at_ms(2000);
+        h.send(Message::Row {
+            track_id: "t2".into(),
+            message: track_row::Message::AddTechnique,
+        });
+        h.settle();
+        h.click("Twang");
+        h.settle();
+        assert_eq!(h.track("t2").technique_markers.len(), 1);
+        assert_eq!(h.vm().selected_track_id(), Some("t2"));
+    };
+    let tab = |tab| Message::Lyrics(lyrics_panel::Message::SetRightTab(tab));
+
+    // On another tab: said, and the tab counts it.
+    let mut h = open();
+    assert_ne!(h.vm().selected_track_id(), Some("t2"));
+    add(&mut h);
+    assert_eq!(
+        h.screen.snack(),
+        Some("Added \u{201c}Twang\u{201d} at 0:02.")
+    );
+
+    // Its list shows it.
+    let mut h = open();
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    assert!(!h.shows("Twang"));
+    add(&mut h);
+    assert!(h.shows("Twang"));
+    assert_eq!(h.screen.snack(), None);
+
+    // That list folded away: said.
+    let mut h = open();
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    h.send(Message::Lyrics(lyrics_panel::Message::ToggleLyricsPanel));
+    add(&mut h);
+    assert!(h.screen.snack().is_some());
+
+    // Its lane shows it, folded out and not.
+    for folded_out in [true, false] {
+        let mut h = open();
+        h.send(Message::Lanes {
+            track_id: "t2".into(),
+            message: analysis_lanes::Message::ToggleLane {
+                track_id: "t2".into(),
+                lane: AnalysisLane::Technique,
+            },
+        });
+        if folded_out {
+            h.send(Message::Row {
+                track_id: "t2".into(),
+                message: track_row::Message::ToggleExpand,
+            });
+        }
+        add(&mut h);
+        assert_eq!(h.screen.snack().is_none(), folded_out);
+    }
+}
+
+// The note button beside it selects the take too: the Notes tab listed
+// another take's notes, without the one just added.
+#[test]
+fn a_note_added_from_a_header_is_in_the_list_of_its_take() {
+    let mut h = Harness::open(Setup {
+        practice: practice(vec![take("t1", "Take 1"), take("t2", "Take 2")]),
+        ..Setup::default()
+    });
+    h.send(Message::Row {
+        track_id: "t2".into(),
+        message: track_row::Message::AddNote,
+    });
+    assert!(h.screen.note_editor().is_some());
+    assert_eq!(h.vm().selected_track_id(), Some("t2"));
+}
+
+// With a bus selected Notes listed every take's notes, and Techniques told
+// the singer to select a take: each lists every take's now.
+#[test]
+fn with_a_bus_selected_notes_and_techniques_both_list_every_takes() {
+    let marked = |id: &str, name: &str, technique: &str, position_ms| AudioTrack {
+        technique_markers: vec![TechniqueMarker {
+            id: format!("{id}-m"),
+            position_ms,
+            end_ms: None,
+            technique_id: String::new(),
+            technique_name: technique.into(),
+            created_at: at(),
+            updated_at: at(),
+        }],
+        ..take(id, name)
+    };
+    let mut song = practice(vec![
+        marked("t1", "Take 1", "Twang", 800),
+        marked("t2", "Take 2", "Belt", 400),
+    ]);
+    song.fx_buses = vec![Arc::new(FxBus::new("b1", "Bus 1", TrackFx::flat()))];
+    let mut h = Harness::open(Setup {
+        practice: song,
+        ..Setup::default()
+    });
+    let tab = |tab| Message::Lyrics(lyrics_panel::Message::SetRightTab(tab));
+    h.send(Message::SelectBus("b1".into()));
+    h.send(tab(lyrics_panel::RightTab::Notes));
+    assert!(h.shows("All notes"));
+    h.send(tab(lyrics_panel::RightTab::Techniques));
+    assert!(h.shows("All techniques") && h.shows("Twang") && h.shows("Belt"));
+    // One tapped opens its take, at its time.
+    h.click("Twang");
+    assert_eq!(h.vm().selected_track_id(), Some("t1"));
+    assert_eq!(h.vm().position(), Duration::from_millis(800));
+    assert!(!h.shows("All techniques") && !h.shows("Belt"));
+}
+
 // A technique renamed in the library left its markers on the old name, and
 // one deleted left them reading like a newer technique of that name: a
 // marker reads its technique's name now, and one whose technique was
@@ -5899,6 +6063,34 @@ fn a_second_back_while_the_take_lands_leaves_the_page_once() {
     assert_eq!(h.repo.stored().vocal_tracks.len(), 2, "the take landed");
 }
 
+// What waits for the page to be quiet: `FinishedAnalyses::set_sounding`.
+#[test]
+fn the_page_sounds_as_a_take_starts_and_until_it_has_landed_and_as_it_plays() {
+    let ready = Gate::new();
+    let (mut h, _mic) = take_flow(Some(&ready), ok_analyze());
+    let press = |h: &mut Harness, button| h.send(Message::Transport(button));
+    assert!(!h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::StartRecording);
+    h.pump_until(|h| h.vm().recording().is_starting_take());
+    assert!(h.screen.sounds(), "the microphone opens");
+    ready.open();
+    h.pump_until(|h| h.vm().is_recording());
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::StopRecording);
+    h.settle();
+    assert!(!h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::TogglePlay);
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::TogglePlay);
+    assert!(!h.screen.sounds());
+    // The singer hears themselves, with nothing else on.
+    press(&mut h, detail_transport_bar::Message::ToggleInputMonitor);
+    h.pump_until(|h| h.vm().recording().input_monitor_enabled());
+    assert!(h.screen.sounds());
+    press(&mut h, detail_transport_bar::Message::ToggleInputMonitor);
+    assert!(!h.screen.sounds());
+}
+
 /// [t], its first clip without its audio file.
 fn without_audio(mut t: AudioTrack) -> Arc<AudioTrack> {
     t.clips[0].audio_file_path = format!("asset://{}", t.id);
@@ -5961,6 +6153,118 @@ fn a_take_says_once_that_the_backing_it_is_sung_to_has_no_audio_file() {
     sing(&mut h);
     h.send(Message::DeviceWatchTick);
     assert_eq!(h.screen.snack(), None);
+}
+
+/// A page whose backing has a file, which `change` does something to just
+/// before REC starts a take over it.
+fn sung_to_a_file(change: impl FnOnce(&std::path::Path)) -> (Harness, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("backing.wav");
+    std::fs::write(&file, "audio").expect("the backing's file");
+    let mut backing = backing();
+    backing.clips[0].audio_file_path = file.to_string_lossy().into_owned();
+    let analyze = Arc::new(|_: &str| {
+        Ok(WaveformResult {
+            peaks: vec![0.5; 4],
+            duration_ms: 1000,
+        })
+    });
+    let (mut setup, mic) = take_flow_setup(None, analyze);
+    setup.practice.accompaniment = Some(Arc::new(backing));
+    let mut h = Harness::open(setup);
+    mic.wire_quit(h.vm().recording().quit_hook());
+    h.settle();
+    change(&file);
+    sing(&mut h);
+    (h, dir)
+}
+
+/// How often the song was read, and what plays built: as often over a file
+/// that nobody touched, if nothing was done to the take.
+fn reads_and_syncs(h: &Harness) -> (usize, usize) {
+    (h.repo.s().loads, guard(&h.graph.s).syncs)
+}
+
+// Moved away just before REC: it was said once the take had landed, sung to
+// silence.
+#[test]
+fn a_take_says_that_the_backing_it_is_sung_to_has_gone() {
+    let (mut h, _dir) = sung_to_a_file(|file| std::fs::remove_file(file).expect("removed"));
+    let before = reads_and_syncs(&sung_to_a_file(|_| {}).0);
+    let shown = h.vm().practice().cloned();
+    h.send(Message::DeviceWatchTick);
+    let said = "The audio file of the backing track is missing.";
+    assert_eq!(h.screen.snack(), Some(said));
+    h.send(Message::DeviceWatchTick);
+    h.settle();
+    // The song is read again for it after the take, and not under it.
+    assert!(h.vm().is_recording(), "the take goes on");
+    assert_eq!(reads_and_syncs(&h), before);
+    assert_eq!(h.vm().practice().cloned(), shown);
+
+    next_snack(&mut h);
+    let stop = detail_transport_bar::Message::StopRecording;
+    h.send(Message::Transport(stop));
+    h.settle();
+    assert_eq!(reads_and_syncs(&h).0, before.0 + 1);
+    assert_eq!(h.vm().practice().expect("it").vocal_tracks.len(), 2);
+    assert_eq!(h.screen.snack(), None, "and not said again");
+}
+
+// Its clip looked as it does with its file: only the take selected said so,
+// in the dock.
+#[test]
+fn a_clip_says_that_its_file_is_missing_while_it_is() {
+    let mut setup = Setup::default();
+    setup.practice.vocal_tracks = vec![without_audio(take("t1", "Take 1"))];
+    let h = Harness::open(setup);
+    assert!(h.shows(track_row::MISSING_FILE));
+    // As the inspector does.
+    let of = h.vm().practice().and_then(|p| p.active_version());
+    let take = h.vm().selected_track().expect("a take");
+    let says = left_panel::take_subtitle(&take, of.map(|v| v.name.as_str()), true);
+    assert!(h.shows(&says), "{says}");
+
+    let (mut h, dir) = sung_to_a_file(|_| {});
+    let (file, aside) = (dir.path().join("backing.wav"), dir.path().join("aside"));
+    for round in 0..2 {
+        assert!(!h.shows(track_row::MISSING_FILE), "{round}: it is there");
+        // While a take records, over which the song is not read again.
+        std::fs::rename(&file, &aside).expect("moved away");
+        h.send(Message::LookAtFiles);
+        h.settle();
+        assert!(h.shows(track_row::MISSING_FILE), "{round}: it went");
+        std::fs::rename(&aside, &file).expect("put back");
+        h.send(Message::LookAtFiles);
+        h.settle();
+    }
+    assert!(!h.shows(track_row::MISSING_FILE), "it is back");
+}
+
+// What a take is sung to is not built anew under it.
+#[test]
+fn a_backing_replaced_as_a_take_starts_is_taken_in_after_it() {
+    let other = |file: &std::path::Path| std::fs::write(file, "another").expect("written");
+    let (mut h, _dir) = sung_to_a_file(other);
+    let before = reads_and_syncs(&sung_to_a_file(|_| {}).0);
+    let drawn = |h: &Harness| {
+        let backing = h.vm().practice().and_then(|p| p.accompaniment.clone());
+        !backing.expect("the backing").clips[0]
+            .waveform_peaks
+            .is_empty()
+    };
+    for _ in 0..2 {
+        h.send(Message::DeviceWatchTick);
+        h.send(Message::LookAtFiles);
+        h.settle();
+    }
+    assert!(h.vm().is_recording());
+    assert_eq!(h.screen.snack(), None, "nothing is missing");
+    assert_eq!((reads_and_syncs(&h), drawn(&h)), (before, false));
+    let stop = detail_transport_bar::Message::StopRecording;
+    h.send(Message::Transport(stop));
+    h.settle();
+    assert!(drawn(&h), "as it is now");
 }
 
 #[test]

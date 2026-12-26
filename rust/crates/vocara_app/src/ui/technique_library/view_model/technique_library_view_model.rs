@@ -34,6 +34,7 @@ use vocara_services::technique_media_service::TechniqueMediaFiles;
 use vocara_store::repositories::TechniqueRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
+use crate::ui::core::widgets::fatal_open_screen::list_failure;
 use crate::util::command::{Command, Command0, Command1, Outcome, Run};
 use crate::util::{run_caught, ActionError};
 
@@ -332,7 +333,7 @@ impl TechniqueLibraryViewModel {
         let mut vm = Self {
             media,
             repository,
-            load: Command0::new(move || list.list_techniques().map_err(|e| e.to_string())),
+            load: Command0::new(move || list.list_techniques().map_err(|e| list_failure(&e))),
             create_technique: Command1::new(move |name: String| {
                 let now = DateTime::now();
                 let trimmed = one_line(&name);

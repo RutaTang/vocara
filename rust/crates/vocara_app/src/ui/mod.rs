@@ -90,6 +90,12 @@ pub trait Screen {
         Update::none()
     }
 
+    /// Whether anything plays on the page, or is recorded: work that can wait
+    /// does (see `FinishedAnalyses::set_sounding`).
+    fn sounds(&self) -> bool {
+        false
+    }
+
     /// The text typed on the page and neither saved nor being saved, and
     /// the long work it does, which go with the page: asked about before
     /// anything drops it (a Back, a quit). Empty when there is nothing to

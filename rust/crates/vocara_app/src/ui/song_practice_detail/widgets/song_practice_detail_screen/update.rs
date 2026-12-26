@@ -258,6 +258,10 @@ impl SongPracticeDetailScreen {
                     self.read_technique_names(&mut step);
                 }
             }
+            Message::WindowFocused => {
+                let fx = self.vm.look_at_files();
+                self.absorb(fx, &mut step);
+            }
             Message::SnackExpired(seq) => self.snacks.expired(seq, snack::now()),
             Message::SnackSwiped(seq) => self.snacks.swiped(seq, snack::now()),
             Message::Done => {}
@@ -288,6 +292,7 @@ impl SongPracticeDetailScreen {
             Message::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Message::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
             Message::SaveRetry => self.vm.save_retry_due(),
+            Message::LookAtFiles => self.vm.look_at_files(),
             Message::MonitorPermission(granted) => self.vm.monitor_permission_answered(granted),
             Message::CleanedUp(op, outcome) => self.vm.interpretations_cleaned_up(op, outcome),
             _ => return,
@@ -611,11 +616,7 @@ impl SongPracticeDetailScreen {
             }
             track_row::Message::Rename => return self.rename_track(id, step),
             track_row::Message::ContextMenu => {
-                // A clip selected on the take stays so.
-                if self.vm.picked_track_id() != Some(id) {
-                    let fx = self.vm.select_track(id);
-                    self.absorb(fx, step);
-                }
+                self.pick_take(id, step);
                 self.menu = Some(OpenMenu::Track(track_id));
                 return;
             }
@@ -638,11 +639,16 @@ impl SongPracticeDetailScreen {
                 });
                 return;
             }
+            // The buttons of the header do as the same items of its menu:
+            // the take is the one worked on, so the right panel lists the
+            // new note or technique with the take's others.
             track_row::Message::AddNote => {
+                self.pick_take(id, step);
                 let at = ms(self.vm.position());
                 return self.add_note_at(track_id, at, None, step);
             }
             track_row::Message::AddTechnique => {
+                self.pick_take(id, step);
                 let at = ms(self.vm.position());
                 return self.add_technique_at(track_id, at, None, step);
             }
@@ -683,6 +689,15 @@ impl SongPracticeDetailScreen {
             }
         };
         self.absorb(fx, step);
+    }
+
+    /// Selects take `id`, unless it is selected: a clip selected on it stays
+    /// so.
+    fn pick_take(&mut self, id: &str, step: &mut Step) {
+        if self.vm.picked_track_id() != Some(id) {
+            let fx = self.vm.select_track(id);
+            self.absorb(fx, step);
+        }
     }
 
     fn lanes(&mut self, track_id: String, m: analysis_lanes::Message, step: &mut Step) {
@@ -2585,6 +2600,7 @@ impl SongPracticeDetailScreen {
         let heal = Inspector {
             open: self.vm.inspector_open(),
             selected_track: selected.as_deref(),
+            missing: false,
             selected_bus: None,
             fx_buses: &[],
             takes: &[],

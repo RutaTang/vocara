@@ -265,7 +265,7 @@ pub fn fmt_hz(f: f64) -> String {
 }
 
 /// `_ReadoutPill`'s text: the dragged band's "freq  ·  ±gain" (a gain just
-/// under zero reads "+0.0" as zero does, not "−0.0"); of the one the keyboard
+/// under zero reads "0.0" as zero does, not "−0.0"); of the one the keyboard
 /// has (`ringed`) its width too, which its keys set as well.
 pub fn readout_pill_text(band: &EqBand, ringed: bool) -> String {
     let (freq, gain) = (fmt_hz(band.freq), signed_fixed(band.gain_db, 1));

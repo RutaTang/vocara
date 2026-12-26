@@ -349,6 +349,12 @@ fn the_register_curve_the_legend_and_the_shares_agree() {
             (head, reg.head_pct.round()),
         ]
     );
+    // Whole percents that add up: each rounded by itself, the legend read
+    // 41, 40 and 20.
+    let shown = texts(&mut simulator(register, &src, &state, DOCK));
+    for share in ["Chest 41%", "Mix 39%", "Head 20%"] {
+        assert!(shown.iter().any(|t| t == share), "{shown:?}");
+    }
     assert!(reg.chest_pct > 30.0 && reg.mix_pct > 30.0 && reg.head_pct > 10.0);
 }
 
@@ -727,8 +733,27 @@ fn live_renders_a_monitor_fed_silence() {
         .find("Sing into the mic to map your registers live.")
         .is_ok());
     assert!(simulator(pitch, &src, &state, DOCK)
-        .find("Sing a sustained note to tune…")
+        .find(PITCH_LIVE_HINT)
         .is_ok());
+}
+
+// Two of them trailed off ("Sing to see your voiceprint…"), as what is being
+// worked on does, and spoke of what no tab is called.
+#[test]
+fn every_live_tab_asks_for_a_voice_in_one_voice() {
+    let src = live(&[]);
+    let state = VoiceprintState::new();
+    for (name, tab) in TABS {
+        let shown = texts(&mut simulator(tab, &src, &state, DOCK));
+        // Vowel shows its reference vowels from the start.
+        let Some(asks) = shown.iter().find(|t| t.starts_with("Sing ")) else {
+            assert_eq!(name, "Vowel");
+            continue;
+        };
+        let ask = ["Sing into the mic to ", "Sing and hold a note to "];
+        assert!(ask.iter().any(|a| asks.starts_with(a)), "{name}: {asks}");
+        assert!(asks.ends_with('.'), "{name}: {asks}");
+    }
 }
 
 #[test]
@@ -1043,7 +1068,7 @@ fn the_timbre_bar_and_the_vowel_chart_read_the_same_frame() {
     let state = VoiceprintState::new();
     let shown = texts(&mut simulator(timbre, &src, &state, DOCK));
     assert!(shown.iter().any(|t| t == "220 Hz"), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "A3 +0¢"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "A3 0¢"), "{shown:?}");
     assert_eq!(vowel_formants(at_last_a3, 500, 0, &step), (300.0, 2300.0));
     simulator(vowel, &src, &state, DOCK)
         .snapshot(&app_theme())
@@ -1604,6 +1629,18 @@ fn the_spectrogram_keys_its_singers_formant_band_as_power_does() {
     }
 }
 
+// An empty plot, with the playhead past the end of the take or before it.
+#[test]
+fn the_power_tab_says_that_the_playhead_is_outside_the_take() {
+    let mut src = analyzed(&sine(SR as usize, 220.0, SR as f64));
+    let state = VoiceprintState::new();
+    for (at_ms, outside) in [(500, false), (1500, true), (0, false)] {
+        src.position = Duration::from_millis(at_ms);
+        let mut ui = simulator(power, &src, &state, DOCK);
+        assert_eq!(ui.find(FIND_TAKE_HINT).is_ok(), outside, "{at_ms} ms");
+    }
+}
+
 #[test]
 fn the_vibrato_tab_says_vibrato_once() {
     // A straight tone read "Vibrato" as the tab's title and again as its
@@ -1621,23 +1658,31 @@ fn the_vibrato_tab_says_vibrato_once() {
 
 /// A take of nothing (macOS with the microphone not allowed) had numbers: its
 /// LTAS was one block with two readings of 0 dB, and it was a straight tone.
-/// What gives none says what to do, as it does before there is a take.
+/// What gives none says that nothing was sung, and not "Sing a passage…": in
+/// front of a recording that was an order to sing at it. Pitch, Timbre and
+/// Vowel said nothing: an empty plot beside a row of dashes. Nor did the
+/// Spectrogram and Power. Each says what the take's Loudness lane does.
 #[test]
 fn a_silent_take_has_no_readings_in_any_tab() {
     let mut src = analyzed(&vec![0.0; SR as usize * 3]);
     src.position = Duration::from_millis(1500);
     let state = VoiceprintState::new();
-    for (tab, says) in [
-        (ltas as Tab, "Sing a passage to see your average spectrum."),
-        (register as Tab, "Sing a passage to map your registers."),
-        (vibrato as Tab, NO_HELD_NOTE),
+    let or_live = format!("This recording is silent.\n{LIVE_HINT}");
+    for tab in [
+        ltas as Tab,
+        register,
+        vibrato,
+        pitch,
+        timbre,
+        vowel,
+        spectrogram,
+        power,
     ] {
         let shown = texts(&mut simulator(tab, &src, &state, DOCK));
-        assert!(shown.iter().any(|t| t == says), "{says} in {shown:?}");
-        let reads = |t: &String| t.contains("0 dB") || t.contains('%') || t == "straight tone";
-        assert!(!shown.iter().any(reads), "{shown:?}");
+        assert_eq!(shown, [or_live.as_str()]);
     }
     let (spec, m) = (src.spectrogram.unwrap(), src.metrics.unwrap());
+    assert_eq!(nothing_sung_in(&m), SILENT_HINT);
     let (column, formants) = power_readout(src.position, 3000, 0, &spec, Some(&m));
     assert!(!column.is_empty() && formants.iter().all(|hz| hz.is_nan()));
     let drawn = PowerSpectrumPainter::new(column, spec.bin_hz(), spec.max_hz).shape(500.0, 100.0);
@@ -1690,16 +1735,18 @@ fn a_held_note_with_a_wide_vibrato_is_a_note_in_every_tab() {
 }
 
 /// With the playhead before the take, or on a note too short to have a
-/// vibrato, it read "None, straight tone": a judgement of nothing.
+/// vibrato, it read "None, straight tone": a judgement of nothing. And it
+/// told the singer to hold a note "on the playhead": what helps is to move
+/// the playhead, in a take that has a held note to move it to.
 #[test]
 fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
     let state = VoiceprintState::new();
     let long = analyzed(&sine(SR as usize * 2, 220.0, SR as f64));
     let short = analyzed(&sine(SR as usize / 2, 220.0, SR as f64));
-    for (src, at_ms, judged) in [
-        (&long, 1000, true),
-        (&long, 60_000, false),
-        (&short, 250, false),
+    for (src, at_ms, judged, hint) in [
+        (&long, 1000, true, FIND_HELD_NOTE_HINT),
+        (&long, 60_000, false, FIND_HELD_NOTE_HINT),
+        (&short, 250, false, NO_NOTE_HELD_HINT),
     ] {
         let src = Source {
             track: src.track.clone(),
@@ -1712,6 +1759,7 @@ fn the_vibrato_tab_judges_no_moment_without_a_held_note() {
         let says = |what: &str| shown.iter().any(|t| t == what);
         assert_eq!(says("straight tone"), judged, "{at_ms}: {shown:?}");
         assert_eq!(says(NO_HELD_NOTE), !judged, "{at_ms}: {shown:?}");
+        assert_eq!(says(hint), !judged, "{at_ms}: {shown:?}");
     }
 }
 

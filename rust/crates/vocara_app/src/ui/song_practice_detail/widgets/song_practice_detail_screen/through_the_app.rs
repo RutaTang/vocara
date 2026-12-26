@@ -1439,6 +1439,32 @@ fn a_song_opened_again_has_its_analyses_until_it_is_deleted() {
     assert_eq!(kept.bytes(), 0);
 }
 
+// An analysis goes on when its song is left: not under what plays, and not
+// under the exit, which waits for it.
+#[test]
+fn the_analyses_left_behind_are_told_what_plays_and_that_the_app_exits() {
+    let _ours = app::QUIT_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, _repo) = song_over_home(RecordingFinalizer::for_testing());
+    let kept = Arc::clone(&app.services().finished_analyses);
+    let play = |app: &mut App| {
+        let (id, _) = song(app);
+        let play = Message::Transport(detail_transport_bar::Message::TogglePlay);
+        let _ = app.update(app::Message::Song(id, play));
+    };
+    assert_eq!(kept.told_of(), (false, false));
+    play(&mut app);
+    assert_eq!(kept.told_of(), (true, false));
+    play(&mut app);
+    assert_eq!(kept.told_of(), (false, false));
+    play(&mut app);
+    back(&mut app);
+    assert_eq!(kept.told_of(), (false, false), "it stopped with its page");
+
+    let quit = app.update(app::Message::QuitRequested);
+    settle(&mut app, quit);
+    assert_eq!(kept.told_of(), (false, true));
+}
+
 // Cmd+Q with a save on its way, which fails: the app exited with the message
 // on screen for no time at all.
 #[test]

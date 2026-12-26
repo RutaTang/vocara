@@ -334,7 +334,9 @@ fn the_gap_table_compares_the_metrics_both_takes_have() {
     assert!(!cpp.has() && !cpp.close());
     let range = &rows[4];
     assert_eq!((range.unit, range.reference), ("st", 24.0));
-    assert_eq!(range.delta_text(), "+0.0 st");
+    // Whole notes, as the Range tab reads them: a "24.0 st" has no tenths.
+    assert_eq!(range.value_text(range.reference), "24 st");
+    assert_eq!(range.delta_text(), "0 st");
     assert_eq!(rows[3].tolerance, 3.0);
     assert_eq!(rows[5].tolerance, 4.0);
 
@@ -387,11 +389,47 @@ fn a_clipped_or_noisy_take_is_flagged() {
 #[test]
 fn a_gap_just_under_zero_reads_zero() {
     let tilt = GapRow::new("Tilt", -12.0, -12.04);
-    assert_eq!(tilt.delta_text(), "+0.0 dB");
+    assert_eq!(tilt.delta_text(), "0.0 dB");
     assert_eq!(tilt.value_text(-0.04), "0.0 dB");
     assert_eq!(tilt.value_text(-12.04), "\u{2212}12.0 dB");
     let under = GapRow::new("Tilt", -12.0, -12.06);
     assert_eq!(under.delta_text(), "\u{2212}0.1 dB");
+}
+
+// The gap was taken before the two values were rounded to what is read:
+// −12.0 beside −12.1, and a gap of +0.0. The dynamics read 10.4 dB there and
+// 11 dB in the tab above.
+#[test]
+fn a_gap_is_that_between_the_two_values_as_they_read() {
+    let tilt = GapRow::new("Tilt", -12.04, -12.06);
+    let read = [
+        tilt.value_text(tilt.reference),
+        tilt.value_text(tilt.you),
+        tilt.delta_text(),
+    ];
+    assert_eq!(
+        read,
+        ["\u{2212}12.0 dB", "\u{2212}12.1 dB", "\u{2212}0.1 dB"]
+    );
+    // As close as its number says: both read "+2.0 dB".
+    for (reference, you) in [(10.0, 12.0), (9.96, 12.04), (10.1, 12.1)] {
+        let row = GapRow::new("Ring", reference, you);
+        assert_eq!(row.delta_text(), "+2.0 dB");
+        assert!(row.close(), "{reference} {you}");
+    }
+
+    let with_dynamics = |soft_db, loud_db| {
+        let mut a = canned_analysis();
+        let mut profile = (*a.profile).clone();
+        (profile.soft_db, profile.loud_db) = (soft_db, loud_db);
+        a.profile = Arc::new(profile);
+        a
+    };
+    let rows = gap_rows(&with_dynamics(-23.6, -13.2), &with_dynamics(-30.4, -10.2));
+    let dynamics = rows.iter().find(|r| r.label == "Dynamics").expect("a row");
+    assert_eq!(dynamics.value_text(dynamics.reference), "11 dB");
+    assert_eq!(dynamics.value_text(dynamics.you), "20 dB");
+    assert_eq!(dynamics.delta_text(), "+9 dB");
 }
 
 #[test]

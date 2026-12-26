@@ -427,13 +427,14 @@ pub fn repair_summary(report: &RepairReport) -> String {
             "The lyrics of {songs} can\u{2019}t be read. Paste them again to replace them."
         ));
     }
-    // What isn't there is no all-clear, and nothing was fixed about it: it is
-    // told alone.
-    if said.is_empty() && report.missing.files == 0 && !report.folder_missing {
-        // Nothing to fix and a damaged file are both true at once, and the
-        // all-clear then contradicts the very next sentence. Say what the
-        // repair DID instead of vouching for a library it just reported
-        // damage in.
+    // A file that isn't there, can't be read or is damaged is no all-clear,
+    // nor is it nothing to fix, and nothing was fixed about it: it is told
+    // alone.
+    if said.is_empty() && !names_files(report) && !report.folder_missing {
+        // Nothing to fix and a damaged file that nothing uses are both true at
+        // once, and the all-clear then contradicts the very next sentence. Say
+        // what the repair DID instead of vouching for a library it just
+        // reported damage in.
         let all_clear = report.corrupt_pool_files == 0 && !report.unverified;
         said.push(match all_clear {
             true => "Everything looks consistent.".to_string(),
@@ -454,6 +455,17 @@ pub fn repair_summary(report: &RepairReport) -> String {
         said.push(format!(
             "{files} {is} missing from the library folder. Put {them} back, for example from a \
              backup, or add {them} again."
+        ));
+    }
+    if let Some((files, one)) = files_of(&report.unreadable, 0) {
+        let (them, was, may, is) = match one {
+            true => ("it", "wasn\u{2019}t", "It won\u{2019}t", "it is"),
+            false => ("them", "weren\u{2019}t", "They won\u{2019}t", "they are"),
+        };
+        said.push(format!(
+            "{files} can\u{2019}t be read, and {was} checked for damage. {may} play until Vocara \
+             can open {them}. Check that the disk {is} on is connected, and in Finder, under \
+             File > Get Info, that you can read the library folder and what is in it."
         ));
     }
     // Damaged audio is named on its own, never folded into a count of things
@@ -477,10 +489,14 @@ pub fn repair_summary(report: &RepairReport) -> String {
         ));
     }
     if report.unverified {
-        said.push(
-            "Not every audio file could be read, so not all of them were checked for damage."
-                .to_string(),
-        );
+        let not_every = match report.unreadable.files {
+            0 => "Not every audio file could be read",
+            // Those are told of above.
+            _ => "Not every other audio file could be read either",
+        };
+        said.push(format!(
+            "{not_every}, so not all of them were checked for damage."
+        ));
     }
     if let Some(copy) = report.backup.as_ref().and_then(|b| b.file_name()) {
         said.push(format!(
@@ -490,6 +506,27 @@ pub fn repair_summary(report: &RepairReport) -> String {
         ));
     }
     said.join(" ")
+}
+
+/// Whether [report] names files that something is wrong with, by what they are
+/// of.
+fn names_files(report: &RepairReport) -> bool {
+    [&report.missing, &report.unreadable, &report.corrupt]
+        .iter()
+        .any(|of| !of.named.is_empty())
+}
+
+/// Whether what [`repair_summary`] says of [report] is more than a toast's time
+/// to read, or something to do: what is wrong with which files or lyrics, where
+/// the library folder comes in, too, and what the repair couldn't do.
+pub fn is_to_be_read(report: &RepairReport) -> bool {
+    names_files(report)
+        || report.folder_missing
+        || !report.lyrics_unread.is_empty()
+        || report.unrepaired > 0
+        || report.still_held
+        || report.mended.is_some()
+        || report.backup.is_some()
 }
 
 /// The files that [of] is about, by what they are of, with so many [others]
@@ -943,16 +980,124 @@ mod tests {
         let of = ["the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}"];
         assert_eq!(
             said(1, files_of_each(1, &of, 0)),
-            "Nothing needed fixing. The audio file of the take \u{201c}A\u{201d} of \
+            "The audio file of the take \u{201c}A\u{201d} of \
              \u{201c}Song\u{201d} looks damaged and may not play correctly. It was left as before."
         );
         // Another is of nothing in use.
         assert_eq!(
             said(2, files_of_each(1, &of, 0)),
-            "Nothing needed fixing. The audio files of the take \u{201c}A\u{201d} of \
+            "The audio files of the take \u{201c}A\u{201d} of \
              \u{201c}Song\u{201d} and 1 more look damaged and may not play correctly. They were \
              left as before."
         );
+    }
+
+    // It said that not every file could be read, and of none which.
+    #[test]
+    fn a_file_that_can_not_be_read_is_named_with_what_to_look_at() {
+        let said = |unreadable| {
+            repair_summary(&RepairReport {
+                unreadable,
+                ..RepairReport::default()
+            })
+        };
+        let take = "the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}";
+        assert_eq!(
+            said(files_of_each(1, &[take], 0)),
+            "The audio file of the take \u{201c}A\u{201d} of \u{201c}Song\u{201d} can\u{2019}t be \
+             read, and wasn\u{2019}t checked for damage. It won\u{2019}t play until Vocara can open \
+             it. Check that the disk it is on is connected, and in Finder, under File > Get Info, \
+             that you can read the library folder and what is in it."
+        );
+        assert_eq!(
+            said(files_of_each(9, &[take, "b", "c"], 6)),
+            "The audio files of the take \u{201c}A\u{201d} of \u{201c}Song\u{201d}, b, c and 6 more \
+             can\u{2019}t be read, and weren\u{2019}t checked for damage. They won\u{2019}t play \
+             until Vocara can open them. Check that the disk they are on is connected, and in \
+             Finder, under File > Get Info, that you can read the library folder and what is in it."
+        );
+    }
+
+    // Each kind of trouble with the files is found on its own, so any of them
+    // can come together: what the repair did first, never that nothing needed
+    // fixing or that all is well, and what is wrong with which files after it.
+    #[test]
+    fn the_troubles_with_the_files_read_as_one_text_however_they_come() {
+        let (all_clear, no_fix) = ("Everything looks consistent.", "Nothing needed fixing.");
+        for mix in 0..64 {
+            let has = |bit: usize| mix & (1 << bit) != 0;
+            let of = |bit: usize, name: &str| match has(bit) {
+                true => files_of_each(1, &[name], 0),
+                false => FilesOf::default(),
+            };
+            let report = RepairReport {
+                missing: of(0, "m"),
+                unreadable: of(1, "u"),
+                corrupt: of(2, "d"),
+                corrupt_pool_files: usize::from(has(2)) + usize::from(has(3)),
+                unverified: has(4),
+                assets_swept: usize::from(has(5)),
+                ..RepairReport::default()
+            };
+            let said = repair_summary(&report);
+            let names = has(0) || has(1) || has(2);
+            assert_eq!(is_to_be_read(&report), names, "{said}");
+            assert_eq!(said.contains(all_clear), mix == 0, "{said}");
+            let bare = !names && !has(5) && mix != 0;
+            assert_eq!(said.starts_with(no_fix), bare, "{said}");
+            assert_eq!(said.matches(no_fix).count(), usize::from(bare), "{said}");
+            let places: Vec<usize> = [
+                (5, "Moved 1 unused file"),
+                (0, "The audio file of m is missing"),
+                (1, "The audio file of u can\u{2019}t be read"),
+                (2, " of d "),
+                (
+                    4,
+                    match has(1) {
+                        true => "Not every other audio file could be read either, so",
+                        false => "Not every audio file could be read, so",
+                    },
+                ),
+            ]
+            .iter()
+            .filter(|(bit, _)| has(*bit))
+            .map(|(_, words)| {
+                said.find(words)
+                    .unwrap_or_else(|| panic!("{words}: {said}"))
+            })
+            .collect();
+            assert!(places.is_sorted(), "{said}");
+        }
+    }
+
+    // The songs whose lyrics are to be pasted again passed by in a toast.
+    #[test]
+    fn what_is_left_to_do_after_a_repair_is_no_toast() {
+        let nothing = RepairReport::default;
+        let swept = RepairReport {
+            assets_swept: 3,
+            ..nothing()
+        };
+        assert!(!is_to_be_read(&nothing()) && !is_to_be_read(&swept));
+        let lyrics = RepairReport {
+            lyrics_unread: names(&["the song \u{201c}A\u{201d}"]),
+            ..nothing()
+        };
+        let left = RepairReport {
+            unrepaired: 1,
+            ..nothing()
+        };
+        let held = RepairReport {
+            still_held: true,
+            ..nothing()
+        };
+        let mended = RepairReport {
+            mended: Some(Mended::default()),
+            ..nothing()
+        };
+        for report in [lyrics, left, held, mended] {
+            assert!(is_to_be_read(&report), "{report:?}");
+        }
     }
 
     #[test]

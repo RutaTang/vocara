@@ -67,19 +67,19 @@ use vocara_model::models::audio_fx::{TrackSend, MAX_SENDS, SEND_OFF_DB};
 use vocara_model::models::audio_track::AudioTrack;
 use vocara_model::models::fx_bus::FxBus;
 use vocara_model::models::voice_metrics::{
-    note_name_for_midi, Ltas, Register, RegisterMap, Vibrato, VoiceMetrics, VoiceProfile,
+    note_span_for_midi, Ltas, Register, RegisterMap, VoiceMetrics, VoiceProfile,
 };
 use vocara_model::util::dart_date_time::DateTime;
 use vocara_model::util::dart_num::round_to_i64;
 use vocara_model::util::format::format_length_ms;
 use vocara_services::spectrogram_service::NoAnalysis;
 
-use super::pitch_lane::{note_vibrato_of, pitch_in_tune_percent, pitch_notes_of, PitchNote};
+use super::pitch_lane::{longest_note_vibrato, pitch_in_tune_percent, pitch_notes_of};
 use super::track_context_menu::{
     menu_host, studio_menu, BusSubtitles, MenuAnchor, StudioMenuItem, MENU_ANCHOR_BELOW_DY,
 };
-use super::track_row::{bus_color, take_color};
-use super::voice_profile_view::RANGE_SHARE;
+use super::track_row::{bus_color, take_color, MISSING_FILE};
+use super::voice_profile_view::{semitones_label, whole_dynamic_range, RANGE_SHARE};
 use super::voiceprint_view;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, fill, font, height, type_scale, Studio};
@@ -426,6 +426,8 @@ pub struct Inspector<'a> {
     pub open: bool,
     /// `vm.selectedTrack`.
     pub selected_track: Option<&'a AudioTrack>,
+    /// Whether an audio file of the selected take is missing.
+    pub missing: bool,
     /// `vm.selectedBus` (shown in preference to a take).
     pub selected_bus: Option<&'a FxBus>,
     /// `vm.mixer.fxBuses`.
@@ -472,17 +474,22 @@ pub fn take_dot_color(track: &AudioTrack) -> Color {
 
 /// The line under a take's name ("Interpretation 1 · 0:39 · Nov 21"): what
 /// it is (its interpretation; what lane it is for a backing, [`lane_names`]),
-/// its length and its date. Not a number: it read "Take N" by the take's
+/// its length and its date ("0:00" of an empty take read as a broken one:
+/// it says that it has no audio, and one whose audio file is `missing` what
+/// its clip does). Not a number: it read "Take N" by the take's
 /// place in the list, which a reorder made "Take 3" under a take named
 /// "Take 2" (the name above it is the take's own).
-pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>) -> String {
+pub fn take_subtitle(track: &AudioTrack, interpretation: Option<&str>, missing: bool) -> String {
     let sub = lane_names::backing_label(track).or(interpretation);
     let sub = sub.unwrap_or_default();
-    let rest = format!(
-        "{} · {}",
-        format_length_ms(track.duration_ms()),
-        fmt_date(&track.created_at)
-    );
+    let length = if missing {
+        MISSING_FILE.to_string()
+    } else if track.has_clip() {
+        format_length_ms(track.duration_ms())
+    } else {
+        "No audio".to_string()
+    };
+    let rest = format!("{length} · {}", fmt_date(&track.created_at));
     if sub.is_empty() {
         rest
     } else {
@@ -633,18 +640,6 @@ fn whole_db(v: f64) -> String {
     }
 }
 
-/// The vibrato of the longest sung note (the first, among equals), or
-/// `None` with no note held long enough to have one.
-fn longest_note_vibrato(m: &Arc<VoiceMetrics>, notes: &[PitchNote]) -> Option<Arc<Vibrato>> {
-    let mut longest = notes.first()?;
-    for n in notes {
-        if n.end_frame - n.start_frame > longest.end_frame - longest.start_frame {
-            longest = n;
-        }
-    }
-    Some(note_vibrato_of(m, longest)).filter(|v| v.measured())
-}
-
 /// The scorecard's six cells: in tune, vibrato, clarity, ring, dynamics and
 /// brightness, each with what it reads and the dock tab it opens.
 pub fn summary_cells(
@@ -654,7 +649,7 @@ pub fn summary_cells(
 ) -> [SummaryCell; 6] {
     let notes = pitch_notes_of(m);
     let in_tune = (!notes.is_empty()).then(|| pitch_in_tune_percent(&notes));
-    let held = longest_note_vibrato(m, &notes);
+    let held = longest_note_vibrato(m);
     let vib = held.as_ref().filter(|v| v.present);
     let ltas = ltas.filter(|l| l.has_data());
     [
@@ -735,7 +730,8 @@ pub fn summary_cells(
         SummaryCell {
             label: "Dynamics",
             value: if profile.has_dynamics() {
-                whole_db(profile.dynamic_range_db())
+                let range = whole_dynamic_range(profile.soft_db, profile.loud_db);
+                format!("{range} dB")
             } else {
                 "—".to_string()
             },
@@ -779,24 +775,21 @@ pub fn quality_warning(m: &VoiceMetrics) -> Option<String> {
     }
 }
 
-/// The sung range ("A3 – E5") and its span in semitones, when the profile
-/// has one.
-pub fn range_line(p: &VoiceProfile) -> Option<(String, i64)> {
+/// The sung range ("A3 – E5") and its span ("19 st"), when the profile has
+/// one: "A3" and "one note" for a take of one.
+pub fn range_line(p: &VoiceProfile) -> Option<(String, String)> {
     let (lo, hi) = (p.low_midi?, p.high_midi?);
-    Some((
-        format!("{} – {}", note_name_for_midi(lo), note_name_for_midi(hi)),
-        hi - lo,
-    ))
+    let span = match hi - lo {
+        0 => semitones_label(0),
+        span => format!("{span} st"),
+    };
+    Some((note_span_for_midi(lo, hi), span))
 }
 
 /// "chest 40 · mix 35 · head 25".
 pub fn register_line(reg: &RegisterMap) -> String {
-    format!(
-        "chest {} · mix {} · head {}",
-        round_to_i64(reg.chest_pct),
-        round_to_i64(reg.mix_pct),
-        round_to_i64(reg.head_pct)
-    )
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
+    format!("chest {chest} · mix {mix} · head {head}")
 }
 
 /// The register bar's three widths on a bar `width` wide: each share's
@@ -988,9 +981,13 @@ fn header<'a, M: Clone + 'a>(on: fn(Message) -> M) -> Element<'a, M> {
     .into()
 }
 
+/// What the inspector says of a track that takes no effects (a backing). It
+/// read "This track plays dry, with no effects.", in a mixer's words.
+pub const NO_EFFECTS: &str = "This track plays without effects.";
+
 /// The body for a selected take: its identity block, then (for a vocal
 /// take, when the engine supports effects) the FX panel and the routing
-/// (sends and output), else a note that the backing plays dry; the channel
+/// (sends and output), else [`NO_EFFECTS`]; the channel
 /// footer pinned below.
 fn take_body<'a, M: Clone + 'a>(
     insp: Inspector<'a>,
@@ -1005,7 +1002,7 @@ fn take_body<'a, M: Clone + 'a>(
             take_dot_color(track),
             &track.display_name,
             None,
-            take_subtitle(track, insp.active_interpretation),
+            take_subtitle(track, insp.active_interpretation, insp.missing),
             // The FX panel's preset row closes the block.
             !is_vocal,
         );
@@ -1026,9 +1023,7 @@ fn take_body<'a, M: Clone + 'a>(
         } else {
             Middle::Dry(empty(
                 // The accompaniment or the Original.
-                "This track plays dry, with no effects.",
-                true,
-                false,
+                NO_EFFECTS, true, false,
             ))
         };
         let routing = is_vocal.then(|| routing_rows(insp, &strip, &told_apart, on));
@@ -1742,8 +1737,12 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
             .into();
     }
     match (summary.metrics, summary.profile) {
+        // A silent take: its cards were "No pitch detected" and six dashes.
+        (Some(m), Some(p)) if range_line(p).is_none() && !p.soft_db.is_finite() => {
+            return studio_hint(voiceprint_view::nothing_sung_in(m)).into()
+        }
         (Some(_), Some(_)) => {}
-        (Some(_), None) => return studio_hint(SUMMARY_EMPTY_HINT).into(),
+        (Some(m), None) => return studio_hint(voiceprint_view::nothing_sung_in(m)).into(),
         // The summary does not show the mic.
         (None, _) => {
             let why = summary.no_analysis;
@@ -1769,9 +1768,6 @@ pub fn voice_summary_view<'a>(summary: VoiceSummary<'a>) -> Element<'a, Message>
     })
     .into()
 }
-
-/// The summary of a take analyzed with nothing sung in it.
-pub const SUMMARY_EMPTY_HINT: &str = "Sing a passage to see your voice summary.";
 
 /// The summary's inset from the dock's edges, and the gap between cards.
 const SUMMARY_INSET: f32 = 16.0;
@@ -1964,7 +1960,7 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
                     .tabular()
                     .color(Studio::TEXT_PRIMARY),
                 container(
-                    studio_text(format!("{span} st"))
+                    studio_text(span)
                         .size(studio_theme::type_scale::LABEL)
                         .line_height(Pixels(studio_theme::type_scale::LINE))
                         .color(Studio::TEXT_FAINT),
@@ -1979,15 +1975,11 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
             if let (Some(lo), Some(hi)) = (p.tess_lo_midi, p.tess_hi_midi) {
                 value = value.push(Space::new().width(Length::Fill)).push(
                     container(
-                        studio_text(format!(
-                            "Tessitura {} – {}",
-                            note_name_for_midi(lo),
-                            note_name_for_midi(hi)
-                        ))
-                        .size(studio_theme::type_scale::LABEL)
-                        .line_height(Pixels(studio_theme::type_scale::LINE))
-                        .color(Studio::TEXT_FAINT)
-                        .ellipsis(1),
+                        studio_text(format!("Tessitura {}", note_span_for_midi(lo, hi)))
+                            .size(studio_theme::type_scale::LABEL)
+                            .line_height(Pixels(studio_theme::type_scale::LINE))
+                            .color(Studio::TEXT_FAINT)
+                            .ellipsis(1),
                     )
                     .padding(Padding {
                         bottom: 2.0,
@@ -2015,8 +2007,13 @@ fn range_card<'a>(p: &'a VoiceProfile) -> Element<'a, Message> {
             .into()
         }
     };
-    summary_card(body, DockTab::Range)
+    summary_card(container(body).height(TOP_CARD_HEIGHT), DockTab::Range)
 }
+
+/// How tall what the range and the register card hold is: a label, a
+/// readout and a bar. Side by side, the range's (its bar with room for the
+/// passaggio's tick) was 2 px the taller.
+const TOP_CARD_HEIGHT: f32 = studio_theme::type_scale::LINE + 2.0 + 22.0 + 18.0;
 
 /// `_RangeBar`: a 4 px `CONTROL_ACTIVE` track (the sung range), the
 /// tessitura over it in the good-range green, and the passaggio as a 2 px
@@ -2211,19 +2208,11 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
         .align_y(Vertical::Center)
         .into()
     };
+    let [chest, mix, head] = voiceprint_view::register_shares(reg);
     let legend = row![
-        swatch(
-            register_color(Register::Chest),
-            format!("Chest {}%", round_to_i64(reg.chest_pct))
-        ),
-        swatch(
-            register_color(Register::Mix),
-            format!("Mix {}%", round_to_i64(reg.mix_pct))
-        ),
-        swatch(
-            register_color(Register::Head),
-            format!("Head {}%", round_to_i64(reg.head_pct))
-        ),
+        swatch(register_color(Register::Chest), format!("Chest {chest}%")),
+        swatch(register_color(Register::Mix), format!("Mix {mix}%")),
+        swatch(register_color(Register::Head), format!("Head {head}%")),
     ]
     .spacing(14)
     .align_y(Vertical::Center);
@@ -2239,7 +2228,8 @@ fn register_card<'a>(reg: &'a RegisterMap) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .height(6),
         ]
-        .width(Length::Fill),
+        .width(Length::Fill)
+        .height(TOP_CARD_HEIGHT),
         DockTab::Registers,
     )
 }

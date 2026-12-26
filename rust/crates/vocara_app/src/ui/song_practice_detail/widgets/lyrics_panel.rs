@@ -323,6 +323,15 @@ pub struct NoteRef {
     pub note: PracticeNote,
 }
 
+/// One of `vm.all_techniques`: a technique marker and the take it is on,
+/// owned as [`NoteRef`] is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TechniqueRef {
+    pub track_id: String,
+    pub track_name: String,
+    pub marker: TechniqueMarker,
+}
+
 /// What the panel reads of the detail view model, as it is now.
 #[derive(Clone, Copy)]
 pub struct RightPanelData<'a> {
@@ -375,6 +384,8 @@ pub struct RightPanelData<'a> {
     pub technique_names: &'a TechniqueNames,
     /// `vm.allNotes`.
     pub all_notes: &'a [NoteRef],
+    /// `vm.all_techniques`.
+    pub all_techniques: &'a [TechniqueRef],
     /// A dialog is over the page (Dart's `!ModalRoute.isCurrentOf(context)`):
     /// an editor made now does not take the keyboard from it.
     pub under_dialog: bool,
@@ -1190,13 +1201,13 @@ fn notes_count(data: &RightPanelData<'_>) -> usize {
     }
 }
 
-/// The count the Techniques tab shows: the markers it lists, the selected
-/// take's (none on the backing, which the tab says takes none). It had no
-/// count where Notes had one.
+/// The count the Techniques tab shows: the markers it lists, as
+/// [`notes_count`] counts the notes. It had no count where Notes had one.
 fn techniques_count(data: &RightPanelData<'_>) -> usize {
     match data.selected_track {
-        Some(track) if !track.is_backing() => data.selected_track_techniques.len(),
-        _ => 0,
+        Some(track) if track.is_backing() => 0,
+        Some(_) => data.selected_track_techniques.len(),
+        None => data.all_techniques.len(),
     }
 }
 
@@ -1776,23 +1787,29 @@ fn lyrics_editor<'a>(
     // Closed, it leaves the ring on what a key opened it with.
     gives_back(responsive(move |size| {
         let compact = size.height < EDITOR_COMPACT_BELOW;
-        let field = text_editor(&editor.content)
+        let within = if compact { 3.0 } else { 7.0 };
+        // The field takes the whole well, up to its outline: a press beside
+        // the text is a press in it.
+        let well = text_editor(&editor.content)
             .id(id.clone())
             .placeholder(EDITOR_PLACEHOLDER)
             .on_action(Message::EditorAction)
             .size(type_scale::TITLE)
             .line_height(iced::Pixels(20.0))
-            .padding(Padding::from([if compact { 9 } else { 13 }, 15]))
+            .padding(
+                Padding::default()
+                    .vertical(theme::FIELD_PADDING.top + within)
+                    .horizontal(theme::FIELD_PADDING.left + 5.0),
+            )
             .height(Length::Fill)
             .caret_color(Studio::ACCENT)
-            // Its own well, whose outline says that it has the keyboard, as
-            // every field's does.
+            // Its outline says that it has the keyboard, as every field's does.
             .style(theme::prose_field);
         let cancel = Message::SetLyricsMode(LyricsMode::Read);
         on_escape_in_field(
             container(
                 column![
-                    field,
+                    well,
                     Space::new().height(if compact { 6 } else { 10 }),
                     row![
                         Space::new().width(Length::Fill),
@@ -2123,7 +2140,7 @@ fn notes_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     }
     items = items.push(notes_header("All notes", None, "Add note at playhead"));
     if data.all_notes.is_empty() {
-        items = items.push(hint("Select a take and pin notes on the timeline."));
+        items = items.push(hint("Record or select a take to pin notes to it."));
     } else {
         let of = |r: &NoteRef| (r.note.position_ms, r.note.end_ms);
         let times = MarkTimes::of(data.all_notes.iter().map(of));
@@ -2268,13 +2285,7 @@ fn note_tile<'a>(
     );
     let mut words = column![content].width(Length::Fill);
     if let Some(sub) = subtitle {
-        words = words.push(Space::new().height(2)).push(
-            studio_text(sub)
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .color(Studio::TEXT_FAINT)
-                .ellipsis(1),
-        );
+        words = words.push(Space::new().height(2)).push(tile_subtitle(sub));
     }
     let content = row![
         time_chip(times.label(note.position_ms, note.end_ms)),
@@ -2284,15 +2295,28 @@ fn note_tile<'a>(
     tap_tile(content.into(), Padding::from([9, 10]), on_tap, on_menu)
 }
 
+/// The name of the take a card's mark is on, in a list of every take's: cut
+/// in the middle and then whole in a tooltip, as every name is.
+fn tile_subtitle<'a>(take: &'a str) -> Element<'a, Message> {
+    name_tooltip(
+        studio_text(take)
+            .size(type_scale::LABEL)
+            .line_height(iced::Pixels(type_scale::LINE))
+            .color(Studio::TEXT_FAINT)
+            .ellipsis_middle(),
+        take,
+    )
+}
+
 /// `_TechniquesView`: the selected take's technique markers, mirroring the
 /// notes. Backing tracks get no add button; tapping a tile seeks to the
 /// marker, and removal is an explicit button so a tap can't accidentally
-/// trigger a delete prompt.
+/// trigger a delete prompt. With no take selected (nothing, or a bus) it is
+/// every take's, as the notes are: it told a singer with a bus selected to
+/// select a take, beside a Notes tab that listed them all.
 fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
     let Some(track) = data.selected_track else {
-        return tab_list(column![hint(
-            "Select a take to see the techniques it uses."
-        )]);
+        return all_techniques(data);
     };
     let can_annotate = !track.is_backing();
     let mut items = column![notes_header(
@@ -2312,17 +2336,36 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
                 m,
                 times,
                 data.technique_names.of(m),
-                seek(m.position_ms),
-                Message::EditTechnique {
-                    track_id: track.id.clone(),
-                    marker_id: m.id.clone(),
-                },
-                Message::MarkerMenu {
-                    track_id: track.id.clone(),
-                    marker_id: m.id.clone(),
-                },
+                None,
+                &track.id,
+                vec![seek(m.position_ms)],
             ));
         }
+    }
+    tab_list(items)
+}
+
+/// Every take's technique markers, each with its take's name: a tap selects
+/// the take and seeks, as in the list of all notes.
+fn all_techniques<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
+    let mut items = column![notes_header("All techniques", None, "")];
+    if data.all_techniques.is_empty() {
+        items = items.push(hint("Record or select a take to pin techniques to it."));
+    }
+    let of = |r: &TechniqueRef| (r.marker.position_ms, r.marker.end_ms);
+    let times = MarkTimes::of(data.all_techniques.iter().map(of));
+    for r in data.all_techniques {
+        items = items.push(technique_tile(
+            &r.marker,
+            times,
+            data.technique_names.of(&r.marker),
+            Some(&r.track_name),
+            &r.track_id,
+            vec![
+                Message::SelectTrack(r.track_id.clone()),
+                seek(r.marker.position_ms),
+            ],
+        ));
     }
     tab_list(items)
 }
@@ -2333,17 +2376,26 @@ fn techniques_view<'a>(data: RightPanelData<'a>) -> Element<'a, Message> {
 pub const REMOVE_MARKER_TIP: &str = "Remove marker";
 
 /// `_TechniqueTile`: the marker's time, glyph and technique (by its name
-/// now), and a remove button. A marker whose technique was deleted from the
+/// now; under it its take's, in the list of every take's), and a remove
+/// button. A tap reports `on_tap`, in order. A marker whose technique was deleted from the
 /// library reads faint and says so under the pointer: it is not the
 /// technique a newer one of its name is.
 fn technique_tile<'a>(
     marker: &'a TechniqueMarker,
     times: MarkTimes,
     name: MarkerName<'a>,
-    on_tap: Message,
-    on_remove: Message,
-    on_menu: Message,
+    subtitle: Option<&'a str>,
+    track_id: &str,
+    on_tap: Vec<Message>,
 ) -> Element<'a, Message> {
+    let on_remove = Message::EditTechnique {
+        track_id: track_id.to_string(),
+        marker_id: marker.id.clone(),
+    };
+    let on_menu = Message::MarkerMenu {
+        track_id: track_id.to_string(),
+        marker_id: marker.id.clone(),
+    };
     let remove = icon_button(panel_glyphs::TRASH, on_remove)
         .panel()
         .icon_size(13.0)
@@ -2370,6 +2422,16 @@ fn technique_tile<'a>(
     } else {
         name_tooltip(label, name.name)
     };
+    let label = match subtitle {
+        Some(take) => column![
+            label,
+            Space::new().height(2),
+            tile_subtitle(take),
+            Space::new().height(2),
+        ]
+        .into(),
+        None => label,
+    };
     let content = row![
         time_chip(times.label(marker.position_ms, marker.end_ms)),
         Space::new().width(8),
@@ -2387,12 +2449,7 @@ fn technique_tile<'a>(
         remove,
     ]
     .align_y(Vertical::Center);
-    tap_tile(
-        content.into(),
-        ltrb(10.0, 5.0, 5.0, 5.0),
-        vec![on_tap],
-        on_menu,
-    )
+    tap_tile(content.into(), ltrb(10.0, 5.0, 5.0, 5.0), on_tap, on_menu)
 }
 
 /// A tap target (`GestureDetector(onTap)` under a click cursor): a press and

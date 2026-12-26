@@ -31,6 +31,7 @@ use iced::advanced::renderer::Headless;
 use iced::widget::{column, row};
 use iced::{Font, Pixels, Settings};
 use iced_test::runtime::user_interface::{self, UserInterface};
+use iced_test::selector::Candidate;
 use iced_test::Simulator;
 use vocara_model::models::audio_track::AudioTrackKind;
 use vocara_model::models::practice_note::PracticeNote;
@@ -313,6 +314,77 @@ fn loudness_with_no_frames_says_what_can_be_analyzed() {
     assert!(ui.find(NO_LOUDNESS_HINT).is_ok());
 }
 
+/// A recording of nothing (the microphone not allowed) was drawn as loud
+/// from end to end as a take can be, "Peak −180 dB" beside it, and its pitch
+/// lane was empty and said nothing, then "No singing found in this
+/// recording.", under "— in tune". Its spectrogram and its power lane were
+/// empty plots.
+#[test]
+fn the_lanes_of_a_silent_take_say_so() {
+    let texts = |samples: &[f32]| {
+        let analysis = analyzed(samples);
+        let t = track(0, 1000);
+        let image = LaneImage::default();
+        let lane = |lane| {
+            analysis_lanes(&t, [lane].into(), 20000, 250)
+                .metrics(false, analysis.metrics.clone())
+                .spectrogram(false, analysis.spectrogram.clone(), &image)
+        };
+        let lanes = [
+            loudness_lane(&t, 20000, 0, 250, false, analysis.metrics.clone()),
+            super::super::pitch_lane::pitch_lane(
+                &t,
+                20000,
+                250,
+                200.0,
+                false,
+                analysis.metrics.clone(),
+            )
+            .into(),
+            lane(AnalysisLane::Spectrogram).into(),
+            lane(AnalysisLane::Power).into(),
+        ];
+        lanes.map(|lane| {
+            let mut found = Vec::new();
+            let _ = iced_test::simulator(lane).find(|c: Candidate<'_>| {
+                if let Candidate::Text { content, .. } = c {
+                    found.push(content.to_string());
+                }
+                None::<()>
+            });
+            found
+        })
+    };
+    let says = |lane: &[String], hint: &str| lane.iter().any(|t| t == hint);
+    let [loudness, pitch, spectrogram, power] = texts(&vec![0.0; SR as usize]);
+    assert_eq!(loudness, ["Loudness", SILENT_HINT]);
+    assert_eq!(pitch, ["Pitch", SILENT_HINT]);
+    assert!(says(&spectrogram, SILENT_HINT), "{spectrogram:?}");
+    assert!(!says(&spectrogram, "Up to 5 kHz"), "{spectrogram:?}");
+    assert!(says(&power, SILENT_HINT), "{power:?}");
+    // One sung at -80 dBFS is quiet, not silent.
+    let quiet: Vec<f32> = sine(SR as usize, 220.0, SR as f64)
+        .iter()
+        .map(|v| v * 0.0002)
+        .collect();
+    let lanes = texts(&quiet);
+    assert!(lanes[0][1].starts_with("Peak −"), "{lanes:?}");
+    assert!(lanes[1][1].starts_with("A3 · avg"), "{lanes:?}");
+    assert!(!lanes.iter().any(|lane| says(lane, SILENT_HINT)));
+    // Noise is not silence, and has no singing in it.
+    let mut last = 1u32;
+    let noise: Vec<f32> = std::iter::repeat_with(|| {
+        last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (f64::from(last) / f64::from(u32::MAX) * 0.02 - 0.01) as f32
+    })
+    .take(SR as usize)
+    .collect();
+    let [_, pitch, spectrogram, _] = texts(&noise);
+    let unsung = super::super::voiceprint_view::NOTHING_SUNG_HINT;
+    assert_eq!(pitch, ["Pitch", unsung]);
+    assert!(says(&spectrogram, "Up to 5 kHz"), "{spectrogram:?}");
+}
+
 #[test]
 fn degenerate_spans_render() {
     let analysis = analyzed(&sine(48000, 220.0, SR as f64));
@@ -350,7 +422,6 @@ fn the_lanes_show_their_labels_and_chips() {
         "Notes",
         "Techniques",
         // The header cells' own.
-        "Note median at playhead",
         "Power spectrum",
         "At the playhead",
         "2 notes",

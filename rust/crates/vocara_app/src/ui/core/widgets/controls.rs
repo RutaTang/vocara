@@ -52,7 +52,7 @@ use super::just_placed::{just_placed, just_placed_to_destroy, key_of};
 use super::line_icon::{glyphs, line_icon_inherit, line_icon_stroked, Glyph};
 use super::material_tooltip::{material_tooltip, told_apart_tooltip};
 use super::painter::Drawn;
-use super::studio_text::studio_text;
+use super::studio_text::{line_width, studio_text, StudioText};
 use super::typed_value::Ask;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, font, height, radius, type_scale, Studio};
@@ -928,6 +928,23 @@ pub fn dialog_button<'a, M: Clone + 'a>(
     }
 }
 
+/// The label of one of a row of choices (a tab, a segment) at `size`: medium
+/// while it is the one chosen (`on`), else regular, in the room it takes
+/// medium. In its own, each choice moved the labels beside it by a pixel.
+pub fn choice_label<'a>(label: impl Into<Cow<'a, str>>, size: f32, on: bool) -> StudioText<'a> {
+    let label = label.into();
+    let room = [font::REGULAR, font::MEDIUM]
+        .map(|font| line_width(&label, size, font))
+        .into_iter()
+        .fold(0.0, f32::max);
+    studio_text(label)
+        .size(size)
+        .line_height(iced::Pixels(type_scale::LINE))
+        .font(if on { font::MEDIUM } else { font::REGULAR })
+        .width(room)
+        .wrapping(iced::widget::text::Wrapping::None)
+}
+
 // ------------------------------------------------------- segmented control
 
 /// A segmented control (`DESIGN.md`): 22 px (20 in a lane bar), radius 6,
@@ -971,10 +988,7 @@ impl<'a, M: Clone + 'a> From<Segmented<'a, M>> for Element<'a, M> {
     fn from(s: Segmented<'a, M>) -> Self {
         let inner = s.height - 4.0;
         let segments = s.segments.into_iter().map(|(label, on, message)| {
-            let text = studio_text(label)
-                .size(type_scale::LABEL)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(if on { font::MEDIUM } else { font::REGULAR });
+            let text = choice_label(label, type_scale::LABEL, on);
             button(container(text).center_y(Length::Fill))
                 .padding(Padding::from([0, 10]))
                 .height(inner)
@@ -1125,12 +1139,7 @@ where
                 },
             ));
         }
-        label = label.push(
-            studio_text(tab.label)
-                .size(text_size)
-                .line_height(iced::Pixels(type_scale::LINE))
-                .font(if on { font::MEDIUM } else { font::REGULAR }),
-        );
+        label = label.push(choice_label(tab.label, text_size, on));
         if let Some(count) = tab.count {
             label = label.push(
                 studio_text(count.to_string())
@@ -2587,6 +2596,27 @@ mod tests {
         assert!(near(ring, second.x), "{ring:?}");
         let ring = window.to(key(Named::Tab));
         assert!(near(ring, first.x), "and round: {ring:?}");
+    }
+
+    // The labels of a dock's tabs moved a pixel with each tab chosen.
+    #[test]
+    fn the_labels_of_a_row_of_choices_stay_where_they_are_as_one_is_chosen() {
+        let labels = ["Summary", "Vocal tract", "Register", "Spectrogram"];
+        let options: Vec<(usize, &str)> = labels.into_iter().enumerate().collect();
+        let strip = |on: usize| {
+            let tabs = options.iter().map(|&(i, label)| tab(i, label)).collect();
+            tab_strip(tabs, Some(on), TabSize::Dock, |i| i)
+        };
+        let choices: [&dyn Fn(usize) -> Element<'static, usize>; 2] =
+            [&strip, &|on| segmented(&options, on, |i| i).into()];
+        for (i, row) in choices.into_iter().enumerate() {
+            let at = |on: usize| {
+                let mut ui = iced_test::simulator(row(on));
+                labels.map(|label| ui.find(label).expect(label).bounds().x)
+            };
+            let first = at(0);
+            assert!((1..labels.len()).all(|on| at(on) == first), "row {i}");
+        }
     }
 
     #[test]

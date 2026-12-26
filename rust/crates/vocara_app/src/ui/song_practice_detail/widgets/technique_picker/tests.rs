@@ -634,6 +634,124 @@ fn down_past_the_lists_bottom_asks_for_a_scroll_and_a_search_for_the_top() {
     assert_eq!(picker.reveal, Some(0.0), "a new search starts at the top");
 }
 
+// The row under the pointer lit up beside the one Return picks, in the same
+// shade: two rows read as chosen. There is one highlight, and the pointer
+// moves it, as Up and Down do.
+#[test]
+fn the_pointer_moves_the_highlight() {
+    use crate::ui::core::widgets::animated::testing::near;
+    // Each event with the pointer over `name`'s row, and what comes of it.
+    let over = |picker: &mut TechniquePicker, name: &str, events: &[Event]| {
+        let messages: Vec<Message> = {
+            let mut ui = iced_test::simulator(picker.view());
+            confirm_dialog::testing::show(&mut ui);
+            let row = ui.find(name).expect("the row").bounds().center();
+            ui.point_at(row);
+            let _ = ui.simulate(events.iter().cloned());
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            assert_eq!(picker.update(message), None);
+        }
+        picker.highlighted().expect("one").name.clone()
+    };
+    let moved = Event::Mouse(mouse::Event::CursorMoved {
+        position: Point::ORIGIN,
+    });
+    let frame = Event::Window(window::Event::RedrawRequested(iced::time::Instant::now()));
+
+    // By name: Mixed voice, Twang, Vocal fry. The pointer comes to a row.
+    let mut picker = loaded(Some(library()));
+    let moves = std::slice::from_ref(&moved);
+    assert_eq!(over(&mut picker, "Vocal fry", moves), "Vocal fry");
+    for name in ["Mixed voice", "Twang", "Vocal fry"] {
+        let lit = near(row_fill(&picker, name), Studio::HOVER);
+        assert_eq!(lit, name == "Vocal fry", "{name}");
+    }
+    // The keys go on from there, whatever row the pointer rests on.
+    let _ = picker.update(Message::Previous);
+    let rests = std::slice::from_ref(&frame);
+    assert_eq!(over(&mut picker, "Vocal fry", rests), "Twang");
+
+    // Over a row already added, it stays where it was.
+    let mut picker = TechniquePicker::new(DEFAULT_TITLE).marked(["t3".to_string()]);
+    picker.loaded(Some(library()));
+    assert_eq!(over(&mut picker, "Vocal fry", moves), "Mixed voice");
+}
+
+#[test]
+fn the_row_under_the_pointer_is_found_where_the_list_is_scrolled_to() {
+    let rows = [28.0, 42.0, 28.0];
+    for (y, row) in [
+        (0.0, None),
+        (5.9, None),
+        (6.0, Some(0)),
+        (33.9, Some(0)),
+        (34.0, Some(1)),
+        (75.9, Some(1)),
+        (76.0, Some(2)),
+        (103.9, Some(2)),
+        (104.0, None),
+    ] {
+        assert_eq!(row_at(&rows, y), row, "{y}");
+    }
+}
+
+// The wheel turned over a long library, the pointer at rest: the highlight
+// is the row it came to lie on, as drawn.
+#[test]
+fn a_scrolled_list_highlights_the_row_that_came_under_the_pointer() {
+    use crate::ui::core::widgets::animated::testing::{near, Frames, MS};
+    use iced::time::Instant;
+    let many: Vec<Technique> = (0..30)
+        .map(|i| technique(&format!("t{i}"), &format!("Technique {i:02}"), &[], &[]))
+        .collect();
+    let mut picker = loaded(Some(many));
+    let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+    let mut now = Instant::now();
+    // A second of frames, `events` between the first two.
+    let mut run = |picker: &mut TechniquePicker, window: &mut Frames, events: &[Event]| {
+        let mut events = events.to_vec();
+        for _ in 0..60 {
+            now += MS * 16;
+            let (messages, rest) = window.pass(picker.view(), &events, now);
+            events = rest;
+            for message in messages {
+                assert_eq!(picker.update(message), None);
+            }
+        }
+        window.record(picker.view(), now);
+        window.shoot();
+    };
+    run(&mut picker, &mut window, &[]);
+    // In the rows' left padding, clear of their icons.
+    let at = Point::new((1024.0 - WIDTH) / 2.0 + LIST_PADDING + 4.0, 420.0);
+    window.point_at(at);
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+    run(&mut picker, &mut window, &[moved]);
+    let before = picker.highlight;
+    assert!(near(window.pixel(at), Studio::HOVER), "row {before}");
+    let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+    });
+    run(&mut picker, &mut window, &[wheel]);
+    assert!(picker.list_offset > 100.0, "{}", picker.list_offset);
+    assert!(picker.highlight > before + 3, "{}", picker.highlight);
+    assert!(
+        near(window.pixel(at), Studio::HOVER),
+        "{}",
+        picker.highlight
+    );
+    // The list the keys scroll leaves the highlight to them.
+    let there = picker.highlight;
+    let _ = picker.update(Message::Next);
+    let _ = picker.update(Message::Scrolled(picker.list_offset + 60.0));
+    run(&mut picker, &mut window, &[]);
+    assert_eq!(picker.highlight, there + 1);
+    // And one row is lit, not the one under the pointer beside it.
+    assert!(!near(window.pixel(at), Studio::HOVER));
+}
+
 // ------------------------------------------------- already added
 
 // Picked twice at the same time, a technique stacked two identical

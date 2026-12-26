@@ -1106,6 +1106,44 @@ fn live_with_nothing_sung_yet_rests_neutral_and_reads_nothing() {
     assert_ne!(st.readouts().rows[0].value, "\u{2014}");
 }
 
+// Beside a column of dashes the markers rested midway along their tracks, as
+// if the jaw were half open.
+#[test]
+fn a_component_with_nothing_to_read_has_no_marker() {
+    // The rows of the panel that draw one: lit in the tracks' column, which
+    // the ends' labels are too dim for.
+    let markers = |st: &VocalTractState| {
+        let height = 400.0;
+        let r = st.readouts();
+        let row = readouts::metrics(height).row;
+        let top = readouts::metrics(height).pad_top + 4.0;
+        let frame =
+            LiveUi::new(Size::new(readouts::WIDTH, height)).snapshot(readouts::panel(&r, height));
+        let lit = |i: usize| {
+            let from = top + row * i as f32;
+            (from as usize..(from + row) as usize)
+                .any(|y| (126..280).any(|x| frame.pixel(x, y)[..3].iter().all(|&c| c > 150)))
+        };
+        for (i, row) in r.rows.iter().enumerate() {
+            assert_eq!(row.position.is_none(), row.value == "\u{2014}", "{row:?}");
+            assert_eq!(row.position.is_some(), lit(i), "{row:?}");
+        }
+        (0..r.rows.len()).filter(|&i| lit(i)).count()
+    };
+    let now = Instant::now();
+    let mut st = VocalTractState::new();
+    st.set_voice(Voice::Take("t1".into()));
+    st.feed(None, 1.0, now);
+    assert_eq!(markers(&st), 0, "no take");
+    st.feed(Some(ee()), 1.1, now);
+    assert_eq!(markers(&st), 7, "a voice");
+    // Held when it stops, but for the vocal folds: they are at rest.
+    let mut silence = ee();
+    silence.voiced = false;
+    st.feed(Some(silence), 1.2, now);
+    assert_eq!(markers(&st), 6, "resting");
+}
+
 #[test]
 fn the_panel_says_when_the_estimate_is_being_worked_out() {
     let now = Instant::now();

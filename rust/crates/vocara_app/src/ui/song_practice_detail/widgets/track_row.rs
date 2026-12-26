@@ -104,6 +104,7 @@ use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::fx_bus::{FxBus, BUS_COLOR};
 use vocara_model::util::dart_num::round_to_i64;
 
+use super::analysis_lanes::{hint_playhead, NO_AUDIO_HINT};
 use super::track_context_menu::argb;
 use crate::ui::core::icons::{self, Icon};
 use crate::ui::core::theme::{alpha, boxed, clip, fill, font, radius, type_scale, Studio};
@@ -117,7 +118,7 @@ use crate::ui::core::widgets::material_tooltip::{material_tooltip, told_apart_to
 use crate::ui::core::widgets::opacity_layer::{opacity_layer, Effects as _};
 use crate::ui::core::widgets::painter::KeyedCache;
 use crate::ui::core::widgets::studio_controls::studio_fader;
-use crate::ui::core::widgets::studio_text::studio_text;
+use crate::ui::core::widgets::studio_text::{line_width, studio_text, ELLIPSIS};
 use crate::ui::core::widgets::waveform_painter::{
     visible_peak_slice, LiveWaveformPainter, PeakSlice, PlayheadPainter, TimelineGridPainter,
     WaveformPainter,
@@ -542,6 +543,7 @@ pub struct TrackRow<'a, M> {
     silenced: bool,
     reorderable: bool,
     selected_clip_id: Option<String>,
+    missing_clips: Vec<String>,
     recording: Option<(&'a [f64], i64)>,
     can_expand: bool,
     expanded: bool,
@@ -576,6 +578,7 @@ pub fn track_row<'a, M>(
         silenced: false,
         reorderable: false,
         selected_clip_id: None,
+        missing_clips: Vec::new(),
         recording: None,
         can_expand: false,
         expanded: false,
@@ -630,6 +633,13 @@ impl<'a, M> TrackRow<'a, M> {
     /// The selected clip on this lane (highlighted), if any.
     pub fn selected_clip_id(mut self, id: Option<&str>) -> Self {
         self.selected_clip_id = id.map(str::to_string);
+        self
+    }
+
+    /// The clips (by id) whose audio file is missing: each says so, where
+    /// it looked as one that is heard.
+    pub fn missing_clips(mut self, ids: Vec<String>) -> Self {
+        self.missing_clips = ids;
         self
     }
 
@@ -1296,7 +1306,8 @@ impl LaneState {
 
 /// `_Body`: the timeline lane — the bar lines, each clip as a block, the
 /// forming take while recording, the note markers and the playhead — and
-/// its input (see the module docs).
+/// its input (see the module docs). That of an empty take says so, as its
+/// analysis lanes do: it was blank, as a lane whose take is out of view is.
 fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     let track = r.track;
     let label = r.label.clone();
@@ -1307,7 +1318,9 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     let position_ms = r.position_ms;
     let lane_selected = r.selected;
     let selected_clip_id = r.selected_clip_id.clone();
+    let missing_clips = r.missing_clips.clone();
     let recording = r.recording;
+    let empty = !track.has_clip() && !track.is_backing() && recording.is_none();
     let lanes = responsive(move |size| {
         let width = f64::from(size.width);
         let block_height = (size.height - 2.0 * CLIP_INSET).max(0.0);
@@ -1323,6 +1336,12 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             .height(Length::Fill)
             .into(),
         ];
+        if empty {
+            let says = text(NO_AUDIO_HINT)
+                .size(type_scale::LABEL)
+                .color(Studio::TEXT_FAINT);
+            layers.push(center(says).into());
+        }
         // Each clip — its own block, by id.
         for clip in &track.clips {
             let Some(v) = clip_box(clip, false, dur, view_start, width) else {
@@ -1334,7 +1353,10 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
                 &v,
                 accent,
                 clip_look(lane_selected, selected_clip_id.as_deref(), &clip.id),
-                muted,
+                Heard {
+                    muted,
+                    missing: missing_clips.contains(&clip.id),
+                },
                 block_height,
             );
             // From the keyboard, as a click on it does.
@@ -1385,7 +1407,9 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
                 .key(DELETE_KEYS, Message::DeleteNote(note.id.clone()));
             layers.push(pin(marker).x(at.x).y(at.y).into());
         }
-        layers.push(
+        layers.push(if empty {
+            hint_playhead(NO_AUDIO_HINT, position_ms, dur, view_start)
+        } else {
             canvas_widget(PlayheadPainter {
                 position_ms,
                 timeline_duration_ms: dur,
@@ -1395,8 +1419,8 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
             })
             .width(Length::Fill)
             .height(Length::Fill)
-            .into(),
-        );
+            .into()
+        });
         stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1445,16 +1469,24 @@ fn border_overlay<'a>(color: Color) -> Element<'a, Message> {
 /// The region's 13 px header band in `color`, holding `name` (10 px,
 /// `name_color`), rounded where the region is. A name longer than its clip
 /// is cut in its middle, as the lane's header cuts it: it ended in the
-/// middle of a letter.
-fn region_header<'a>(name: &str, color: Color, name_color: Color) -> Element<'a, Message> {
-    container(
+/// middle of a letter. A region too narrow for the ellipsis itself has the
+/// band alone: it showed two of its dots.
+fn region_header<'a>(
+    name: &str,
+    width: f32,
+    color: Color,
+    name_color: Color,
+) -> Element<'a, Message> {
+    const PAD: f32 = 6.0;
+    let named = width - PAD * 2.0 >= line_width(ELLIPSIS, type_scale::AXIS, font::REGULAR);
+    container(named.then(|| {
         studio_text(name.to_string())
             .size(type_scale::AXIS)
             .line_height(iced::Pixels(clip::HEADER_HEIGHT))
             .color(name_color)
-            .ellipsis_middle(),
-    )
-    .padding(Padding::from([0, 6]))
+            .ellipsis_middle()
+    }))
+    .padding(Padding::from([0.0, PAD]))
     .width(Length::Fill)
     .height(clip::HEADER_HEIGHT)
     .clip(true)
@@ -1478,31 +1510,61 @@ fn region_header<'a>(name: &str, color: Color, name_color: Color) -> Element<'a,
 /// neutral.
 pub const CLIP_NAME: Color = Color::from_rgb8(0xD4, 0xD4, 0xDC);
 
+/// What a clip says whose audio file is missing: what the analysis tabs
+/// say of its take, as short as a clip is.
+pub const MISSING_FILE: &str = "Audio file missing";
+
+/// Whether a clip is heard, and why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Heard {
+    /// Its take is muted, or silenced by a solo.
+    muted: bool,
+    /// Its audio file is missing.
+    missing: bool,
+}
+
 /// `_Region`: an audio region (`DESIGN.md`, Track colours) — filled with
 /// the track's `color` at 10 % (16 % lit), outlined at 32 %
 /// (`CLIP_SELECTED_OUTLINE` selected), a 13 px header band at 22 % (34 %
 /// lit) with the take's `name`, and the waveform under it (or
-/// "Analyzing…" until its peaks are in); a muted take's at 60 %. All of it
-/// over the arrange's background, so the clip is opaque.
+/// "Analyzing…" until its peaks are in); a muted take's at 60 %. One whose
+/// audio file is missing reads [`MISSING_FILE`] over a trace of its
+/// waveform. All of it over the arrange's background, so the clip is opaque.
 fn clip_region<'a>(
     clip: &AudioClip,
     name: &str,
     v: &VisibleSpan,
     color: Color,
     look: ClipLook,
-    muted: bool,
+    Heard { muted, missing }: Heard,
     height: f32,
 ) -> Element<'a, Message> {
     let selected = look == ClipLook::Selected;
-    let inner: Element<'a, Message> = if clip.has_waveform() {
+    let waveform = |opacity: f32| {
         WaveformPainter::sliced(clip_peaks(clip), v.slice.clone(), color)
-            .opacity(if muted {
-                clip::WAVEFORM_MUTED
-            } else {
-                clip::WAVEFORM
-            })
+            .opacity(opacity)
             .into_canvas()
+    };
+    let inner: Element<'a, Message> = if missing {
+        let says = studio_text(MISSING_FILE)
+            .size(type_scale::AXIS)
+            .color(Studio::TEXT_SECONDARY)
+            .ellipsis(1);
+        let trace = clip
+            .has_waveform()
+            .then(|| waveform(clip::WAVEFORM_MISSING));
+        let said = container(says).padding([0, 2]);
+        stack![Space::new().width(Length::Fill).height(Length::Fill)]
+            .push(trace)
+            .push(said.center(Length::Fill))
             .into()
+    } else if clip.has_waveform() {
+        let opacity = if muted {
+            clip::WAVEFORM_MUTED
+        } else {
+            clip::WAVEFORM
+        };
+        waveform(opacity).into()
     } else {
         center(
             text("Analyzing…")
@@ -1519,6 +1581,7 @@ fn clip_region<'a>(
     let block = container(column![
         region_header(
             name,
+            v.width as f32,
             alpha(color, header_alpha),
             if selected { Color::WHITE } else { CLIP_NAME },
         ),
@@ -1553,9 +1616,15 @@ fn clip_region<'a>(
     // On the arrange's background, opaque: a later clip over an earlier one
     // (the one heard there) hides it, where the two showed through each
     // other as a third clip.
-    container(region)
-        .style(|_| boxed(Some(Studio::BACKGROUND), 4.0, None))
-        .into()
+    let region = container(region).style(|_| boxed(Some(Studio::BACKGROUND), 4.0, None));
+    if missing {
+        // On a clip too short for the words.
+        material_tooltip(region, format!("{MISSING_FILE}."), 6.0)
+            .when_cut()
+            .into()
+    } else {
+        region.into()
+    }
 }
 
 /// `_FormingClip`: the clip forming while recording, in `RECORD`. Draws its
@@ -1569,6 +1638,7 @@ fn forming_clip<'a>(painter: LiveWaveformPainter, width: f32, height: f32) -> El
     let block = container(column![
         region_header(
             "Recording",
+            width,
             alpha(color, clip::HEADER_SELECTED),
             Color::WHITE
         ),

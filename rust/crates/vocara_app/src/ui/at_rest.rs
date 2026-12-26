@@ -200,6 +200,15 @@ pub(crate) fn heard<M: Send + 'static>(
     at: Instant,
     time: Duration,
 ) -> Vec<M> {
+    heard_of(subscription, window::Event::RedrawRequested(at), time)
+}
+
+/// What `subscription` sends within `time` of `event`, as [`heard`].
+pub(crate) fn heard_of<M: Send + 'static>(
+    subscription: Subscription<M>,
+    event: window::Event,
+    time: Duration,
+) -> Vec<M> {
     const STARTED: Duration = Duration::from_millis(1);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -209,7 +218,7 @@ pub(crate) fn heard<M: Send + 'static>(
     runtime.block_on(async {
         let frame = subscription::Event::Interaction {
             window: window::Id::unique(),
-            event: Event::Window(window::Event::RedrawRequested(at)),
+            event: Event::Window(event),
             status: iced::event::Status::Ignored,
         };
         let begun = tokio::time::Instant::now();

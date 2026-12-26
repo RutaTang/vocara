@@ -784,9 +784,9 @@ pub fn minus_sign(text: impl Into<String>) -> String {
 }
 
 /// A signed reading as a readout shows it, `digits` after the point: "+1.5",
-/// "−1.5" with a true minus. One that reads as zero takes the plus an exact
-/// zero has ("+0.0"): taken from the value's own sign, a reading just under
-/// zero read "−0.0". No reading (NaN, infinite) is a dash: signed, it
+/// "−1.5" with a true minus. One that reads as zero has no sign ("0.0"), as
+/// a fader's has none: it read "+0.0", above zero by nothing, and just under
+/// zero "−0.0". No reading (NaN, infinite) is a dash: signed, it
 /// read "−NaN" or "+Infinity".
 pub fn signed_fixed(v: f64, digits: usize) -> String {
     if !v.is_finite() {
@@ -794,7 +794,11 @@ pub fn signed_fixed(v: f64, digits: usize) -> String {
     }
     let figure = to_string_as_fixed(v.abs(), digits);
     let zero = figure.bytes().all(|b| b == b'0' || b == b'.');
-    let sign = if v >= 0.0 || zero { '+' } else { '\u{2212}' };
+    let sign = match (zero, v >= 0.0) {
+        (true, _) => "",
+        (false, true) => "+",
+        (false, false) => "\u{2212}",
+    };
     format!("{sign}{figure}")
 }
 
@@ -1535,7 +1539,7 @@ mod tests {
     }
 
     // A reading just under zero read "−0.0 dB" (H1−H2, the gap table,
-    // Timbre), and a signed one "−0.0" where zero reads "+0.0".
+    // Timbre), and a signed one "−0.0" where zero reads "0.0".
     #[test]
     fn a_reading_of_zero_has_no_minus() {
         assert_eq!(minus_sign("-14.0 dB"), "\u{2212}14.0 dB");
@@ -1552,9 +1556,9 @@ mod tests {
         );
         assert_eq!(signed_fixed(2.5, 1), "+2.5");
         assert_eq!(signed_fixed(-2.5, 1), "\u{2212}2.5");
-        assert_eq!(signed_fixed(0.0, 1), "+0.0");
-        assert_eq!(signed_fixed(-0.04, 1), "+0.0");
-        assert_eq!(signed_fixed(-0.0, 0), "+0");
+        assert_eq!(signed_fixed(0.0, 1), "0.0");
+        assert_eq!(signed_fixed(-0.04, 1), "0.0");
+        assert_eq!(signed_fixed(-0.0, 0), "0");
         assert_eq!(signed_fixed(-0.06, 1), "\u{2212}0.1");
         for none in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(signed_fixed(none, 1), "\u{2014}", "{none}");

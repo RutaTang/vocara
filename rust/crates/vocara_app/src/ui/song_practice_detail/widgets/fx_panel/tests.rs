@@ -1576,14 +1576,14 @@ fn the_readout_pill_reads_frequency_and_signed_gain() {
         readout_pill_text(&band(2500.0, -6.0), false),
         "2.5 kHz  ·  −6.0 dB"
     );
-    // Just under zero it read "−0.0 dB"; zero is "+0.0" either side.
+    // Just under zero it read "−0.0 dB"; zero is "0.0" either side.
     assert_eq!(
         readout_pill_text(&band(250.0, -0.04), false),
-        "250 Hz  ·  +0.0 dB"
+        "250 Hz  ·  0.0 dB"
     );
     assert_eq!(
         readout_pill_text(&band(250.0, 0.0), false),
-        "250 Hz  ·  +0.0 dB"
+        "250 Hz  ·  0.0 dB"
     );
     assert_eq!(fmt_hz(999.6), "1000 Hz");
     let band = EqBand {
@@ -1592,7 +1592,7 @@ fn the_readout_pill_reads_frequency_and_signed_gain() {
     };
     assert_eq!(
         readout_pill_text(&band, true),
-        "250 Hz  ·  +0.0 dB  ·  Q 1.19"
+        "250 Hz  ·  0.0 dB  ·  Q 1.19"
     );
 }
 

@@ -57,7 +57,6 @@ use vocara_services::graph_audio_playback_service::{
     GraphAudioPlaybackService, SyncError, SyncHandle,
 };
 use vocara_services::playback_engine::{BusPlayback, PlaybackEngine, TrackPlayback};
-use vocara_store::db::AssetStore;
 
 /// Whether a track is heard given its mute/solo and whether any track is
 /// soloed. Mute *always* silences a track; solo only isolates which tracks
@@ -339,6 +338,14 @@ impl EngineHandle {
         }
     }
 
+    /// Has the next sync open every file anew, as one changed under its name.
+    /// An engine other than the native one holds none open.
+    pub fn restage(&self) {
+        if let EngineHandle::Graph(g) = self {
+            g.restage();
+        }
+    }
+
     /// Queues a sync to `tracks` and `buses` now (Dart's synchronous `sync()`
     /// prologue) and hands back its wait.
     pub fn queue_sync(&self, tracks: Vec<TrackPlayback>, buses: Vec<BusPlayback>) -> PendingSync {
@@ -476,6 +483,12 @@ pub trait MixerHost {
         self.set_practice(next);
     }
 
+    /// Whether there is no audio file at a clip's `path`: the engine leaves
+    /// such a clip out, and so do the lanes' envelopes.
+    fn is_missing(&self, _path: &str) -> bool {
+        false
+    }
+
     fn toast(&mut self, message: &str);
 
     /// Selects a just-created/duplicated bus (bus and track selection are
@@ -548,6 +561,9 @@ struct EnvelopeKey {
     live: Option<(Vec<f64>, i64, i64)>,
     buses: Vec<Arc<FxBus>>,
     tracks: Vec<Arc<AudioTrack>>,
+    /// The paths of the tracks' clips with no file at them: one can go, and
+    /// be back, with nothing of its track changed.
+    missing: Vec<String>,
 }
 
 impl EnvelopeKey {
@@ -579,6 +595,7 @@ impl EnvelopeKey {
             && self.recording == other.recording
             && self.target == other.target
             && self.live == other.live
+            && self.missing == other.missing
             && self.buses.len() == other.buses.len()
             && self
                 .buses
@@ -1885,6 +1902,9 @@ impl MixerController {
     /// What lane `bus_id`'s envelope (`None`: the master's) reads now.
     fn envelope_key(&self, host: &dyn MixerHost, master_lane: bool) -> EnvelopeKey {
         let recording = host.is_recording();
+        let tracks = host.all_tracks();
+        let clips = tracks.iter().flat_map(|t| &t.clips);
+        let missing = clips.filter(|c| host.is_missing(&c.audio_file_path));
         EnvelopeKey {
             timeline: host.practice().map(|p| p.timeline_duration_ms),
             master: self.master_volume(host),
@@ -1909,17 +1929,19 @@ impl MixerController {
                 None
             },
             buses: self.fx_buses(host).to_vec(),
-            tracks: host.all_tracks(),
+            missing: missing.map(|c| c.audio_file_path.clone()).collect(),
+            tracks,
         }
     }
 
     /// `fold`'s envelope for `bus_id`, refolded only when what it reads
     /// changed: the timeline length, the master gain, the A/B backing, each
     /// bus's mute, solo and routing, each track's mute, solo, level, routing
-    /// and clips, and the take being recorded (its live envelope for the
-    /// master only). Not a pan or FX tick, nor a bus's level, pan or FX,
-    /// which no envelope shows: keyed on whole tracks and the bus list, each
-    /// of those refolded the master and every bus lane at pointer rate.
+    /// and clips, which of those have no audio file, and the take being
+    /// recorded (its live envelope for the master only). Not a pan or FX
+    /// tick, nor a bus's level, pan or FX, which no envelope shows: keyed on
+    /// whole tracks and the bus list, each of those refolded the master and
+    /// every bus lane at pointer rate.
     fn envelope(
         &self,
         host: &dyn MixerHost,
@@ -1952,9 +1974,21 @@ impl MixerController {
 
     /// Folds what is heard of every clip of `t` into `out`
     /// ([`Self::fold_into`]): a peak under a clip on top of its own is left
-    /// out, as it is from playback (`lane_visible_spans`).
-    fn fold_lane(out: &mut [f64], timeline_ms: i64, t: &AudioTrack, gain: f64, on_timeline: bool) {
+    /// out, as it is from playback (`lane_visible_spans`), and so is a clip
+    /// whose audio file is missing, which the master's envelope showed as
+    /// sound.
+    fn fold_lane(
+        host: &dyn MixerHost,
+        out: &mut [f64],
+        timeline_ms: i64,
+        t: &AudioTrack,
+        gain: f64,
+        on_timeline: bool,
+    ) {
         for (i, c) in t.clips.iter().enumerate() {
+            if host.is_missing(&c.audio_file_path) {
+                continue;
+            }
             let above = &t.clips[i + 1..];
             Self::fold_into(
                 out,
@@ -2038,7 +2072,7 @@ impl MixerController {
             if !self.audible_track(host, &t, &solo) {
                 continue;
             }
-            Self::fold_lane(&mut out, tl, &t, gain, false);
+            Self::fold_lane(host, &mut out, tl, &t, gain, false);
         }
         out
     }
@@ -2078,7 +2112,7 @@ impl MixerController {
             // Fold every clip of the take (not just the primary), so trailing
             // punched-in clips of a multi-clip take show in the master
             // envelope — matching the bus lanes.
-            Self::fold_lane(&mut out, tl, &t, gain, true);
+            Self::fold_lane(host, &mut out, tl, &t, gain, true);
         }
         // The take being laid down isn't a track yet — fold its live envelope
         // in.
@@ -2139,8 +2173,8 @@ impl MixerController {
     }
 
     /// The lanes the mix lets be heard past [from_ms] that lack an audio
-    /// file, each with the clips heard of it that do: the engine leaves those
-    /// out, and plays the rest.
+    /// file ([`MixerHost::is_missing`]), each with the clips heard of it that
+    /// do: the engine leaves those out, and plays the rest.
     pub fn lanes_without_audio(
         &self,
         host: &dyn MixerHost,
@@ -2157,9 +2191,8 @@ impl MixerController {
                 .into_iter()
                 .filter(|(p, _)| p.duration_ms <= 0 || p.start_ms + p.duration_ms > from_ms)
                 .map(|(_, clip)| clip);
-            // What a clip whose file isn't there has for its path.
-            let missing = heard.filter(|c| AssetStore::asset_id_of(&c.audio_file_path).is_some());
-            let files: HashSet<&str> = missing.map(|c| c.audio_file_path.as_str()).collect();
+            let paths = heard.map(|c| c.audio_file_path.as_str());
+            let files: HashSet<&str> = paths.filter(|path| host.is_missing(path)).collect();
             let files = files.len();
             if files > 0 {
                 lanes.push((t, files));

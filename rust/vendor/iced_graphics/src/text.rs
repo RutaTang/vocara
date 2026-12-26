@@ -250,8 +250,16 @@ pub fn align(
             || buffer.lines.first().is_some_and(|line| {
                 line.layout_opt().is_some_and(|layout| layout.len() > 1)
             });
+        // vocara: a single line too is aligned by its words where it ends
+        // with a space, which its width counts.
+        let ends_with_a_space = |buffer: &cosmic_text::Buffer| {
+            (has_rtl || align != cosmic_text::Align::Left)
+                && buffer
+                    .layout_runs()
+                    .any(|run| words_width(&run) < run.line_w)
+        };
 
-        if has_multiple_lines {
+        if has_multiple_lines || ends_with_a_space(buffer) {
             for line in &mut buffer.lines {
                 let _ = line.set_align(Some(align));
             }

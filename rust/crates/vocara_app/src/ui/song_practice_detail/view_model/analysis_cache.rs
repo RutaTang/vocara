@@ -61,8 +61,9 @@ use vocara_services::audio_dsp::AnalysisParams;
 use vocara_services::graph_audio_playback_service::GraphAudioPlaybackService;
 use vocara_services::mic_permission;
 use vocara_services::monitor_service::{downmix_interleaved_stereo, LiveMonitor, MonitorService};
-use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses};
+use vocara_services::spectrogram_service::{NoAnalysis, SpectrogramAnalyses, TakeAnalysisBundle};
 use vocara_services::vocal_tract::{suggested_body, VocalTractState, VocalTractTrack};
+use vocara_store::db::AssetStore;
 use vocara_tract::anatomy::BodyMix;
 
 use super::analysis_source::AnalysisSource;
@@ -71,14 +72,16 @@ use super::song_practice_detail_view_model::clip_heard_at;
 
 mod finished;
 mod job;
+mod left_behind;
 
-use finished::file_at;
 pub use finished::FinishedAnalyses;
+pub(super) use finished::{file_at, FileStamp, STILL_WRITTEN};
 pub use job::{AnalysisJob, JobDone, JobKind, MergedLane, WantedProbe};
 use job::{OnScreen, Outcome, ShownIn, Work};
+use left_behind::Asked;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The tabs of the collapsible bottom dock — one analysis feature each, plus
 /// the mixer. The spectral ones and the vocal tract can also show the live
@@ -554,8 +557,9 @@ pub struct AnalysisCache {
     /// writes — heavy computes queue through the app-wide analysis gate's two
     /// slots, so a multi-clip aggregate that kept feeding clips into it after
     /// its screen closed made the NEXT screen's analysis wait behind results
-    /// no one would read. An already-admitted compute cannot be recalled; the
-    /// guarantee is that no FURTHER one is admitted.
+    /// no one would read. The computes in flight go on without the cache,
+    /// behind that screen's (see [`left_behind`]); the guarantee is that no
+    /// FURTHER one is admitted.
     disposed: bool,
     /// [`AnalysisCache::disposed`] for the jobs' `wanted` probes.
     disposed_flag: Arc<AtomicBool>,
@@ -597,6 +601,10 @@ pub struct AnalysisCache {
     /// deleted take, a split or merged-away clip — where redoing it only
     /// re-decoded a dead file into one of the app-wide analysis slots.
     recompute_on_stale: HashSet<String>,
+    /// Paths whose file was written to as it was last analyzed: read again
+    /// after [`STILL_WRITTEN`]. At once, one that is copied there slowly was
+    /// read again and again for as long as that took.
+    still_written: HashSet<String>,
     // Paths whose compute finished but produced nothing (non-WAV imports,
     // missing or truncated files). Latched so a null result is never retried
     // — otherwise the always-on inspector would re-launch the read + compute
@@ -697,6 +705,8 @@ pub struct AnalysisCache {
     groups: HashMap<u64, Group>,
     microtasks: VecDeque<Microtask>,
     effects: Vec<AnalysisEffect>,
+    /// See [`AnalysisCache::take_file_change`].
+    saw_file_change: bool,
 }
 
 /// The cache bound to its host: the song screen's [`AnalysisSource`].
@@ -804,9 +814,10 @@ impl AnalysisCache {
             let budget = budget.unwrap_or_else(|| analysis_cache_budget().clone());
             Arc::new(FinishedAnalyses::new(&budget))
         });
-        // What was finished as another page was open, of a file that is not
-        // as it was.
-        finished.drop_changed();
+        // Of a file that could not all be read: it is tried again. One that is
+        // not as it was is told by the page's first look at its files
+        // ([`AnalysisCache::file_is_now`]).
+        finished.drop_failed();
         let live = options
             .live_monitor
             .unwrap_or_else(|| Arc::clone(&monitor) as Arc<dyn LiveMonitor>);
@@ -829,6 +840,7 @@ impl AnalysisCache {
             metrics_in_flight: HashMap::new(),
             path_generation: HashMap::new(),
             recompute_on_stale: HashSet::new(),
+            still_written: HashSet::new(),
             spectrogram_unavailable: HashSet::new(),
             metrics_unavailable: HashSet::new(),
             no_analysis: HashMap::new(),
@@ -865,6 +877,7 @@ impl AnalysisCache {
             groups: HashMap::new(),
             microtasks: VecDeque::new(),
             effects: Vec::new(),
+            saw_file_change: false,
         }
     }
 
@@ -2230,7 +2243,7 @@ impl AnalysisCache {
             return;
         }
         let signal = self.signal();
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         match half {
             Half::Spectrogram => {
                 self.spectrogram_in_flight.insert(path.to_string(), signal);
@@ -2296,7 +2309,7 @@ impl AnalysisCache {
         // half a later caller asks for, it joins this work instead of starting
         // its own or giving up.
         let signal = self.signal();
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         self.spectrogram_in_flight.insert(path.to_string(), signal);
         self.metrics_in_flight.insert(path.to_string(), signal);
         self.spectrogram_loading.insert(path.to_string());
@@ -2368,7 +2381,7 @@ impl AnalysisCache {
         {
             return;
         }
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         self.eq_spectro_loading.insert(path.to_string());
         self.start_compute(
             JobKind::EqSpectrogram,
@@ -2431,9 +2444,6 @@ impl AnalysisCache {
             self.notify();
             self.wait(done, Waiter { join: None, then });
             return;
-        }
-        for clip in &track.clips {
-            self.about_to_read(&clip.audio_file_path);
         }
         self.agg_in_flight.insert(track.id.clone(), key.clone());
         self.agg_loading.insert(key.clone());
@@ -2567,6 +2577,8 @@ impl AnalysisCache {
         // ~250 ms in the dock's getters). Asked again once a slot admits it:
         // one queued while the screen closed took the slot from the next
         // screen's analysis.
+        let files = r.track.clips.iter().map(|c| c.audio_file_path.clone());
+        let files = files.collect();
         let wanted = WantedProbe::not_disowned(
             Arc::clone(&self.disposed_flag),
             Arc::clone(&self.on_screen),
@@ -2581,6 +2593,9 @@ impl AnalysisCache {
                 gate: self.gate,
                 metrics,
                 specs,
+                files,
+                practice: self.practice_id.clone(),
+                finished: Arc::clone(&self.finished),
                 wanted,
             },
         }));
@@ -2877,7 +2892,8 @@ impl AnalysisCache {
     /// Tears the cache down: no further compute is admitted, the capture
     /// pump and the heal retry stop, and the live capture closes. What was
     /// finished stays, for the page's picture as it leaves and for the next
-    /// page of the practice.
+    /// page of the practice, and what computes of the clips shown is
+    /// finished for that one.
     pub fn dispose(&mut self) {
         self.disposed = true;
         self.disposed_flag.store(true, Ordering::SeqCst);
@@ -2901,8 +2917,14 @@ impl AnalysisCache {
     #[must_use]
     pub fn job_done(&mut self, done: JobDone, host: &dyn AnalysisHost) -> Vec<AnalysisEffect> {
         self.follow(host);
+        if !self.disposed {
+            for (path, file) in &done.changed {
+                self.saw_file_change |= self.file_is_now(path, *file);
+            }
+        }
         match self.pending.remove(&done.id) {
             Some(Pending::Compute(c)) => {
+                self.read_to_the_end(&c, &done);
                 if c.generation == self.generation_of(&c.path) && !done.stopped {
                     match done.why_none {
                         Some(why) => self.no_analysis.insert(c.path.clone(), why),
@@ -2996,11 +3018,11 @@ impl AnalysisCache {
                 self.finished.spectrograms.insert(path.clone(), spec);
             }
             Ok(Some(Landed::Metrics(m))) => {
-                self.finished.metrics.insert(path.clone(), m);
-                // An LTAS read while these were computing was built ungated
-                // (see `selected_ltas`); drop it so the next read applies the
-                // voiced gate.
-                lock(&self.finished.derived).ltas.remove(&path);
+                let half = TakeAnalysisBundle {
+                    metrics: Some(m),
+                    ..TakeAnalysisBundle::default()
+                };
+                self.finished.keep(&path, half);
             }
             Ok(None) if stopped => {}
             Ok(None) => match half {
@@ -3056,7 +3078,7 @@ impl AnalysisCache {
     fn both_landed(
         &mut self,
         c: Compute,
-        result: Result<Option<vocara_services::spectrogram_service::TakeAnalysisBundle>, String>,
+        result: Result<Option<TakeAnalysisBundle>, String>,
         stopped: bool,
     ) {
         let path = c.path;
@@ -3074,41 +3096,13 @@ impl AnalysisCache {
             Ok(None) if stopped => {}
             Ok(both) => {
                 let both = both.unwrap_or_default();
-                match both.spectrogram {
-                    Some(spec) => self.finished.spectrograms.insert(path.clone(), spec),
-                    None => {
-                        self.spectrogram_unavailable.insert(path.clone());
-                    }
+                if both.spectrogram.is_none() {
+                    self.spectrogram_unavailable.insert(path.clone());
                 }
-                match both.metrics {
-                    Some(m) => {
-                        self.finished.metrics.insert(path.clone(), m);
-                        // See half_landed's identical drop.
-                        lock(&self.finished.derived).ltas.remove(&path);
-                    }
-                    None => {
-                        self.metrics_unavailable.insert(path.clone());
-                    }
+                if both.metrics.is_none() {
+                    self.metrics_unavailable.insert(path.clone());
                 }
-                // The pair's LTAS and voice profile were derived on the
-                // analysis worker (see TakeAnalysisBundle), so the getters
-                // find them memoized instead of building them on the UI
-                // thread. Seeded only while every source is still resident —
-                // an insert above can evict — so a derived memo never
-                // outlives what it was derived from.
-                let spec_held = self.finished.spectrograms.contains_key(&path);
-                let metrics_held = self.finished.metrics.contains_key(&path);
-                let mut d = lock(&self.finished.derived);
-                if let Some(ltas) = both.ltas {
-                    if spec_held && metrics_held {
-                        d.ltas.insert(path.clone(), ltas);
-                    }
-                }
-                if let Some(profile) = both.profile {
-                    if metrics_held {
-                        d.profile.insert(path.clone(), profile);
-                    }
-                }
+                self.finished.keep(&path, both);
             }
             Err(_) => {
                 // Compute failed; latch both so neither is retried (matching
@@ -3247,18 +3241,58 @@ impl AnalysisCache {
         self.generation_cell(path).fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Notes the file at `path` as it is before it is read, for the analyses
-    /// kept of it, and tells its generation. One that changed since it was
-    /// noted last, with nobody to say so (a sync while the page is open), is
-    /// as good as re-analyzed: what an analysis still in flight read is the
-    /// old one's, and landed as the new one's for good.
-    fn about_to_read(&mut self, path: &str) -> u64 {
-        let file = file_at(path);
-        if self.finished.is_of_another(path, file) {
+    /// A compute ended: whether the file it began to read is still the one
+    /// at its path. Another put there meanwhile, or none, and what it read is
+    /// not what a lane or the dock may show for it: it is made again, of the
+    /// file that is there. Nobody looked, and the old voice's curves stood
+    /// over the new one's take until the song was opened again.
+    fn read_to_the_end(&mut self, c: &Compute, done: &JobDone) {
+        if self.disposed || done.stopped || c.generation != self.generation_of(&c.path) {
+            return;
+        }
+        if self.file_is_now(&c.path, done.file) {
+            self.saw_file_change = true;
+            self.still_written.insert(c.path.clone());
+        }
+        // Gone before it was read. A clip whose file was missing as the song
+        // was read has the asset's reference for a path instead.
+        if done.file.is_none() && AssetStore::asset_id_of(&c.path).is_none() {
+            self.saw_file_change = true;
+        }
+    }
+
+    /// Whether the page was left, for a job of its to ask.
+    pub(super) fn left(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.disposed_flag)
+    }
+
+    /// Whether a file was seen since this was last asked to have changed, or
+    /// to have gone, as it was read: the page looks at the others of the song
+    /// then, and at what it shows of them besides their analyses.
+    pub(super) fn take_file_change(&mut self) -> bool {
+        std::mem::take(&mut self.saw_file_change)
+    }
+
+    /// Drops what is kept of the file at `path` if that was another than
+    /// `file`, which is there now, and says whether it was. To be asked for
+    /// again by who shows it
+    /// ([`AnalysisCache::ensure_selected_spectrogram`],
+    /// [`AnalysisCache::refresh_expanded_lanes`]).
+    pub(super) fn file_is_now(&mut self, path: &str, file: FileStamp) -> bool {
+        let changed = self.finished.is_of_another(path, file);
+        if changed {
             self.evict_analysis(path, true);
         }
-        self.finished.analyzing(path, file, &self.practice_id);
-        self.generation_of(path)
+        changed
+    }
+
+    /// Has the file at `path` read again if it couldn't be: it is back.
+    pub(super) fn file_is_back(&mut self, path: &str) {
+        self.spectrogram_unavailable.remove(path);
+        self.metrics_unavailable.remove(path);
+        self.eq_spectro_unavailable.remove(path);
+        self.no_analysis.remove(path);
+        self.evict_aggregates_folding(path);
     }
 
     /// Starts a clip compute on a worker: Dart's call into the service, whose
@@ -3283,11 +3317,16 @@ impl AnalysisCache {
         self.effects.push(AnalysisEffect::Run(AnalysisJob {
             id,
             work: Work::Compute {
-                kind,
                 service: Arc::clone(&self.spectrograms),
-                path: path.to_string(),
                 params,
-                wanted,
+                asked: Asked {
+                    path: path.to_string(),
+                    kind,
+                    practice: self.practice_id.clone(),
+                    wanted,
+                },
+                finished: Arc::clone(&self.finished),
+                still_written: self.still_written.remove(path),
             },
         }));
     }

@@ -124,6 +124,7 @@ impl Vm {
         Inspector {
             open: true,
             selected_track: self.track.as_ref(),
+            missing: false,
             selected_bus: self.bus.as_deref(),
             fx_buses: &self.buses,
             takes: &self.takes,
@@ -410,7 +411,7 @@ fn a_backings_note_stands_in_the_middle_of_its_room_in_a_short_strip_too() {
     let mut vm = Vm::new().track(backing);
     let mut note = |height: f32| {
         vm.height = Some(HEADER_HEIGHT + height);
-        bounds(&mut ui(), &vm, "This track plays dry, with no effects.").y
+        bounds(&mut ui(), &vm, NO_EFFECTS).y
     };
     let fits = IDENTITY_HEIGHT + IDENTITY_END + FOOTER_HEIGHT + MIN_FX_HEIGHT;
     let tall = note(fits);
@@ -619,10 +620,7 @@ fn a_backing_strip_plays_dry_and_routes_nowhere() {
         backing.kind = kind;
         let vm = Vm::new().track(backing).buses(vec![bus("a", "Reverb")]);
         let mut ui = ui();
-        assert_eq!(
-            count(&mut ui, &vm, "This track plays dry, with no effects."),
-            1
-        );
+        assert_eq!(count(&mut ui, &vm, NO_EFFECTS), 1);
         assert_eq!(count(&mut ui, &vm, "Output"), 0);
         assert_eq!(count(&mut ui, &vm, "M"), 1);
     }
@@ -1390,8 +1388,13 @@ fn the_summary_says_why_it_shows_nothing() {
         selected_track: None,
         ..summary(&take)
     };
-    // As every tab says it.
-    assert!(summary_texts(none).contains(&voiceprint_view::SELECT_TAKE_HINT.to_string()));
+    // As every tab says it. "Select a recorded take to analyze." told the
+    // singer of a new song to select what is not there.
+    assert_eq!(
+        voiceprint_view::SELECT_TAKE_HINT,
+        "Record or select a take to analyze it."
+    );
+    assert_eq!(summary_texts(none), [voiceprint_view::SELECT_TAKE_HINT]);
     let mut backing = vocal("b");
     backing.kind = AudioTrackKind::Reference;
     assert!(summary_texts(summary(&backing)).contains(&voiceprint_view::BACKING_HINT.to_string()));
@@ -1412,6 +1415,72 @@ fn the_summary_says_why_it_shows_nothing() {
         DateTime::utc_ymd(2026, 1, 1),
     );
     assert!(summary_texts(summary(&empty)).contains(&"No audio in this take yet.".to_string()));
+}
+
+/// A silent take's summary was "No pitch detected" and six dashes. One with
+/// no pitch but a loudness (a breath) still has cards.
+#[test]
+fn the_summary_of_a_silent_take_says_that_it_is_silent() {
+    let take = vocal("t1");
+    let texts_of = |samples: &[f32]| {
+        let got = compute_voice_metrics_and_spectrogram(samples, SR, AnalysisParams::default());
+        let m = Arc::new(got.metrics);
+        let p = analyze_voice_profile(&m, VoiceProfileOptions::default());
+        summary_texts(VoiceSummary {
+            metrics: Some(&m),
+            profile: Some(&p),
+            ..summary(&take)
+        })
+    };
+    let silent = texts_of(&vec![0.0; SR as usize * 3]);
+    assert_eq!(silent, [super::super::analysis_lanes::SILENT_HINT]);
+    // White noise from a fixed seed.
+    let mut seed = 1u32;
+    let breath: Vec<f32> = (0..SR * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            0.05 * (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32
+        })
+        .collect();
+    let breath = texts_of(&breath);
+    for card in ["No pitch detected", "Dynamics"] {
+        assert!(breath.iter().any(|t| t == card), "{card} in {breath:?}");
+    }
+}
+
+/// The Range and the Register card stand side by side, the first 2 px the
+/// taller.
+#[test]
+fn the_two_cards_at_the_top_of_the_summary_are_as_tall() {
+    let take = vocal("t1");
+    let (m, p) = (sung(220.0, 0.0, 0.0, 120), profile());
+    let (l, reg) = (ltas(8.4, -12.5), register());
+    let s = VoiceSummary {
+        metrics: Some(&m),
+        profile: Some(&p),
+        register: Some(&reg),
+        ltas: Some(&l),
+        ..summary(&take)
+    };
+    let size = Size::new(PANEL_WIDTH * 4.0, 600.0);
+    let mut ui = iced_test::Simulator::with_size(Settings::default(), size, voice_summary_view(s));
+    let mut boxes = Vec::new();
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        if let Candidate::Container { bounds, .. } = candidate {
+            boxes.push(bounds);
+        }
+        None::<()>
+    });
+    // The card of a label is the box it stands 10 px down and 12 px into.
+    let mut card = |label: &str| {
+        let at = ui.find(label).expect("the label").bounds();
+        let of = |b: &&iced::Rectangle| {
+            (at.x - b.x - 12.0).abs() < 0.5 && (at.y - b.y - 10.0).abs() < 0.5
+        };
+        *boxes.iter().find(of).expect("its card")
+    };
+    let (range, register) = (card("Range"), card("Register"));
+    assert_eq!((range.y, range.height), (register.y, register.height));
 }
 
 /// The six cards of what the real analysis makes of `samples`, what each
@@ -1621,8 +1690,7 @@ fn a_sharp_take_is_flagged() {
 fn the_vibrato_is_read_off_the_longest_note() {
     let m = sung(220.0, 0.0, 40.0, 400);
     let cells = summary_cells(&m, &profile(), None);
-    let notes = pitch_notes_of(&m);
-    let v = longest_note_vibrato(&m, &notes).expect("a note");
+    let v = longest_note_vibrato(&m).expect("a note");
     assert!(v.present, "{v:?}");
     assert_eq!(
         cells[1].value,
@@ -1736,31 +1804,42 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
     let mut original = vocal("r");
     original.kind = AudioTrackKind::Reference;
     assert_eq!(
-        take_subtitle(&original, Some("Tender")),
+        take_subtitle(&original, Some("Tender"), false),
         "Original · 0:05 · Jan 1"
     );
     original.kind = AudioTrackKind::Accompaniment;
-    assert!(take_subtitle(&original, None).starts_with("Backing track · "));
+    assert!(take_subtitle(&original, None, false).starts_with("Backing track · "));
     let mut take = vocal("t1");
     take.display_name = "Take 2".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender")),
+        take_subtitle(&take, Some("Tender"), false),
         "Tender · 0:05 · Jan 1"
     );
     // After a name read from the right, the line went on from the right.
     assert_eq!(
-        take_subtitle(&take, Some("שיר 2")),
+        take_subtitle(&take, Some("שיר 2"), false),
         "\u{2068}שיר 2\u{2069} · 0:05 · Jan 1"
     );
-    assert_eq!(take_subtitle(&take, None), "0:05 · Jan 1");
+    assert_eq!(take_subtitle(&take, None, false), "0:05 · Jan 1");
     // As the ruler and the song's card read a length: this was "150:00".
     let mut long = take.clone();
     long.clips[0].duration_ms = 9_000_000;
-    assert_eq!(take_subtitle(&long, None), "2:30:00 · Jan 1");
+    assert_eq!(take_subtitle(&long, None, false), "2:30:00 · Jan 1");
     take.display_name = "Chorus only".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender")),
+        take_subtitle(&take, Some("Tender"), false),
         "Tender · 0:05 · Jan 1"
+    );
+    // One whose file is missing gave the length alone, beside its clip.
+    assert_eq!(
+        take_subtitle(&take, Some("Tender"), true),
+        "Tender · Audio file missing · Jan 1"
+    );
+    // An empty take read "0:00".
+    take.clips.clear();
+    assert_eq!(
+        take_subtitle(&take, Some("Tender"), false),
+        "Tender · No audio · Jan 1"
     );
     assert_eq!(fmt_date(&DateTime::utc_ymd(2026, 11, 23)), "Nov 23");
 }
@@ -1856,6 +1935,14 @@ fn the_register_bar_splits_by_whole_tenths() {
     };
     assert_eq!(register_widths(&none, 100.0), [0.0; 3]);
     assert_eq!(register_line(&reg), "chest 40 · mix 35 · head 25");
+    // Whole percents of one voice: 100 in all, not 99.
+    let thirds = RegisterMap {
+        chest_pct: 100.0 / 3.0,
+        mix_pct: 100.0 / 3.0,
+        head_pct: 100.0 / 3.0,
+        ..register()
+    };
+    assert_eq!(register_line(&thirds), "chest 34 · mix 33 · head 33");
     let [chest, mix, head] = Register::ALL.map(register_color);
     assert!((mix.r - (chest.r + head.r) / 2.0).abs() < 1e-6);
 }
@@ -1868,7 +1955,12 @@ fn the_range_bar_maps_the_sung_span() {
     // Clamped, and a one-note range spans a semitone.
     assert_eq!(range_x(90, 57, 76, 190.0), 190.0);
     assert_eq!(range_x(60, 60, 60, 100.0), 0.0);
-    assert_eq!(range_line(&profile()), Some(("A3 – E5".to_string(), 19)));
+    let line = |range: &str, span: &str| Some((range.to_string(), span.to_string()));
+    assert_eq!(range_line(&profile()), line("A3 – E5", "19 st"));
+    // It read "A3 – A3, 0 st".
+    let mut one = profile();
+    one.high_midi = one.low_midi;
+    assert_eq!(range_line(&one), line("A3", "one note"));
 }
 
 #[test]

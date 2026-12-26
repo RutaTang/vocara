@@ -1528,7 +1528,11 @@ fn a_repair_that_misses_audio_files_names_them_until_it_is_closed() {
         corrupt: of(),
         ..RepairReport::default()
     };
-    for report in [missing, damaged] {
+    let unreadable = RepairReport {
+        unreadable: of(),
+        ..RepairReport::default()
+    };
+    for report in [missing, damaged, unreadable] {
         page.send(Message::Repaired(Ok(Box::new(RepairOutcome::Finished(
             report,
         )))));
