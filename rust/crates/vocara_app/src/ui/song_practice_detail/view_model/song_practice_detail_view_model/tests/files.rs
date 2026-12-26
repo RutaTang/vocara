@@ -5,7 +5,9 @@
 use vocara_services::audio_file_service::AudioFileService;
 
 use super::super::super::analysis_cache::tests::{metrics, spec};
-use super::super::super::analysis_cache::DockTab;
+use super::super::super::analysis_cache::{file_at, DockTab};
+use super::super::files::FileWaveform;
+use super::super::jobs::Output;
 use super::save_base::{remote, Library};
 use super::*;
 
@@ -97,8 +99,10 @@ struct Open {
     spectro: Arc<ReadsFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
-    /// The waveforms measured.
+    /// The waveforms measured, and when set, what each parks on once it has
+    /// read its file.
     measures: Arc<AtomicUsize>,
+    measured: Arc<Mutex<Option<Arc<Gate>>>>,
 }
 
 impl Open {
@@ -124,6 +128,7 @@ impl Open {
             engine: Arc::default(),
             finalizer: Arc::new(RecordingFinalizer::for_testing()),
             measures: Arc::default(),
+            measured: Arc::default(),
             lib,
         };
         let mut s = o.open(Arc::clone(&o.lib.repo) as Arc<dyn SongPracticeRepository>);
@@ -147,9 +152,15 @@ impl Open {
     }
 
     fn open_song(&self, id: &str, repository: Arc<dyn SongPracticeRepository>) -> Screen {
+        let mut s = self.opening(id, repository);
+        s.settle();
+        s
+    }
+
+    fn opening(&self, id: &str, repository: Arc<dyn SongPracticeRepository>) -> Screen {
         let storage = LocalStorageService::with_root(&self.lib.root);
         let files = Arc::new(AudioFileService::new(Arc::new(storage)));
-        let measures = Arc::clone(&self.measures);
+        let (measures, measured) = (Arc::clone(&self.measures), Arc::clone(&self.measured));
         let deps = Deps {
             repository,
             technique_repository: Arc::new(FakeTechRepo::default()),
@@ -168,6 +179,10 @@ impl Open {
             analyze: Some(Arc::new(move |path: &str| {
                 let n = held(path).ok_or("unreadable")?;
                 measures.fetch_add(1, Ordering::SeqCst);
+                let gate = guard(&measured).clone();
+                if let Some(gate) = gate {
+                    gate.wait();
+                }
                 Ok(WaveformResult {
                     peaks: wave(n),
                     duration_ms: 1000,
@@ -175,9 +190,7 @@ impl Open {
             })),
             ..Options::default()
         };
-        let mut s = Screen::open(deps, id, options);
-        s.settle();
-        s
+        Screen::open(deps, id, options)
     }
 
     /// What the dock and the take's folded-out lanes show the analysis of.
@@ -567,4 +580,111 @@ fn a_song_being_read_again_for_a_sync_takes_no_waveform_in_meanwhile() {
     s.settle();
     assert_eq!(s.practice().title, "Renamed elsewhere");
     assert_eq!(o.drawn(&s), wave(250), "and the waveform once it was read");
+}
+
+impl Open {
+    /// Has `n` lie in the backing's place as `act` has it measured, and
+    /// `then` once that has read it. No analysis of the backing is shown,
+    /// which would have seen that it changed.
+    fn replace_as_it_is_measured(
+        &self,
+        s: &mut Screen,
+        n: usize,
+        act: impl FnOnce(&mut SongPracticeDetailViewModel) -> Vec<Effect>,
+        then: impl FnOnce(&mut Screen),
+    ) {
+        let gate = Gate::new();
+        *guard(&self.measured) = Some(Arc::clone(&gate));
+        let before = self.measures.load(Ordering::SeqCst);
+        put(&self.backing, n);
+        s.act(act);
+        s.pump_until(|_| self.measures.load(Ordering::SeqCst) > before);
+        *guard(&self.measured) = None;
+        then(s);
+        gate.open();
+        s.settle();
+    }
+
+    fn backing_drawn(&self, s: &Screen) -> Vec<f64> {
+        let practice = s.practice();
+        let backing = practice.accompaniment.as_ref().expect("the backing");
+        backing.clips[0].waveform_peaks.clone()
+    }
+}
+
+// Copied there still as it was measured, it was drawn as the part that was
+// there until something else had it looked at.
+#[test]
+fn a_file_that_changes_while_its_waveform_is_measured_is_measured_again() {
+    // While the song is open, as it is opened, and as the user asks for it.
+    let (o, mut s) = Open::new();
+    let look = |vm: &mut SongPracticeDetailViewModel| vm.look_at_files();
+    let grow = |_: &mut Screen| put(&o.backing, 250);
+    o.replace_as_it_is_measured(&mut s, 5, look, grow);
+    assert_eq!(o.backing_drawn(&s), wave(250));
+
+    let id = s.practice().accompaniment.as_ref().expect("it").id.clone();
+    let grow = |_: &mut Screen| put(&o.backing, 6000);
+    o.replace_as_it_is_measured(&mut s, 70, |vm| vm.reanalyze_track(&id), grow);
+    assert_eq!(o.backing_drawn(&s), wave(6000));
+    drop(s);
+
+    let gate = Gate::new();
+    *guard(&o.measured) = Some(Arc::clone(&gate));
+    let before = o.measures.load(Ordering::SeqCst);
+    let mut s = o.opening(
+        &o.id,
+        Arc::clone(&o.lib.repo) as Arc<dyn SongPracticeRepository>,
+    );
+    s.pump_until(|_| o.measures.load(Ordering::SeqCst) > before);
+    put(&o.backing, 80000);
+    *guard(&o.measured) = None;
+    gate.open();
+    s.settle();
+    assert_eq!(o.backing_drawn(&s), wave(80000));
+}
+
+// It was all there again by the time it was told to be the take's own, but
+// not as it was measured.
+#[test]
+fn a_waveform_of_a_part_of_a_takes_own_file_is_not_kept() {
+    let (o, mut s) = Open::new();
+    let take = o.take.clone();
+    let gate = Gate::new();
+    *guard(&o.measured) = Some(Arc::clone(&gate));
+    put(&o.voice, 2);
+    s.act(|vm| vm.reanalyze_track(&take));
+    s.pump_until(|_| o.measures.load(Ordering::SeqCst) > 0);
+    put(&o.voice, 20);
+    *guard(&o.measured) = None;
+    gate.open();
+    s.settle();
+    assert_eq!((o.drawn(&s), o.kept()), (wave(20), wave(20)));
+}
+
+// Two are measured at once, the one there first the longer.
+#[test]
+fn of_two_waveforms_of_one_file_the_one_of_what_was_there_last_is_drawn() {
+    let (o, mut s) = Open::new();
+    let first = file_at(&o.backing);
+    let look = |vm: &mut SongPracticeDetailViewModel| vm.look_at_files();
+    o.replace_as_it_is_measured(&mut s, 5, look, |s| {
+        put(&o.backing, 250);
+        s.act(|vm| vm.look_at_files());
+        s.pump_until(|s| o.backing_drawn(s) == wave(250));
+    });
+    assert_eq!(o.backing_drawn(&s), wave(250));
+    // Measured to its end before the other came, and told of after it.
+    s.vm.file_waveforms_made(Output::FileWaveforms(vec![FileWaveform {
+        path: o.backing.clone(),
+        file: first,
+        waveform: Some(WaveformResult {
+            peaks: wave(10),
+            duration_ms: 1000,
+        }),
+        written_to: false,
+    }]));
+    s.act(|vm| vm.look_at_files());
+    s.settle();
+    assert_eq!(o.backing_drawn(&s), wave(250));
 }

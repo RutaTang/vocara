@@ -1439,6 +1439,7 @@ impl Harness {
             }),
             // No wait: the timing is the screen's timer's.
             Effect::SaveRetry { .. } => self.spawn(|| Message::SaveRetry),
+            Effect::LookAtFiles { .. } => self.spawn(|| Message::LookAtFiles),
             Effect::MonitorMicPermission => self.spawn(|| Message::MonitorPermission(true)),
             Effect::InterpretationsCleanUp(op, run) => {
                 self.spawn(move || Message::CleanedUp(op, run.run()));

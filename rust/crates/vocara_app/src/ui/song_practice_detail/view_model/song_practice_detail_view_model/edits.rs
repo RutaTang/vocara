@@ -30,6 +30,7 @@ use vocara_services::recording_finalizer::Imports;
 use vocara_services::source_separation_service::SeparationError;
 use vocara_services::waveform_service::WaveformResult;
 
+use super::super::analysis_cache::file_at;
 use super::super::playback_controller::PlaybackController;
 use super::super::recording_controller::RecordingOp;
 use super::files::Measured;
@@ -3108,10 +3109,13 @@ impl SongPracticeDetailViewModel {
                     analyzed,
                 })),
                 move || {
+                    let file = file_at(&target);
                     let waveform = jobs::analyze_said(&*analyze, &target);
+                    let altered = repo.is_altered(&target).unwrap_or(false);
                     Output::Analyzed(waveform.map(|waveform| Measured {
                         waveform,
-                        own: !repo.is_altered(&target).unwrap_or(false),
+                        // One written to meanwhile was measured in part.
+                        own: !altered && file_at(&target) == file,
                     }))
                 },
             );
@@ -3139,6 +3143,9 @@ impl SongPracticeDetailViewModel {
             let measured = live.clips.iter().filter_map(of_file).collect();
             self.redraw_waveforms(measured);
         }
+        // It can be another file than was last looked at, or be written to
+        // still: found then, it is played and drawn as it is.
+        self.files.look_again();
         self.save(SaveThen::Edit(Box::new(EditStep::ReanalyzeSaved {
             track_id,
         })));

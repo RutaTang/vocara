@@ -812,6 +812,7 @@ enum Msg {
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
     SaveRetry,
+    LookAtFiles,
     /// A quit asks something of the recording (the quit waker fired).
     QuitAsked,
 }
@@ -900,6 +901,7 @@ impl Screen {
                 }
                 // No wait: the timing is the screen's timer's.
                 Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
+                Effect::LookAtFiles { .. } => self.spawn(|| Msg::LookAtFiles),
                 // The screen's to show.
                 Effect::TakeAdded { .. } => {}
                 Effect::Toast(m) | Effect::ToastAfter(m) => self.toasts.push(m),
@@ -929,6 +931,7 @@ impl Screen {
             Msg::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Msg::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
             Msg::SaveRetry => self.vm.save_retry_due(),
+            Msg::LookAtFiles => self.vm.look_at_files(),
             Msg::QuitAsked => self.vm.serve_quit_requests(),
         };
         self.run(fx);

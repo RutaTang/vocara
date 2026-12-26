@@ -505,6 +505,7 @@ pub enum Message {
     Finalized(RecordingOp, BusyOutcome<String>),
     FinalizeRetry(RecordingOp),
     SaveRetry,
+    LookAtFiles,
     MonitorPermission(bool),
     CleanedUp(VersionsOp, BusyOutcome<String>),
 
@@ -772,6 +773,9 @@ fn work_task(effect: Effect) -> Task<Message> {
             Task::perform(async move { tokio::time::sleep(after).await }, |()| {
                 Message::SaveRetry
             })
+        }
+        Effect::LookAtFiles { after } => {
+            Task::perform(tokio::time::sleep(after), |()| Message::LookAtFiles)
         }
         Effect::MonitorMicPermission => Task::perform(blocking(mic_permission::request), |r| {
             Message::MonitorPermission(r.unwrap_or(false))

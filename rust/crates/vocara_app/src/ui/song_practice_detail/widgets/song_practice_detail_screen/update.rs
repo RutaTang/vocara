@@ -292,6 +292,7 @@ impl SongPracticeDetailScreen {
             Message::Finalized(op, outcome) => self.vm.finalize_ran(op, outcome),
             Message::FinalizeRetry(op) => self.vm.finalize_retry_due(op),
             Message::SaveRetry => self.vm.save_retry_due(),
+            Message::LookAtFiles => self.vm.look_at_files(),
             Message::MonitorPermission(granted) => self.vm.monitor_permission_answered(granted),
             Message::CleanedUp(op, outcome) => self.vm.interpretations_cleaned_up(op, outcome),
             _ => return,

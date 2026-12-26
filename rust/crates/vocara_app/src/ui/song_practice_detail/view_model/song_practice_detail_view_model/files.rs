@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use vocara_model::models::audio_track::{AudioClip, AudioTrack};
 use vocara_model::models::song_practice::SongPractice;
@@ -30,6 +31,10 @@ use super::super::analysis_cache::{file_at, FileStamp};
 use super::jobs::{self, Output};
 use super::persist::{Pending, ReloadThen, ResyncThen};
 use super::{take_in_flight, Core, Effect, JobKind, SongPracticeDetailViewModel};
+
+/// How soon a file that was written to as it was measured is looked at again:
+/// one that is copied there goes on changing until it is all there.
+const STILL_WRITTEN: Duration = Duration::from_secs(1);
 
 /// What is known of the song's files, by path.
 #[derive(Default)]
@@ -68,6 +73,18 @@ pub(super) struct FilesLook {
     files: Vec<(String, FileStamp)>,
     perhaps_altered: Vec<String>,
     back: bool,
+}
+
+/// The waveform of a file, made to be drawn.
+pub(super) struct FileWaveform {
+    pub path: String,
+    /// The file as the look found it that has it measured.
+    pub file: FileStamp,
+    /// `None` if it can't be read, or turned out to hold what was imported.
+    pub waveform: Option<WaveformResult>,
+    /// Whether it was written to by the time it was measured, which is then
+    /// of a part of it, or of two.
+    pub written_to: bool,
 }
 
 /// A file's waveform, and whether the file holds what was imported.
@@ -233,9 +250,13 @@ impl SongPracticeDetailViewModel {
         let known = &mut self.files;
         let mut gone = Vec::new();
         let mut changed = Vec::new();
+        let mut to_check = Vec::new();
         for (path, file) in files {
             match (known.seen.get(&path), file) {
                 (None, _) => {
+                    if perhaps_altered.contains(&path) {
+                        to_check.push((path.clone(), file));
+                    }
                     known.seen.insert(path, file);
                 }
                 (Some(Some(_)), None) if !known.given_up.contains(&path) => gone.push(path),
@@ -247,8 +268,8 @@ impl SongPracticeDetailViewModel {
                 }
             }
         }
-        if !perhaps_altered.is_empty() {
-            self.measure(perhaps_altered, true);
+        if !to_check.is_empty() {
+            self.measure(to_check, true);
         }
         if gone.is_empty() && changed.is_empty() && !back {
             return;
@@ -280,25 +301,28 @@ impl SongPracticeDetailViewModel {
         // Played from the file as it was opened.
         self.c.engine.restage();
         self.resync(ResyncThen::Reload(ReloadThen::Nothing));
-        self.measure(changed.into_iter().map(|(path, _)| path).collect(), false);
+        self.measure(changed, false);
     }
 
-    /// Has the waveforms of the files at `paths` made, to be drawn: with
-    /// `if_altered`, only of those that turn out to hold something else than
-    /// was imported.
-    fn measure(&mut self, paths: Vec<String>, if_altered: bool) {
+    /// Has the waveforms of `files` made, to be drawn: with `if_altered`, only
+    /// of those that turn out to hold something else than was imported.
+    fn measure(&mut self, files: Vec<(String, FileStamp)>, if_altered: bool) {
         let analyze = Arc::clone(&self.c.analyze);
         let repo = Arc::clone(&self.c.repository);
         self.c
             .job(JobKind::Analyze, Pending::FileWaveforms, move || {
-                let measured = paths.into_iter().filter_map(|path| {
-                    if if_altered && !repo.is_altered(&path).unwrap_or(false) {
-                        return None;
-                    }
+                let measured = files.into_iter().map(|(path, file)| {
+                    let of_another = !if_altered || repo.is_altered(&path).unwrap_or(false);
                     // One that can't be read keeps the waveform it had: its
                     // analysis says why there is none.
-                    let waveform = jobs::analyze_said(&*analyze, &path).ok()?;
-                    Some((path, waveform))
+                    let made = || jobs::analyze_said(&*analyze, &path).ok();
+                    let waveform = of_another.then(made).flatten();
+                    FileWaveform {
+                        written_to: file_at(&path) != file,
+                        path,
+                        file,
+                        waveform,
+                    }
                 });
                 Output::FileWaveforms(measured.collect())
             });
@@ -352,8 +376,24 @@ impl SongPracticeDetailViewModel {
 
     /// The waveforms of files that changed were made.
     pub(super) fn file_waveforms_made(&mut self, output: Output) {
-        if let Output::FileWaveforms(made) = output {
-            self.files.waveforms.extend(made);
+        let Output::FileWaveforms(made) = output else {
+            return;
+        };
+        let known = &mut self.files;
+        let mut again = false;
+        for of in made {
+            // A look found another file there since, and has that measured.
+            if known.seen.get(&of.path) != Some(&of.file) {
+                continue;
+            }
+            again |= of.written_to;
+            if let Some(waveform) = of.waveform.filter(|_| !of.written_to) {
+                known.waveforms.insert(of.path, waveform);
+            }
+        }
+        if again {
+            let after = STILL_WRITTEN;
+            self.c.out.push(Effect::LookAtFiles { after });
         }
     }
 

@@ -36,6 +36,7 @@
 //! | [`Effect::FinalizeTake`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::finalize_ran`] |
 //! | [`Effect::FinalizeRetry`] | a timer | [`SongPracticeDetailViewModel::finalize_retry_due`] |
 //! | [`Effect::SaveRetry`] | a timer | [`SongPracticeDetailViewModel::save_retry_due`] |
+//! | [`Effect::LookAtFiles`] | a timer | [`SongPracticeDetailViewModel::look_at_files`] |
 //! | [`Effect::MonitorMicPermission`] | `mic_permission::request` on a worker | [`SongPracticeDetailViewModel::monitor_permission_answered`] |
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
 //! | [`Effect::TakeAdded`] | scroll to it | — |
@@ -835,6 +836,10 @@ pub enum Effect {
     SaveRetry {
         after: Duration,
     },
+    /// Something may be writing to the song's audio files.
+    LookAtFiles {
+        after: Duration,
+    },
     MonitorMicPermission,
     InterpretationsCleanUp(VersionsOp, BusyRun<String>),
     /// A take, by its id, that was not there before: the user's own, a copy
@@ -875,6 +880,9 @@ impl fmt::Debug for Effect {
                 .finish(),
             Effect::SaveRetry { after } => {
                 f.debug_struct("SaveRetry").field("after", after).finish()
+            }
+            Effect::LookAtFiles { after } => {
+                f.debug_struct("LookAtFiles").field("after", after).finish()
             }
             Effect::MonitorMicPermission => f.write_str("MonitorMicPermission"),
             Effect::InterpretationsCleanUp(op, _) => {
