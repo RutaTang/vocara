@@ -269,8 +269,8 @@ impl SafeMigrator {
         }
         delete_quietly(&bak_path)?;
         // Keep the pre-migration db as rollback.
-        std::fs::rename(db_path, &bak_path)?;
-        std::fs::rename(&copy_path, db_path)?;
+        self.fs.atomic_rename(db_path, &bak_path)?;
+        self.fs.atomic_rename(&copy_path, db_path)?;
         // A drive that fails this may keep the first rename alone, and then
         // only the marker says that the copy is the library: it stays, and
         // the .bak with it, until a launch has the renames on the drive.
@@ -432,7 +432,7 @@ impl SafeMigrator {
                     // unflushed copy reopens the window where power loss
                     // leaves a truncated live db.
                     self.fs.fsync_file(&copy_path)?;
-                    std::fs::rename(&copy_path, db_path)?;
+                    self.fs.atomic_rename(&copy_path, db_path)?;
                 } else if bak_path.is_file() {
                     // Both the live and copy directory entries were lost
                     // mid-swap: roll back to the pre-migration original so
@@ -440,7 +440,7 @@ impl SafeMigrator {
                     // launch. (Idempotent across repeated crashes: a later
                     // boot re-enters this branch until the live file
                     // exists.)
-                    std::fs::rename(&bak_path, db_path)?;
+                    self.fs.atomic_rename(&bak_path, db_path)?;
                 }
                 // else: no db, copy, or bak survived — unrecoverable FS
                 // corruption. Durably land the rename (if any) BEFORE

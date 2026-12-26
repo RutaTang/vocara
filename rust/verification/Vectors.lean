@@ -634,6 +634,148 @@ def json : String :=
 
 end SweepVectors
 
+/-! ## Replacing the library -/
+
+namespace LibraryVectors
+open Vocara.Replace.Library
+
+/-- A folder in four letters: the library, the copy, the .bak, the marker. -/
+def body : Option Body → String
+  | none => "-" | some .older => "p" | some .old => "o" | some .new | some .wip => "n"
+  | some .torn => "t"
+
+def mark : Option Mark → String
+  | none => "-" | some .copying => "c" | some .migrating => "m" | some .failed => "f"
+  | some .swapping => "s" | some .done => "d" | some .torn => "t"
+
+def code (d : Dir) : String := body d.live ++ body d.copy ++ body d.bak ++ mark d.marker
+
+/-- The calls that a program makes of `DurableFs`, each with the folder as it
+is then, and the folder at the end. -/
+def calls (flushes : Bool) (steps : List Step) (d : Dir) : List (String × Dir) × Dir :=
+  let (cs, d, _) := steps.foldl (fun (cs, d, sure) s =>
+    if s.ifSure ∧ !sure then (cs, d, sure) else
+      let d' := s.op.run d
+      match s.op with
+      | .mark _ => (cs ++ [("marker", d')], d', sure)
+      | .sync _ => (cs ++ [("folder", d)], d', sure)
+      | .trySync => (cs ++ [("try", d)], d', flushes)
+      | .flushCopy => (cs ++ [("copy", d)], d', sure)
+      | .liveToBak | .copyToLive | .bakToLive => (cs ++ [("rename", d)], d', sure)
+      | _ => (cs, d', sure)) (([] : List (String × Dir)), d, false)
+  (cs, d)
+
+def callsJson (cs : List (String × Dir)) : String :=
+  jarr (cs.map fun (c, d) => jstr (c ++ " " ++ code d))
+
+def marks : List (Option Mark) := [none, some .copying, some .migrating, some .failed,
+  some .swapping, some .done, some .torn]
+
+def dirs (copies : List (Option Body)) : List Dir :=
+  [some .old, some .new, none].flatMap fun live => copies.flatMap fun copy =>
+    [none, some .older, some .old].flatMap fun bak => marks.map fun m => ⟨live, copy, bak, m⟩
+
+/-- Every folder through `recover_if_needed` and `discard_backup`. -/
+def recoveries : String :=
+  jarr ((dirs [none, some .new, some .torn]).flatMap fun d => [true, false].map fun flushes =>
+    let (cs, last) := calls flushes (recover d) d
+    jobj [("folder", jstr (code d)), ("flushes", jbool flushes), ("calls", callsJson cs),
+      ("recovered", jstr (code last)), ("discarded", jstr (code (Op.discard.run last))),
+      ("again", jarr (cs.map fun (_, d) => jstr (code (seenAfter (recover d) d))))])
+
+/-- Whether a launch can come to begin with [d]. -/
+def canBegin (d : Dir) : Bool :=
+  d.live.isSome || (d.marker = some .swapping &&
+    (d.copy = some .new || (d.copy = none && d.bak = some .old)))
+
+/-- Whole launches, and for each call that they make the launch after one that
+ended there. -/
+def launches : String :=
+  jarr (((dirs [none, some .new, some .torn]).filter canBegin).zipIdx.flatMap fun (d, i) =>
+    [true, false].map fun works =>
+      let flushes := (i + if works then 0 else 1) % 3 ≠ 0
+      let (cs, last) := calls flushes (launch works d) d
+      jobj [("folder", jstr (code d)), ("works", jbool works), ("flushes", jbool flushes),
+        ("calls", callsJson cs), ("end", jstr (code last)),
+        ("next", jarr (cs.map fun (_, d) => jstr (code (seenAfter (launch true d) d))))])
+
+def json : String := jobj [("recoveries", recoveries), ("launches", launches)]
+
+end LibraryVectors
+
+/-! ## Replacing the app -/
+
+namespace AppVectors
+open Vocara.Replace.App
+
+/-- A folder in five letters: the app, the new one and the previous one beside
+it, whether they are noted, and whether the staged one is there. -/
+def body : Option Body → String
+  | none => "-" | some .old => "o" | some .new => "n" | some .half => "h"
+
+def code (d : Dir) : String :=
+  body d.target ++ body d.new ++ body d.previous ++ (if d.note then "+" else "-") ++
+    if d.staging then "+" else "-"
+
+/-- The folder after each step of the helper's, but for a deletion halfway. -/
+def states (ops : List Vocara.Replace.App.Op) (d : Dir) : List Dir :=
+  (ops.foldl (fun (ds, d) op =>
+    let d' := op.run d
+    (if op = .tearNew ∨ op = .tearPrevious then ds else ds ++ [d'], d')) ([], d)).1
+
+def courses : List Course :=
+  [{ quits := false }] ++
+  ([0, 1, 3, 137].flatMap fun status => [{ status }, { status, putsAside := false }]) ++
+  ([0, 1, 137].map fun status => { exchanged := false, status }) ++
+  ([({} : Course), { putsAside := false }, { putsIn := false },
+    { putsIn := false, putsBack := false }].map fun c =>
+      { c with exchanged := false, status := renameInstead })
+
+/-- What the launch after leaves, once the staged app is gone. -/
+def cleared (d : Dir) : Dir :=
+  let d := { d with staging := false }
+  seenAfter (clearing true d) d
+
+/-- The helper's script, and the launch after it, or after it was ended at each
+of its steps. -/
+def scripts : String :=
+  jarr (courses.map fun c =>
+    let start := seenAfter [.writeNote, .beginCopy, .endCopy] installed
+    let ds := states (script c) start
+    jobj [("quits", jbool c.quits), ("exchanged", jbool c.exchanged),
+      ("status", toString c.status), ("aside", jbool c.putsAside), ("in", jbool c.putsIn),
+      ("back", jbool c.putsBack), ("states", jarr (ds.map fun d => jstr (code d))),
+      ("cleared", jarr (ds.map fun d => jstr (code (cleared d))))])
+
+/-- Every folder through `clear_finished_swaps`. -/
+def clearings : String :=
+  let beside : List (Option Body) := [none, some .old, some .new, some .half]
+  jarr ([none, some .old, some .new].flatMap fun target => beside.flatMap fun new =>
+    beside.flatMap fun previous => [true, false].flatMap fun note =>
+      [true, false].flatMap fun staging => [true, false].map fun flushes =>
+        let d : Dir := ⟨target, new, previous, note, staging⟩
+        jarr [jstr (code d), jbool flushes, jstr (code (seenAfter (clearing flushes d) d))])
+
+def versionTexts : List (List Char) := List.map String.toList
+  ["0.3.0", "0.3.1", "0.4", "0.4.0", "v0.4.0", " 0.4.0\n", "0.4.0+7", "0.4.0-rc.1", "0.10.0",
+   "V1.0", "1.0.0", "1.0.0 +7", "vv1.0", "v 1.0", "1..0", "", "nightly", "1.0-beta+2", "2"]
+
+def upgrades : String :=
+  jarr (versionTexts.flatMap fun running => versionTexts.map fun candidate =>
+    jarr [jtext running, jtext candidate,
+      match ensureUpgrade running candidate with
+      | some v => jtext v
+      | none => "null"])
+
+def json : String :=
+  let exchange (accepted : Bool) :=
+    let (made, status) := exchangeWith accepted true
+    jarr [jbool accepted, jbool made, toString status]
+  jobj [("scripts", scripts), ("clearings", clearings), ("upgrades", upgrades),
+    ("exchanges", jarr [exchange true, exchange false])]
+
+end AppVectors
+
 def main (args : List String) : IO Unit := do
   let dir := args.headD "vectors"
   IO.FS.createDirAll dir
@@ -645,7 +787,8 @@ def main (args : List String) : IO Unit := do
     ("lru.json", lruJson), ("oplog.json", oplogJson),
     ("lrc_roundtrip.json", lrcRoundtripJson), ("lrc_parse.json", lrcParseJson),
     ("lrc_budget.json", lrcBudgetJson), ("align.json", alignJson),
-    ("sweep.json", SweepVectors.json)]
+    ("sweep.json", SweepVectors.json), ("replace_library.json", LibraryVectors.json),
+    ("replace_app.json", AppVectors.json)]
   for (name, body) in files do
     IO.FS.writeFile (dir ++ "/" ++ name) (body ++ "\n")
     IO.println s!"wrote {dir}/{name}"

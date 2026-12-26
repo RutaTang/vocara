@@ -11,3 +11,4 @@ import VocaraVerify.Oplog
 import VocaraVerify.Align
 import VocaraVerify.Lrc
 import VocaraVerify.Sweep
+import VocaraVerify.Replace
