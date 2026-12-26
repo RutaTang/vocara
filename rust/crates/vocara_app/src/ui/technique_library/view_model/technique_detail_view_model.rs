@@ -181,6 +181,15 @@ struct FailureCause {
     retryable: bool,
 }
 
+/// Over a load that failed because something in the technique's row can't be
+/// read, its tags, say. A repair finds that, as it does a song's
+/// ([`SETTINGS_UNREAD`]).
+///
+/// [`SETTINGS_UNREAD`]: crate::ui::song_practice_detail::view_model::song_practice_detail_view_model::SETTINGS_UNREAD
+pub const DETAILS_UNREAD: &str =
+    "This technique can\u{2019}t be opened, as some of its details are damaged. Run Repair \
+     library in Settings. It asks you before it clears any.";
+
 /// What the view model is built over (Dart's constructor parameters).
 pub struct TechniqueDetailDeps {
     pub technique_id: String,
@@ -686,9 +695,11 @@ impl TechniqueDetailViewModel {
             // what every later save three-way merges against (see
             // `base_hashes`).
             load: Command0::new(move || {
-                load_repo
-                    .load_technique(&load_id)
-                    .map_err(|e| e.to_string())
+                let loaded = load_repo.load_technique(&load_id);
+                loaded.map_err(|e| match e.unread() {
+                    true => DETAILS_UNREAD.to_string(),
+                    false => e.to_string(),
+                })
             }),
             technique: None,
             base_hashes: BaseHashes::default(),

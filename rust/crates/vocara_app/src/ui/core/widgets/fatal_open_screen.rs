@@ -291,6 +291,30 @@ pub const LIBRARY_UNREADABLE: &str =
     "Vocara couldn\u{2019}t read all of your library. Nothing was changed. Try again. If that \
      doesn\u{2019}t help, make a copy of the library folder, then restore the folder from a \
      backup, such as Time Machine.";
+
+/// What it says instead where something in a row can't be read, a length or a
+/// time, say, which takes the whole list with it. A repair finds those.
+pub const LIBRARY_DAMAGED: &str =
+    "Something in your library is damaged and can\u{2019}t be read. Run Repair library in \
+     Settings. If that doesn\u{2019}t help, make a copy of the library folder, then restore \
+     the folder from a backup, such as Time Machine.";
+
+/// What a page says of a list whose load failed with [why], as
+/// [`list_failure`] has it.
+pub fn list_unread(why: Option<&String>) -> &'static str {
+    match why.is_some_and(|why| why == LIBRARY_DAMAGED) {
+        true => LIBRARY_DAMAGED,
+        false => LIBRARY_UNREADABLE,
+    }
+}
+
+/// The error a list's load fails with for [e].
+pub fn list_failure(e: &vocara_store::Error) -> String {
+    match e.unread() {
+        true => LIBRARY_DAMAGED.to_string(),
+        false => e.to_string(),
+    }
+}
 pub const QUIT: &str = "Quit Vocara";
 pub const QUIT_THIS: &str = "Quit this copy";
 pub const SHOW_OTHER: &str = "Show the open copy";

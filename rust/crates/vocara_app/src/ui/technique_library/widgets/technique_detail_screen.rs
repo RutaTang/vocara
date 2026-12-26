@@ -84,7 +84,7 @@ mod through_the_app;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::alignment::Vertical;
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{center, column, container, row, stack, Column, Row, Space};
 use iced::{widget, Element, Length, Padding, Pixels, Subscription, Task};
 use vocara_model::models::technique::Technique;
@@ -132,6 +132,7 @@ use crate::ui::song_practice_detail::widgets::voiceprint_view::{
 use crate::ui::technique_library::technique_library_screen::{with_whole_tag, DELETE_TIP};
 use crate::ui::technique_library::view_model::technique_detail_view_model::{
     Answer, Done, Effect, Job, JobKind, Next, TechniqueDetailDeps, TechniqueDetailViewModel,
+    DETAILS_UNREAD,
 };
 use crate::ui::technique_library::view_model::technique_library_view_model::{
     delete_body, name_taken_message,
@@ -1337,11 +1338,19 @@ impl TechniqueDetailScreen {
             return center(spinner(36.0, 4.0, Studio::TEXT_SECONDARY)).into();
         }
         let Some(t) = vm.technique() else {
+            let why = match vm.load().failure() {
+                Some(why) if why == DETAILS_UNREAD => DETAILS_UNREAD,
+                _ => NOT_LOADED,
+            };
             return center(
-                studio_text(NOT_LOADED)
-                    .size(type_scale::BODY)
-                    .line_height(Pixels(18.0))
-                    .color(Studio::TEXT_SECONDARY),
+                container(
+                    studio_text(why)
+                        .size(type_scale::BODY)
+                        .line_height(Pixels(18.0))
+                        .color(Studio::TEXT_SECONDARY)
+                        .align_x(Horizontal::Center),
+                )
+                .max_width(460),
             )
             .into();
         };

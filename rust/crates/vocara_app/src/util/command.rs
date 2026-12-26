@@ -45,6 +45,14 @@ impl<T, E> Command<T, E> {
         self.result.as_ref()
     }
 
+    /// The error the last run's action returned, if it did.
+    pub fn failure(&self) -> Option<&E> {
+        match &self.result {
+            Some(Err(ActionError::Failed(e))) => Some(e),
+            _ => None,
+        }
+    }
+
     /// Whether the last run finished with an error.
     pub fn error(&self) -> bool {
         matches!(self.result, Some(Err(_)))

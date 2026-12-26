@@ -25,6 +25,7 @@ use vocara_services::recording_finalizer::{Hold, RecordingFinalizer};
 use vocara_store::repositories::SongPracticeRepository;
 use vocara_store::sync::sync_engine::RemoteApplied;
 
+use crate::ui::core::widgets::fatal_open_screen::list_failure;
 use crate::util::command::{Command, Command0, Command1, Outcome, Run};
 
 /// Work the view model asks the screen to run off the UI thread: a started
@@ -220,7 +221,9 @@ impl HomeViewModel {
         let rename = repository;
         let landings = Arc::clone(&finalizer);
         let mut vm = HomeViewModel {
-            load: Command0::new(move || list.list_practice_summaries().map_err(|e| e.to_string())),
+            load: Command0::new(move || {
+                list.list_practice_summaries().map_err(|e| list_failure(&e))
+            }),
             create_project: Command1::new(move |title: String| {
                 create.create_practice(&title).map_err(|e| e.to_string())
             }),
