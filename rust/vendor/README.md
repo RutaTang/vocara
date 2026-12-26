@@ -251,12 +251,16 @@ comments) and the files named below; `LICENSE` is the upstream project's
   `Down` name: at the edge of a word that reads the other way than its row,
   one place of the text is in two of the row, and a click past "baby" alone
   in a row of a Hebrew paragraph drew the caret at the other side of the
-  word. A caret that any other move or an edit put there is drawn as Chrome
-  draws every one (`letters::caret`): at the row's start and end there, and
-  elsewhere beside the letter that reads as the line does. It was where the
-  letter before it ends, so "!" typed after "Hello שיר" and deleted again
-  left it at the other side of the word. After spaces that a full row has no
-  room for, and does not show, the caret is at the row's end. And a drag
+  word. An edit (`src/edit/editor.rs`) in a line with letters of both
+  directions (`letters::drawn_in`) names the end of the letter before it, so
+  the caret is beside the letter just typed, and on its row
+  (`letters::row`), not at the end of the line, which in "Hello שיר" is at
+  the other side of the word, as Chrome has it. A forward delete leaves it
+  where it was drawn (`Buffer::drawn_at`). A caret that any other move put
+  there is drawn as Chrome draws every one (`letters::caret`): at the row's
+  start and end there, and elsewhere beside the letter that reads as the
+  line does. After spaces that a full row has no room for, and does not
+  show, the caret is at the row's end. And a drag
   (`Buffer::dragged`, `Editor::drag_to`) takes such an edge for either of
   the two places of the text it stands for, as Chrome does
   (`letters::dragged`): while its other end is in the word, for that side of

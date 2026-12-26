@@ -1,7 +1,9 @@
 //! The field's edits: iced_widget 0.14.2's `text_input::editor`
-//! (crate-private there), but for the caret after a letter deleted in front
-//! of it.
+//! (crate-private there), but for where the caret is drawn after them
+//! ([`Cursor::follow`]).
 
+use iced::advanced::graphics::text::cosmic_text::Drawn;
+use iced::advanced::graphics::text::letters;
 use iced::widget::text_input::Value;
 
 use super::cursor::Cursor;
@@ -28,10 +30,14 @@ impl<'a> Editor<'a> {
 
         self.value.insert(self.cursor.end(self.value), character);
         self.cursor.move_right(self.value);
+        self.cursor.follow(self.value);
     }
 
     pub fn paste(&mut self, content: Value) {
         let length = content.len();
+        if length == 0 && self.cursor.selection(self.value).is_none() {
+            return;
+        }
         if let Some((left, right)) = self.cursor.selection(self.value) {
             self.cursor.move_left(self.value);
             self.value.remove_many(left, right);
@@ -40,6 +46,7 @@ impl<'a> Editor<'a> {
         self.value.insert_many(self.cursor.end(self.value), content);
 
         self.cursor.move_right_by_amount(self.value, length);
+        self.cursor.follow(self.value);
     }
 
     pub fn backspace(&mut self) {
@@ -47,6 +54,7 @@ impl<'a> Editor<'a> {
             Some((start, end)) => {
                 self.cursor.move_left(self.value);
                 self.value.remove_many(start, end);
+                self.cursor.follow(self.value);
             }
             None => {
                 let start = self.cursor.start(self.value);
@@ -54,12 +62,15 @@ impl<'a> Editor<'a> {
                 if start > 0 {
                     self.cursor.move_left(self.value);
                     self.value.remove(start - 1);
+                    self.cursor.follow(self.value);
                 }
             }
         }
     }
 
-    pub fn delete(&mut self) {
+    /// Deletes what is marked, or else the letter after the caret, which
+    /// stays drawn where it is, at `beside`.
+    pub fn delete(&mut self, beside: Drawn) {
         match self.cursor.selection(self.value) {
             Some(_) => {
                 self.backspace();
@@ -69,9 +80,8 @@ impl<'a> Editor<'a> {
 
                 if end < self.value.len() {
                     self.value.remove(end);
-                    // No longer where a click had it drawn, in what was
-                    // another text.
-                    self.cursor.move_to(end);
+                    let beside = letters::drawn_in(&self.value.to_string(), beside);
+                    self.cursor.put(end, beside);
                 }
             }
         }

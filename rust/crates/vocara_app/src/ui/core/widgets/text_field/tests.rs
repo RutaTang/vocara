@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::renderer::{self as core_renderer, Headless};
+use iced::advanced::InputMethod;
 use iced::event;
 use iced::keyboard::{self, key::Named};
 use iced::time::Instant;
@@ -65,6 +66,8 @@ struct Window {
     pixels: Vec<u8>,
     /// When the last frame asked for the next.
     redraw: window::RedrawRequest,
+    /// Where it asked for what an input method composes to be shown.
+    composes: Option<Rectangle>,
 }
 
 impl Window {
@@ -83,6 +86,7 @@ impl Window {
             board: Board::default(),
             pixels: Vec::new(),
             redraw: window::RedrawRequest::Wait,
+            composes: None,
         }
     }
 
@@ -167,9 +171,19 @@ impl Window {
             &mut self.board,
             &mut messages,
         );
-        self.redraw = match frame {
-            user_interface::State::Updated { redraw_request, .. } => redraw_request,
-            user_interface::State::Outdated => window::RedrawRequest::NextFrame,
+        (self.redraw, self.composes) = match frame {
+            user_interface::State::Updated {
+                redraw_request,
+                input_method,
+                ..
+            } => {
+                let composes = match input_method {
+                    InputMethod::Enabled { cursor, .. } => Some(cursor),
+                    InputMethod::Disabled => None,
+                };
+                (redraw_request, composes)
+            }
+            user_interface::State::Outdated => (window::RedrawRequest::NextFrame, None),
         };
         ui.draw(
             &mut self.renderer,
@@ -1718,6 +1732,13 @@ impl Held {
     fn text(&self) -> String {
         self.name.clone().unwrap_or_else(|| self.content.text())
     }
+
+    /// Whether its text does, by its first letter.
+    fn reads_from_the_right(&self) -> bool {
+        let text = self.text();
+        let first = text.chars().find(|c| c.is_alphabetic());
+        first.is_some_and(|letter| !letter.is_ascii())
+    }
 }
 
 /// Hebrew words that fill a row of a field of several lines set in `size`,
@@ -1990,93 +2011,426 @@ fn the_keys_that_go_to_an_end_of_a_row_draw_the_caret_there() {
     }
 }
 
-// What is typed at the end of such a row, and taken out again, leaves the
-// caret at the row's end, as in Chrome: after "!" and ⌫ it was at the other
-// side of the last word from where End had put it.
+/// The row and the edges the letter from `from` up to `to`, two bytes of the
+/// line `line` of `text`, starts and ends at in a field of one line or of
+/// several: its right and its left one, if it is read from the right. By the
+/// glyphs that show it; `None` if none does.
+fn letter_drawn(
+    text: &str,
+    one_line: bool,
+    line: usize,
+    (from, to): (usize, usize),
+) -> Option<(usize, f32, f32)> {
+    use iced::advanced::graphics::text::{cosmic_text::LayoutGlyph, Editor};
+    use iced::advanced::text::editor::Editor as _;
+    use iced::advanced::text::{highlighter::PlainText, Wrapping};
+    let (room, wrapping) = if one_line {
+        (4000.0, Wrapping::None)
+    } else {
+        (BOX - caret::MARGIN, Wrapping::WordOrGlyph)
+    };
+    load_fonts();
+    let mut laid = Editor::with_text(text);
+    laid.update(
+        Size::new(room, 900.0),
+        font::REGULAR,
+        14.0.into(),
+        1.0.into(),
+        wrapping,
+        &mut PlainText,
+    );
+    let mut rows = laid.buffer().layout_runs().enumerate();
+    rows.find_map(|(row, run)| {
+        let of_it = |glyph: &&LayoutGlyph| glyph.start == from && glyph.end == to;
+        let glyphs = run.glyphs.iter().filter(of_it);
+        let level = glyphs.clone().next().filter(|_| run.line_i == line)?.level;
+        // One line stands at the left of its field, whichever way it reads.
+        let start = run.glyphs.iter().map(|glyph| glyph.x);
+        let start = if one_line {
+            start.fold(f32::MAX, f32::min)
+        } else {
+            0.0
+        };
+        let left = glyphs.clone().map(|glyph| glyph.x).fold(f32::MAX, f32::min);
+        let right = glyphs.map(|glyph| glyph.x + glyph.w).fold(0.0, f32::max);
+        let (left, right) = (left - start, right - start);
+        Some(if level.is_rtl() {
+            (row, right, left)
+        } else {
+            (row, left, right)
+        })
+    })
+}
+
+/// Where the caret stands beside the letter before the byte `column` of the
+/// line `line` of `text`, on the side that letter ends at.
+fn after_letter(text: &str, one_line: bool, line: usize, column: usize) -> Option<(usize, f32)> {
+    let before = &text.split('\n').nth(line)?[..column];
+    let from = before.char_indices().next_back()?.0;
+    letter_drawn(text, one_line, line, (from, column)).map(|(row, _, end)| (row, end))
+}
+
+/// ⌘ and `letter` pressed, and let go of.
+fn command_once(letter: &str, shift: bool) -> Vec<Event> {
+    let mut events = command_letter(letter).to_vec();
+    if shift {
+        let both = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        events[0] = Event::Keyboard(keyboard::Event::ModifiersChanged(both));
+        if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut events[1] {
+            *modifiers = both;
+        }
+    }
+    events.push(iced_test::simulator::release_key(keyboard::Key::Character(
+        letter.into(),
+    )));
+    let none = keyboard::Modifiers::default();
+    events.push(Event::Keyboard(keyboard::Event::ModifiersChanged(none)));
+    events
+}
+
+/// `text` committed by an input method.
+fn committed(text: &str) -> Event {
+    use iced::advanced::input_method::Event as Ime;
+    Event::InputMethod(Ime::Commit(text.into()))
+}
+
+/// `text` shown by an input method as what it is composing.
+fn composed(text: &str) -> Event {
+    use iced::advanced::input_method::Event as Ime;
+    Event::InputMethod(Ime::Preedit(text.into(), Some(text.len()..text.len())))
+}
+
+// "baby" typed at the end of a Hebrew line came in at the right of the caret,
+// which stayed at the line's end, letters away from the one just typed; a
+// Hebrew word at the end of an English one at its left. An edit leaves the
+// caret beside the letter it follows.
 #[test]
-fn typing_and_deleting_at_the_end_of_a_row_leave_the_caret_at_its_end() {
-    let changed = |held| Event::Keyboard(keyboard::Event::ModifiersChanged(held));
-    let command = |letter: &str| {
-        let mut events = command_letter(letter).to_vec();
-        events.push(changed(keyboard::Modifiers::default()));
-        events
-    };
-    // A field of one line knows ⇧ by what changed, one of several by the key.
-    let marking = |arrow| {
-        let mut events = vec![changed(keyboard::Modifiers::SHIFT)];
-        events.extend(with_shift(arrow, true));
-        events.push(changed(keyboard::Modifiers::default()));
-        events
-    };
-    for (text, one_line, row, left) in rows_with_a_turned_end() {
-        let from_the_right = !text.starts_with("Hello");
-        let last = text.rfind("baby").unwrap_or(0);
-        let right = left + width(&text[last..]);
-        // Where the row ends once it shows `shown`.
-        let end = |shown: &str| match (from_the_right, one_line) {
-            (false, _) => width(shown),
-            (true, true) => 0.0,
-            (true, false) => right - width(shown),
-        };
-        let check = |field: &Held, now: &str, why: &str| {
-            let why = format!("{text}, one line {one_line}, {why}");
-            assert_eq!(field.text(), now, "{why}");
-            assert_caret_at(
-                caret_of(&field.window, &why),
-                (row, end(&now[last..])),
-                &why,
-            );
-        };
+fn an_edit_leaves_the_caret_beside_the_letter_before_it() {
+    let mut words: Vec<(String, bool, usize, f32)> = rows_with_a_turned_end();
+    for one_line in [false, true] {
+        for text in ["אני אוהב ", "Hello ", "12 שיר, "] {
+            words.push((text.to_string(), one_line, 0, 0.0));
+        }
+    }
+    for (text, one_line, ..) in words {
+        // At the end of the text, by the key that goes there.
         let at_the_end = |text: &str| {
             let mut field = Held::new(text, one_line);
-            field.send((left + 5.0, LINE * (row as f32 + 0.5)), &click());
+            field.send((BOX / 2.0, LINE / 2.0), &click());
             field.press_key(Named::ArrowDown);
             field
         };
-        let back = if from_the_right {
-            Named::ArrowRight
-        } else {
-            Named::ArrowLeft
+        let check = |field: &Held, now: &str, why: &str| {
+            let why = format!("{text:?}, one line {one_line}, {why}");
+            assert_eq!(field.text(), now, "{why}");
+            let there = after_letter(now, one_line, 0, now.len()).expect(&why);
+            assert_caret_at(caret_of(&field.window, &why), there, &why);
         };
-        for letter in ["!", "x", "ש", " "] {
-            let longer = format!("{text}{letter}");
+        for word in ["baby", "שלום", "2!", " על x"] {
+            let whole = format!("{text}{word}");
             let mut field = at_the_end(&text);
-            field.send((-40.0, 0.0), &[typed(letter)]);
-            check(&field, &longer, &format!("{letter:?} typed"));
-            field.press_key(Named::Backspace);
-            check(&field, &text, &format!("{letter:?} typed, ⌫"));
-            field.send((-40.0, 0.0), &[typed(letter)]);
-            field.send((-40.0, 0.0), &command("z"));
-            check(&field, &text, &format!("{letter:?} typed, ⌘Z"));
+            for (at, letter) in word.char_indices() {
+                field.send((-40.0, 0.0), &[typed(&letter.to_string())]);
+                let now = format!("{text}{}", &word[..at + letter.len_utf8()]);
+                check(&field, &now, &format!("{letter:?} of {word:?} typed"));
+            }
+            // Elsewhere, and back by undos and redos, one for each letter.
+            let ends = word.char_indices().map(|(at, _)| text.len() + at);
+            let ends: Vec<usize> = ends.chain([whole.len()]).collect();
+            let undone = ends[..ends.len() - 1].iter().rev();
+            let steps = undone.map(|end| (false, end));
+            for (shift, &end) in steps.chain(ends[1..].iter().map(|end| (true, end))) {
+                field.press_key(Named::ArrowUp);
+                field.send((-40.0, 0.0), &command_once("z", shift));
+                let why = format!("{word:?} typed, ⌘Z, ⇧ {shift}");
+                check(&field, &whole[..end], &why);
+            }
+            for (at, letter) in word.char_indices().rev() {
+                field.press_key(Named::Backspace);
+                let now = format!("{text}{}", &word[..at]);
+                check(&field, &now, &format!("{letter:?} of {word:?}, ⌫"));
+            }
 
-            let mut field = at_the_end(&longer);
-            field.press_key(back);
-            field.press_key(Named::Delete);
-            check(&field, &text, &format!("⌦ before {letter:?}"));
+            let mut field = at_the_end(&text);
+            field.window.board = Board(Some(word.to_string()));
+            field.send((-40.0, 0.0), &command_once("v", false));
+            check(&field, &whole, &format!("{word:?} pasted"));
 
-            let mut field = at_the_end(&longer);
-            field.send((-40.0, 0.0), &marking(back));
-            field.send((-40.0, 0.0), &command("x"));
-            check(&field, &text, &format!("{letter:?} cut"));
+            let mut field = at_the_end(&text);
+            field.send((-40.0, 0.0), &[composed(word)]);
+            check(&field, &text, &format!("{word:?} composed"));
+            // Where what is composed is shown.
+            let there = field.window.composes.expect("an input method's place");
+            let (_, x) = after_letter(&text, one_line, 0, text.len()).expect("a letter");
+            let away = there.x - TEXT_X - x;
+            assert!(away.abs() <= 1.0, "{text:?}, {one_line}: {away}");
+            field.send((-40.0, 0.0), &[composed(""), committed(word)]);
+            check(&field, &whole, &format!("{word:?} committed"));
+
+            // Marked from the start of the word on, and cut.
+            let mut field = at_the_end(&whole);
+            let shift = keyboard::Modifiers::SHIFT;
+            let back = if field.reads_from_the_right() {
+                Named::ArrowRight
+            } else {
+                Named::ArrowLeft
+            };
+            for _ in word.chars() {
+                let mut events = with_shift(back, true);
+                events.insert(0, Event::Keyboard(keyboard::Event::ModifiersChanged(shift)));
+                let none = keyboard::Modifiers::default();
+                events.push(Event::Keyboard(keyboard::Event::ModifiersChanged(none)));
+                field.send((-40.0, 0.0), &events);
+            }
+            field.send((-40.0, 0.0), &command_once("x", false));
+            check(&field, &text, &format!("{word:?} cut"));
         }
-        // Clicked at the last letter's side of the word, which a letter more
-        // goes on in: ⌦ leaves the caret at the place, not at that side.
-        if text == "Hello שיר" {
-            let mut field = Held::new("Hello שירא", one_line);
-            field.send((width("Hello א") + 1.0, LINE / 2.0), &click());
-            let at = caret_of(&field.window, &"clicked").1;
-            assert!(
-                (at + caret::WIDTH / 2.0 - width("Hello א")).abs() <= 1.6,
-                "{at}"
-            );
-            field.press_key(Named::Delete);
-            check(&field, &text, "clicked, ⌦");
-        }
-        let mut field = at_the_end(&text);
-        field.press_key(Named::Backspace);
-        let less = text.char_indices().next_back().expect("a letter").0;
-        check(&field, &text[..less], "⌫");
     }
+}
+
+// A letter deleted in front of the caret leaves it where it was drawn: beside
+// the letter before it, or, where a click or an arrow had it, at the other
+// side of the word.
+#[test]
+fn a_letter_deleted_in_front_of_the_caret_leaves_it_where_it_was() {
+    let (hello, song) = (width("Hello "), width("שיר"));
+    for one_line in [false, true] {
+        for (text, clicked, less, x) in [
+            // Beside the "ר", which the arrow comes to in the word.
+            ("Hello שירא", None, "Hello שיר", hello),
+            // At the right of the word: the arrow over the letter after it,
+            // and clicks there.
+            ("Hello שירx", None, "Hello שיר", hello + song),
+            ("Hello שיר ", None, "Hello שיר", hello + song),
+            (
+                "Hello שיר ok",
+                Some(hello + song + 1.0),
+                "Hello שירok",
+                hello + song,
+            ),
+            // Before its first letter, whose place the next one takes.
+            (
+                "Hello שירא",
+                Some(width("Hello שירא") - 2.0),
+                "Hello ירא",
+                width("Hello ירא"),
+            ),
+            // After the space, on the way back to the word's start.
+            ("Hello שיר", Some(hello - 1.0), "Hello יר", hello),
+        ] {
+            let mut field = Held::new(text, one_line);
+            match clicked {
+                Some(x) => field.send((x, LINE / 2.0), &click()),
+                None => {
+                    field.send((BOX / 2.0, LINE / 2.0), &click());
+                    field.press_key(Named::ArrowDown);
+                    field.press_key(Named::ArrowLeft);
+                }
+            }
+            let why = format!("{text:?} to {less:?}, one line {one_line}, {clicked:?}");
+            field.press_key(Named::Delete);
+            assert_eq!(field.text(), less, "{why}");
+            assert_caret_at(caret_of(&field.window, &why), (0, x), &why);
+        }
+    }
+}
+
+// In a text of one direction the caret has one place, and a key that leaves
+// it there is no move: the blink goes on, as it does without an edit before.
+#[test]
+fn a_key_that_moves_nothing_after_a_letter_typed_leaves_the_blink() {
+    for (text, letter) in [("Hello", "x"), ("שיר", "א"), ("歌詞", "愛"), ("", "é")] {
+        let mut window = window();
+        let mut name = text.to_string();
+        let at = Point::new(TEXT_X + 120.0, MIDDLE);
+        let mut send = |name: &mut String, events: &[Event], now| {
+            let (messages, _) = window.run(field(name), at, events, now);
+            if let Some(text) = input_of(messages) {
+                *name = text;
+            }
+            drawn_along(&window, MIDDLE as u32, |pixel| near(pixel, Studio::ACCENT)).len()
+        };
+        for _ in 0..9 {
+            tick();
+        }
+        let now = tick();
+        send(&mut name, &click(), now);
+        send(&mut name, &[key(Named::ArrowDown)], now);
+        send(&mut name, &[typed(letter)], now);
+        assert_eq!(name, format!("{text}{letter}"));
+        assert_eq!(send(&mut name, &[], now + 100 * MS), 1, "{text}");
+        // Its other half, in which it is not shown.
+        let hidden = now + 700 * MS;
+        assert_eq!(
+            send(&mut name, &[key(Named::ArrowDown)], hidden),
+            0,
+            "{text}"
+        );
+    }
+}
+
+// Where a word is broken over two rows, the letter the caret follows is at
+// the end of the first: it was drawn at the start of the next. Home goes to
+// the start of the row it is on.
+#[test]
+fn a_letter_deleted_where_a_word_is_broken_leaves_the_caret_on_its_row() {
+    let text = format!("שיר {}", "i".repeat(150));
+    let row_of = |n: usize| {
+        letter_drawn(&text, false, 0, (n, n + 1))
+            .expect("a letter")
+            .0
+    };
+    let first = "שיר ".len();
+    let broken = (first + 1..text.len()).find(|&n| row_of(n) > row_of(n - 1) && row_of(n - 1) > 0);
+    let broken = broken.expect("a word over two rows");
+    let row = row_of(broken - 1);
+
+    let mut field = Held::new(&text, false);
+    field.send((BOX / 2.0, LINE / 2.0), &click());
+    for _ in 0..3 {
+        field.press_key(Named::ArrowDown);
+    }
+    // Back in a text read from the right.
+    for _ in broken + 1..text.len() {
+        field.press_key(Named::ArrowRight);
+    }
+    field.press_key(Named::Backspace);
+    let left = &text[..text.len() - 1];
+    assert_eq!(field.text(), left);
+    assert_eq!(field.content.cursor().position.column, broken);
+    let there = after_letter(left, false, 0, broken).expect("a letter");
+    assert_eq!(there.0, row);
+    assert_caret_at(caret_of(&field.window, &"⌫"), there, "⌫");
+
+    field.press_key(Named::Home);
+    let start = (row, BOX - caret::MARGIN);
+    assert_caret_at(caret_of(&field.window, &"Home"), start, "Home");
+}
+
+// The same for whatever is typed, pasted, committed and deleted wherever the
+// caret came to by a key or a click, in lines of both directions over several
+// rows and words broken over two.
+#[test]
+fn whatever_is_edited_in_lines_of_both_directions_has_the_caret_at_it() {
+    use crate::ui::random_pages::Random;
+    const WORDS: [&str; 12] = [
+        "baby",
+        "ok",
+        "12",
+        "3.5",
+        "שיר",
+        "אהבה",
+        "שכר",
+        "!",
+        " ",
+        ", ",
+        "ישראליםישראליםישראלים",
+        "communicationscommunications",
+    ];
+    let long = ["Home שיר ", "שיר baby ", "12 שלום ", "ok אהבה yes"];
+    let mut checked = 0;
+    for seed in 0..24 {
+        let mut random = Random::new(seed);
+        let one_line = seed % 2 == 0;
+        // The last two do not fit a field of one line, which would scroll.
+        let words = &WORDS[..WORDS.len() - 2 * usize::from(one_line)];
+        let mut field = Held::new(random.of(&long), one_line);
+        field.send((BOX / 2.0, LINE / 2.0), &click());
+        field.press_key(Named::ArrowDown);
+        let mut word = String::new();
+        for step in 0..40 {
+            let was = field.text();
+            let full = if one_line {
+                width(&was) > BOX - 60.0
+            } else {
+                was.len() > 200
+            };
+            // Elsewhere, now and then.
+            if random.below(6) == 0 {
+                let keys = [Named::ArrowLeft, Named::ArrowRight, Named::ArrowUp];
+                if random.below(2) == 0 {
+                    let key = random.of(&keys);
+                    for _ in 0..random.below(5) {
+                        field.press_key(key);
+                    }
+                } else {
+                    let (x, y) = (random.below(BOX as usize), random.below(60));
+                    field.send((x as f32, y as f32), &click());
+                }
+                word.clear();
+            }
+            let act = random.below(if full { 2 } else { 12 });
+            let (what, put_in) = match act {
+                0 | 1 => {
+                    field.press_key(Named::Backspace);
+                    ("⌫", String::new())
+                }
+                2 if !full => {
+                    let whole = random.of(words);
+                    field.window.board = Board(Some(whole.to_string()));
+                    field.send((-40.0, 0.0), &command_once("v", false));
+                    ("⌘V", whole.to_string())
+                }
+                3 => {
+                    let whole = random.of(words);
+                    field.send((-40.0, 0.0), &[composed(whole)]);
+                    field.send((-40.0, 0.0), &[composed(""), committed(whole)]);
+                    ("a commit", whole.to_string())
+                }
+                _ => {
+                    if word.is_empty() {
+                        word = random.of(words).chars().rev().collect();
+                    }
+                    let letter = word.pop().expect("a letter").to_string();
+                    field.send((-40.0, 0.0), &[typed(&letter)]);
+                    ("typed", letter)
+                }
+            };
+            let now = field.text();
+            if now == was {
+                continue;
+            }
+            // Where the caret is in the text: where what is between the two
+            // was put in, which may be several places in "aa".
+            let taken = was.len() + put_in.len() - now.len();
+            let ends = now.char_indices().map(|(at, _)| at).chain([now.len()]);
+            let places = ends.filter(|&end| {
+                let Some(from) = end.checked_sub(put_in.len()) else {
+                    return false;
+                };
+                let rest = was.as_bytes();
+                now.as_bytes()[from..end] == *put_in.as_bytes()
+                    && rest[..from] == now.as_bytes()[..from]
+                    && rest[from + taken..] == now.as_bytes()[end..]
+            });
+            let there: Option<Vec<(usize, f32)>> = places
+                .map(|end| after_letter(&now, one_line, 0, end))
+                .collect();
+            let both_ways = |text: &str| {
+                let hebrew = |c: char| ('א'..='ת').contains(&c);
+                text.chars().any(hebrew) && text.chars().any(|c| c.is_ascii_alphanumeric())
+            };
+            // None after a space that a full row does not show, nor at the
+            // text's start.
+            let Some(there) = there.filter(|_| both_ways(&now)) else {
+                continue;
+            };
+            let why = format!(
+                "seed {seed}, step {step}, one line {one_line}, {what} {put_in:?}: {was:?} to {now:?}"
+            );
+            let (row, left) = caret_of(&field.window, &why);
+            let x = left + caret::WIDTH / 2.0;
+            // The field's end keeps the room for it, after a space past that.
+            let last = BOX - caret::MARGIN + caret::WIDTH / 2.0;
+            let at_it = |&(on, end): &(usize, f32)| on == row && (x - end.min(last)).abs() <= 1.6;
+            assert!(
+                there.iter().any(at_it),
+                "{why}: on {row} at {x}, not {there:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 400, "{checked}");
 }
 
 // Spaces typed after a word that fills its row stay on that row, whether it

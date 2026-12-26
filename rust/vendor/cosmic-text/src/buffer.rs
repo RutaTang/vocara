@@ -506,9 +506,10 @@ impl Buffer {
         font_system: &mut FontSystem,
         cursor: Cursor,
     ) -> Option<LayoutCursor> {
-        // vocara: wherever its caret is drawn.
-        let cursor = Cursor::new_with_affinity(cursor.line, cursor.index, cursor.affinity);
         let layout = self.line_layout(font_system, cursor.line)?;
+        // vocara: on the row its caret is drawn on, wherever there.
+        let affinity = letters::affinity(layout, cursor);
+        let cursor = Cursor::new_with_affinity(cursor.line, cursor.index, affinity);
         for (layout_i, layout_line) in layout.iter().enumerate() {
             for (glyph_i, glyph) in layout_line.glyphs.iter().enumerate() {
                 let cursor_end =
@@ -990,6 +991,15 @@ impl Buffer {
     pub fn is_mixed_at(&self, cursor: Cursor) -> bool {
         self.row_of(cursor)
             .is_some_and(|(_, _, glyphs, rtl)| letters::mixed(rtl, glyphs))
+    }
+
+    /// vocara: which of its places the caret at `cursor` is drawn at
+    /// ([`letters::drawn`]), once its line is laid out.
+    pub fn drawn_at(&self, cursor: Cursor) -> Drawn {
+        self.row_of(cursor)
+            .map_or(cursor.drawn, |(text, _, glyphs, rtl)| {
+                letters::drawn(text, glyphs, rtl, cursor)
+            })
     }
 
     /// vocara: the row the caret at `cursor` stands on: its line's text, the

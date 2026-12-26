@@ -62,6 +62,15 @@ impl Editor {
         self.internal().editor.cursor()
     }
 
+    /// vocara: draws the caret at another of its places
+    /// ([`cosmic_text::Drawn`]), as [`Editor::move_to`] does not tell: beside
+    /// the letter before it, for a text put back or one being composed.
+    ///
+    /// [`Editor::move_to`]: editor::Editor::move_to
+    pub fn draw_caret(&mut self, drawn: cosmic_text::Drawn) {
+        self.with_internal_mut(|internal| internal.editor.draw_caret(drawn));
+    }
+
     /// vocara: takes the drags that follow for ones pressed at `cursor`,
     /// from where the app marked what is marked.
     pub fn press(&mut self, cursor: cosmic_text::Cursor) {

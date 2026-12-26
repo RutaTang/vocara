@@ -35,6 +35,25 @@ pub fn mixed(rtl: bool, glyphs: &[LayoutGlyph]) -> bool {
         .any(|glyph| glyph.level.number() != u8::from(rtl))
 }
 
+/// What the caret that an edit leaves in the line `text` is drawn at:
+/// `drawn` in one with letters of both directions. In any other its places
+/// are one, and it keeps the name that its moves leave: one that only named
+/// it otherwise would be taken for a move.
+pub fn drawn_in(text: &str, drawn: Drawn) -> Drawn {
+    use unicode_bidi::BidiClass::{AL, AN, EN, FSI, L, LRE, LRI, LRO, R, RLE, RLI, RLO};
+    let has = |classes: &[unicode_bidi::BidiClass]| {
+        text.chars()
+            .any(|letter| classes.contains(&unicode_bidi::bidi_class(letter)))
+    };
+    // An Arabic number reads from the left by itself.
+    let both_ways = has(&[AN, FSI, LRE, LRI, LRO, RLE, RLI, RLO]) || has(&[R, AL]) && has(&[L, EN]);
+    if both_ways {
+        drawn
+    } else {
+        Drawn::AsItsLine
+    }
+}
+
 /// The bytes of their line that `glyphs` stand for. The first and the last
 /// glyph do not tell them where words of both directions stand: those at
 /// the ends are the first and the last to be seen, not to be read.
@@ -71,41 +90,50 @@ pub fn edge(text: &str, glyphs: &[LayoutGlyph], index: usize) -> f32 {
 /// ([`Drawn`]), where the row still has it there. After a space that has no
 /// room in the row, which does not show it, the caret is at the row's end.
 pub fn caret(text: &str, glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> f32 {
-    let named = if cursor.drawn == Drawn::AsItsLine && !mixed(rtl, glyphs) {
-        None
-    } else {
-        match named(|| letters(text, glyphs), &bytes(glyphs), rtl, cursor) {
-            Drawn::LetterAfter => letters(text, glyphs)
-                .find(|letter| letter.start == cursor.index)
-                .map(|letter| letter.from),
-            Drawn::RowEnd => {
-                let (left, right) = ends(glyphs);
-                row_end(glyphs, rtl, cursor).map(|at_the_right| if at_the_right { right } else { left })
-            }
-            Drawn::LetterBefore | Drawn::AsItsLine => None,
+    if !mixed(rtl, glyphs) {
+        return edge(text, glyphs, cursor.index);
+    }
+    let named = match drawn(text, glyphs, rtl, cursor) {
+        Drawn::LetterAfter => letters(text, glyphs)
+            .find(|letter| letter.start == cursor.index)
+            .map(|letter| letter.from),
+        Drawn::RowEnd => {
+            let (left, right) = ends(glyphs);
+            row_end(glyphs, rtl, cursor).map(|at_the_right| if at_the_right { right } else { left })
         }
+        Drawn::LetterBefore | Drawn::AsItsLine => None,
     };
     named.unwrap_or_else(|| edge(text, glyphs, cursor.index))
 }
 
+/// Which of its places the caret at `cursor` is drawn at among `glyphs`, the
+/// row of the line `text` it is on: beside one of its two letters, or at the
+/// row's start or end, never [`Drawn::AsItsLine`]. A letter deleted in front
+/// of the caret leaves it there.
+pub fn drawn(text: &str, glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> Drawn {
+    named(|| letters(text, glyphs), &bytes(glyphs), rtl, cursor)
+}
+
 /// The place that the caret at `cursor` is drawn at ([`Drawn`]) in a row of
 /// `letters`, which shows the bytes `shown` of a line that reads from the
-/// right (`rtl`) or from the left: the one a click named, or else beside the
-/// letter that reads as the line does, the one before it if both or neither
-/// do. A number among Hebrew words of an English line reads as the line does,
-/// but a letter of the line itself goes before one of such a number.
+/// right (`rtl`) or from the left: the one a click or an edit named, while
+/// the row has it there; or else beside the letter that reads as the line
+/// does, the one before it if both or neither do. A number among Hebrew words
+/// of an English line reads as the line does, but a letter of the line itself
+/// goes before one of such a number.
 fn named<L: core::borrow::Borrow<Letter>, I: Iterator<Item = L>>(
     letters: impl Fn() -> I,
     shown: &Range<usize>,
     rtl: bool,
     cursor: Cursor,
 ) -> Drawn {
+    let (at_the_start, at_the_end) = (cursor.index <= shown.start, cursor.index >= shown.end);
     match cursor.drawn {
-        Drawn::LetterBefore if past_a_space(shown, cursor) => Drawn::RowEnd,
-        Drawn::AsItsLine if cursor.index <= shown.start || cursor.index >= shown.end => {
-            Drawn::RowEnd
-        }
-        Drawn::AsItsLine => {
+        // The row shows no letter before it, or not the space that is.
+        Drawn::LetterBefore if at_the_start || cursor.index > shown.end => Drawn::RowEnd,
+        Drawn::LetterAfter if at_the_end => Drawn::RowEnd,
+        Drawn::AsItsLine | Drawn::RowEnd if at_the_start || at_the_end => Drawn::RowEnd,
+        Drawn::AsItsLine | Drawn::RowEnd => {
             // How far a letter is from reading as the line does.
             let apart = |letter: L| {
                 let level = letter.borrow().level;
@@ -147,23 +175,35 @@ fn row_end(glyphs: &[LayoutGlyph], rtl: bool, cursor: Cursor) -> Option<bool> {
     }
 }
 
-/// Whether the place at `cursor` is one that its row, which shows the bytes
-/// `shown` of its line, does not: before or after a space without room in it.
-fn past_a_space(shown: &Range<usize>, cursor: Cursor) -> bool {
-    cursor.index < shown.start || cursor.index > shown.end
+/// Which of the two letters it is between the caret at `cursor` goes with
+/// where a word is broken there over two of `rows`, those of its line: the one
+/// its affinity names; or the one before it, in a line with words of both
+/// directions, if the caret is drawn beside that one.
+pub fn affinity(rows: &[LayoutLine], cursor: Cursor) -> Affinity {
+    let both_ways = || {
+        let mut glyphs = rows.iter().flat_map(|row| &row.glyphs);
+        let first = glyphs.next().map(|glyph| glyph.level.is_rtl());
+        glyphs.any(|glyph| Some(glyph.level.is_rtl()) != first)
+    };
+    if cursor.drawn == Drawn::LetterBefore && both_ways() {
+        Affinity::Before
+    } else {
+        cursor.affinity
+    }
 }
 
 /// Which of `rows`, those of its line, the caret at `cursor` stands on:
-/// where one ends at the very letter that the next starts with, the one the
-/// cursor's affinity names; between two (the line wraps at a space, which
-/// neither shows), the one that ends there.
+/// where one ends at the very letter that the next starts with, the one with
+/// the letter it goes with ([`affinity`]); between two (the line wraps at a
+/// space, which neither shows), the one that ends there.
 pub fn row(rows: &[LayoutLine], cursor: Cursor) -> usize {
     let at = cursor.index;
+    let after = affinity(rows, cursor).after();
     rows.windows(2)
         .take_while(|two| {
             let end = bytes(&two[0].glyphs).end;
             let start = bytes(&two[1].glyphs).start;
-            start < at || start == at && (cursor.affinity.after() || end < at)
+            start < at || start == at && (after || end < at)
         })
         .count()
 }
@@ -191,7 +231,12 @@ pub fn nearest(text: &str, glyphs: &[LayoutGlyph], rtl: bool, x: f32) -> (usize,
     } else {
         Drawn::AsItsLine
     };
-    let mut place = (start, Affinity::After, after_it);
+    let at_the_first = if turned {
+        Drawn::LetterAfter
+    } else {
+        Drawn::AsItsLine
+    };
+    let mut place = (start, Affinity::After, at_the_first);
     let mut nearest = (edge(text, glyphs, start) - x).abs();
     for letter in letters(text, glyphs) {
         let after = (letter.end, Affinity::Before, after_it);
@@ -349,8 +394,7 @@ impl Seen {
                 .clone()
                 .find(|(_, letter)| letter.start == cursor.index)
                 .map(|(n, _)| start(n)),
-            Drawn::RowEnd if cursor.index <= self.bytes.start => Some(self.row_end(false)),
-            Drawn::RowEnd if cursor.index >= self.bytes.end => Some(self.row_end(true)),
+            Drawn::RowEnd => Some(self.row_end(cursor.index > self.bytes.start)),
             _ => None,
         };
         named
