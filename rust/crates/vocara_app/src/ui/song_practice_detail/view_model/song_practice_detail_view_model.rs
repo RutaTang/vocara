@@ -40,6 +40,7 @@
 //! | [`Effect::InterpretationsCleanUp`] | [`BusyRun::into_task`] | [`SongPracticeDetailViewModel::interpretations_cleaned_up`] |
 //! | [`Effect::TakeAdded`] | scroll to it | — |
 //! | [`Effect::Toast`] | show it (Dart's `toasts` stream) | — |
+//! | [`Effect::ToastAfter`] | show it once those up have had their time | — |
 //! | [`Effect::Failed`] | show it, on whichever page is open by now | — |
 //! | [`Effect::Leave`] | pop the page (the answer to [`SongPracticeDetailViewModel::stop_before_leaving`]) | — |
 //! | [`Effect::Reply`] | the answer to a call the screen awaits (see [`Reply`]) | — |
@@ -842,6 +843,9 @@ pub enum Effect {
         imported: bool,
     },
     Toast(String),
+    /// A toast that hides no other: it waits for the ones up to have had
+    /// their time, and those that come while it waits.
+    ToastAfter(String),
     /// Work the user asked for was lost, or part of it. Unlike a toast it
     /// also comes once the page is closed, where nothing else would tell
     /// them.
@@ -881,6 +885,7 @@ impl fmt::Debug for Effect {
                 .field("imported", imported)
                 .finish(),
             Effect::Toast(m) => f.debug_tuple("Toast").field(m).finish(),
+            Effect::ToastAfter(m) => f.debug_tuple("ToastAfter").field(m).finish(),
             Effect::Failed(m) => f.debug_tuple("Failed").field(m).finish(),
             Effect::Leave => f.write_str("Leave"),
             Effect::Reply(r) => f.debug_tuple("Reply").field(r).finish(),
@@ -1719,7 +1724,7 @@ pub struct SongPracticeDetailViewModel {
     /// replaced what was kept).
     view_kept: Option<serde_json::Map<String, serde_json::Value>>,
     /// The lanes whose audio file was said to be missing
-    /// ([`SongPracticeDetailViewModel::toggle_play`]).
+    /// ([`SongPracticeDetailViewModel::tell_missing_audio`]).
     missing_told: HashSet<String>,
 }
 
@@ -2282,10 +2287,8 @@ impl SongPracticeDetailViewModel {
         f(&self.playback, &host)
     }
 
-    /// The Play button and Space ([`PlaybackController::toggle_play`]). When
-    /// it starts playback, it says which lanes are silent as their audio file
-    /// is missing, each once: the playhead ran along their waveforms, and
-    /// nothing told why there was no sound.
+    /// The Play button and Space ([`PlaybackController::toggle_play`]), which
+    /// say what can't be heard as playback starts.
     #[must_use]
     pub fn toggle_play(&mut self) -> Vec<Effect> {
         let played = self.c.engine.transport().is_playing();
@@ -2296,13 +2299,17 @@ impl SongPracticeDetailViewModel {
         };
         self.playback.toggle_play(&mut host);
         if !played && self.c.engine.transport().is_playing() {
-            self.tell_missing_audio();
+            self.tell_missing_audio(0);
         }
         self.finish()
     }
 
-    fn tell_missing_audio(&mut self) {
-        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h));
+    /// Says which of the lanes heard past [from_ms] are silent as their audio
+    /// file is missing, each once: the playhead ran along their waveforms,
+    /// and nothing told why there was no sound. It hides nothing else that is
+    /// said as playback or a take starts.
+    fn tell_missing_audio(&mut self, from_ms: i64) {
+        let mut lanes = self.with_mixer(|m, h| m.lanes_without_audio(h, from_ms));
         lanes.retain(|(t, _)| self.missing_told.insert(t.id.clone()));
         if lanes.is_empty() {
             return;
@@ -2315,7 +2322,8 @@ impl SongPracticeDetailViewModel {
         let said = first_few(&said.collect::<Vec<_>>(), lanes.len());
         let (files, one) = files_named(&said, lanes.iter().map(|(_, n)| n).sum(), false);
         let are = if one { "is" } else { "are" };
-        self.c.toast(&format!("{files} {are} missing."));
+        let text = format!("{files} {are} missing.");
+        self.c.out.push(Effect::ToastAfter(text));
     }
 
     /// Reads the mixer through its host.
@@ -2489,8 +2497,14 @@ impl SongPracticeDetailViewModel {
             &mut dyn InterpretationsHost,
         ) -> Vec<InterpretationsEffect>,
     ) {
+        let played = self.c.engine.transport().is_playing();
         let effects = self.versions_call(f);
         self.apply_versions(effects);
+        // A switch made while the song plays goes on with the takes of the
+        // interpretation switched to.
+        if !played && self.c.engine.transport().is_playing() {
+            self.tell_missing_audio(0);
+        }
     }
 
     /// Applies the recording controller's effects in order (see its module
@@ -2722,6 +2736,12 @@ impl SongPracticeDetailViewModel {
     #[must_use]
     pub fn device_watch_tick(&mut self) -> Vec<Effect> {
         self.recording_call(|r, h| r.device_watch_tick(h));
+        // What a take is sung to can't be heard: said here, in its first
+        // second, and not as it starts, as what this tick has to say of the
+        // devices the microphone's opening changed would hide it.
+        if self.recording.plays_along() {
+            self.tell_missing_audio(self.recording.recording_start_ms());
+        }
         self.finish()
     }
 

@@ -429,7 +429,7 @@ pub fn repair_summary(report: &RepairReport) -> String {
     }
     // What isn't there is no all-clear, and nothing was fixed about it: it is
     // told alone.
-    if said.is_empty() && report.missing.files == 0 {
+    if said.is_empty() && report.missing.files == 0 && !report.folder_missing {
         // Nothing to fix and a damaged file are both true at once, and the
         // all-clear then contradicts the very next sentence. Say what the
         // repair DID instead of vouching for a library it just reported
@@ -439,6 +439,15 @@ pub fn repair_summary(report: &RepairReport) -> String {
             true => "Everything looks consistent.".to_string(),
             false => "Nothing needed fixing.".to_string(),
         });
+    }
+    if report.folder_missing {
+        // Its name is the one it has on the disk.
+        said.push(
+            "The folder \u{201c}assets\u{201d} in the library folder, which has the \
+             library\u{2019}s audio files, is missing. Put it back, for example from a backup, \
+             or, if it is on another disk, connect that disk."
+                .to_string(),
+        );
     }
     if let Some((files, one)) = files_of(&report.missing, 0) {
         let (is, them) = if one { ("is", "it") } else { ("are", "them") };
@@ -904,6 +913,21 @@ mod tests {
         let one = files_of_each(1, &["an example of \u{201c}Twang\u{201d}"], 0);
         let one = said(video(one));
         assert!(one.starts_with("The video file of an example of \u{201c}Twang\u{201d} is missing"));
+    }
+
+    // With all of them gone, it said that nothing needed fixing.
+    #[test]
+    fn the_folder_of_the_audio_files_missing_is_said_alone() {
+        let report = RepairReport {
+            folder_missing: true,
+            ..RepairReport::default()
+        };
+        assert_eq!(
+            repair_summary(&report),
+            "The folder \u{201c}assets\u{201d} in the library folder, which has the \
+             library\u{2019}s audio files, is missing. Put it back, for example from a backup, \
+             or, if it is on another disk, connect that disk."
+        );
     }
 
     // It counted them, and left the user to look for them.

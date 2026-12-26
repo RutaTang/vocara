@@ -15,7 +15,7 @@ use vocara_model::util::id::new_id;
 use vocara_store::db::library_check::LibraryCheck;
 use vocara_store::db::rows::{AssetRow, ClipRow, OplogRow, PracticeRow, TrackRow};
 use vocara_store::db::schema::ALL_TABLES;
-use vocara_store::db::AssetStore;
+use vocara_store::db::{AssetStore, PoolCheck};
 use vocara_store::sync::hlc::Hlc;
 use vocara_store::sync::quarantine_store::{QuarantineEntry, QuarantineStore};
 use vocara_store::sync::sync_state_store::SyncStateStore;
@@ -1129,12 +1129,52 @@ fn a_file_that_can_not_be_looked_at_is_not_told_as_missing() {
     // What is known of the others is told all the same.
     assert_eq!(check.missing, HashSet::from([gone]));
     assert_eq!(check.damaged, HashSet::from([changed]));
+}
 
-    // The folder of them all.
+// It was told as a file that could not be read, which says less than one
+// missing file does.
+#[test]
+fn the_folder_of_all_the_files_missing_is_told_as_that() {
+    let _g = shared();
+    let f = Fixture::new();
     let pool = f.root().join("assets");
-    fs::rename(&pool, f.root().join("elsewhere")).unwrap();
-    let check = f.store.verify_pool_integrity().unwrap();
-    assert!(check.unread.is_some() && check.missing.is_empty());
+    let _ = fs::remove_dir_all(&pool);
+    let nothing_wrong = PoolCheck::default();
+    let check = || f.store.verify_pool_integrity().unwrap();
+    assert_eq!(check(), nothing_wrong, "it was never there");
+
+    let id = f.import(&f.make_src("a.wav", &[1, 2]));
+    fs::remove_dir_all(&pool).unwrap();
+    assert_eq!(check(), nothing_wrong, "nothing in use was in it");
+    use_asset(&f, &id);
+    // Nor is what never was here told beside it.
+    let never_here = f.import(&f.make_src("b.wav", &[3, 4]));
+    use_asset(&f, &never_here);
+    let nowhere = "UPDATE assets SET local_rel_path = NULL WHERE id = ?";
+    f.db.execute(nowhere, [&never_here]).unwrap();
+    fs::remove_dir_all(&pool).unwrap();
+    let folder_missing = PoolCheck {
+        folder_missing: true,
+        ..PoolCheck::default()
+    };
+    assert_eq!(check(), folder_missing);
+    fs::write(&pool, "in its place").unwrap();
+    assert_eq!(check(), folder_missing);
+    #[cfg(unix)]
+    {
+        fs::remove_file(&pool).unwrap();
+        std::os::unix::fs::symlink(f.root().join("no-such-disk"), &pool).unwrap();
+        assert_eq!(check(), folder_missing, "a link to a disk that is away");
+    }
+    // Empty, it says of each file that it is missing.
+    let _ = fs::remove_file(&pool);
+    fs::create_dir(&pool).unwrap();
+    let missing = HashSet::from([id, never_here]);
+    let each = PoolCheck {
+        missing,
+        ..PoolCheck::default()
+    };
+    assert_eq!(check(), each);
 }
 
 // Without leave to read it, a file was passed over as if all were well.

@@ -897,7 +897,7 @@ impl Screen {
                 Effect::SaveRetry { .. } => self.spawn(|| Msg::SaveRetry),
                 // The screen's to show.
                 Effect::TakeAdded { .. } => {}
-                Effect::Toast(m) => self.toasts.push(m),
+                Effect::Toast(m) | Effect::ToastAfter(m) => self.toasts.push(m),
                 Effect::Failed(m) => {
                     self.toasts.push(m.clone());
                     self.failures.push(m);

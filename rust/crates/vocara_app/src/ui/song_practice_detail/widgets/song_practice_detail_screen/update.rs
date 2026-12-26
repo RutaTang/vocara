@@ -302,6 +302,7 @@ impl SongPracticeDetailScreen {
             match effect {
                 Effect::TakeAdded { id, imported } => self.take_added(&id, imported, step),
                 Effect::Toast(text) => self.toast(text),
+                Effect::ToastAfter(text) => self.show_snack(text, false),
                 Effect::Failed(text) => match self.runs.last_mut() {
                     // One of several files: said with how many there are in
                     // the end.
@@ -462,16 +463,24 @@ impl SongPracticeDetailScreen {
     /// (`clearSnackBars`), for [`SNACK_DURATION`](super::SNACK_DURATION)
     /// (timed by the page's subscription). Not once the page is gone.
     pub(super) fn toast(&mut self, text: String) {
+        self.show_snack(text, true);
+    }
+
+    /// Shows the snack bar [text]: in the place of the one showing if it
+    /// [clears], or else once that and those that come meanwhile have had
+    /// their time.
+    fn show_snack(&mut self, text: String, clears: bool) {
         if self.disposed {
             return;
         }
         let bar = SnackBar::new(
             text,
             super::SNACK_DURATION,
-            true,
+            clears,
             SnackStyle::Floating,
             super::view::snack_bar,
         );
+        let bar = if clears { bar } else { bar.kept() };
         self.snacks.show(bar, snack::now());
     }
 

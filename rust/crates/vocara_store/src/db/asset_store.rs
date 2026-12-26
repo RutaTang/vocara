@@ -140,6 +140,11 @@ pub struct PoolCheck {
     /// The assets in use whose file isn't there: it was taken away, or has
     /// not come yet, as a row can cross to another device before its bytes.
     pub missing: HashSet<String>,
+    /// Whether it is the folder of all the files that isn't there, though
+    /// some of what is in use has its file in it: it was taken away, or is a
+    /// link to a disk that isn't there. No file is told as missing then, as
+    /// they all are.
+    pub folder_missing: bool,
     /// Why a file could not be looked at, the first of them, if any could
     /// not.
     pub unread: Option<String>,
@@ -1610,12 +1615,14 @@ impl AssetStore {
         let mut check = PoolCheck::default();
         // The files there are, and the corrupt ones, as a row has their path.
         let (mut there, mut corrupt) = (HashSet::new(), HashSet::new());
-        let away = !pool.is_dir();
-        let listing = match away {
-            true => None,
-            false => list_recursive(&pool)
-                .map_err(|e| check.not_read(&pool, &e))
-                .ok(),
+        let not_there = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+        let (listing, no_folder) = match list_recursive(&pool) {
+            Ok(listing) => (Some(listing), false),
+            Err(e) if not_there.contains(&e.kind()) => (None, true),
+            Err(e) => {
+                check.not_read(&pool, &e);
+                (None, false)
+            }
         };
         for e in listing.into_iter().flatten() {
             let e = match e {
@@ -1665,13 +1672,13 @@ impl AssetStore {
                 check.missing.insert(id);
                 continue;
             };
-            if corrupt.contains(&rel) {
+            if no_folder {
+                check.folder_missing = true;
+            } else if corrupt.contains(&rel) {
                 check.damaged.insert(id);
             } else if !there.contains(&rel) {
                 let path = PathBuf::from(self.join_root(&rel));
                 match self.is_there(&path) {
-                    // Nothing is known of the files of a folder that is away.
-                    Ok(false) if away => check.not_read(&pool, &"the folder is away"),
                     Ok(false) => {
                         check.missing.insert(id);
                     }
@@ -1679,6 +1686,9 @@ impl AssetStore {
                     Err(e) => check.not_read(&path, &e),
                 }
             }
+        }
+        if check.folder_missing {
+            check.missing.clear();
         }
         Ok(check)
     }

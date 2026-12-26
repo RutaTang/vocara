@@ -152,7 +152,7 @@ impl Rig {
                 Effect::AnalysisMicPermission => self.vm.analysis_mic_permission_answered(false),
                 Effect::MonitorMicPermission => self.vm.monitor_permission_answered(false),
                 Effect::LaneHealRetry { .. } => Vec::new(),
-                Effect::Toast(message) | Effect::Failed(message) => {
+                Effect::Toast(message) | Effect::ToastAfter(message) | Effect::Failed(message) => {
                     self.toasts.push(message);
                     Vec::new()
                 }
