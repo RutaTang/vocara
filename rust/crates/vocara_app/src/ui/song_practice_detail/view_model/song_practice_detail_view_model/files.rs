@@ -247,14 +247,23 @@ impl SongPracticeDetailViewModel {
     /// A look landed.
     pub(super) fn looked(&mut self, output: Output) {
         self.files.looking = false;
-        let Output::Files(FilesLook {
+        // Asked for since this one began, which can have been too early to see
+        // why.
+        let again = std::mem::take(&mut self.files.due);
+        if let Output::Files(found) = output {
+            self.take_in(found);
+        }
+        if again {
+            self.look();
+        }
+    }
+
+    fn take_in(&mut self, found: FilesLook) {
+        let FilesLook {
             files,
             perhaps_altered,
             back,
-        }) = output
-        else {
-            return;
-        };
+        } = found;
         let known = &mut self.files;
         let mut gone = Vec::new();
         let mut changed = Vec::new();

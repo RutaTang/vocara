@@ -527,8 +527,11 @@ fn a_file_gone_during_an_edit_is_said_to_be_as_it_plays() {
     let take = o.take.clone();
     s.act(|vm| vm.toggle_play());
     s.act(|vm| vm.mixer_do(|m, h| m.set_track_volume_live(h, &take, 0.5)));
+    // Just after the look as it began to play, which still found it.
+    let found = s.rx.recv_timeout(LANDS_WITHIN).expect("the look");
     std::fs::remove_file(&o.backing).expect("removed");
     s.act(|vm| vm.look_at_files());
+    s.handle(found);
     s.settle();
     let gone = ["The audio file of the backing track is missing."];
     assert_eq!(s.toasts, gone);
