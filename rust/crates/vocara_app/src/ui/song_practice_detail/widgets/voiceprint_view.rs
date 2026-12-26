@@ -1550,7 +1550,7 @@ fn register_meter<'a>(score: f64) -> Element<'a, Message> {
 fn live_tuner<'a>(m: &MonitorState) -> Element<'a, Message> {
     let content: Element<'a, Message> = match note_of(m.tuner_f0()) {
         None => center(
-            text("Sing a sustained note to tune…")
+            text(PITCH_LIVE_HINT)
                 .size(type_scale::BODY)
                 .color(Studio::TEXT_FAINT),
         )
@@ -1888,6 +1888,7 @@ fn axis_well_hint<'a>(hint: &'static str) -> Element<'a, Message> {
 pub const FIND_TAKE_HINT: &str = "Move the playhead into the take to see its spectrum there.";
 
 /// The live tabs' words while the mic has given them nothing yet.
+pub const PITCH_LIVE_HINT: &str = "Sing and hold a note to see how in tune it is.";
 pub const POWER_LIVE_HINT: &str = "Sing into the mic to see your power spectrum.";
 /// Timbre on Live: its numbers are the mic's; its curves are a take's. It
 /// said only that the curves were for recorded takes, under an empty take's

@@ -733,8 +733,27 @@ fn live_renders_a_monitor_fed_silence() {
         .find("Sing into the mic to map your registers live.")
         .is_ok());
     assert!(simulator(pitch, &src, &state, DOCK)
-        .find("Sing a sustained note to tune…")
+        .find(PITCH_LIVE_HINT)
         .is_ok());
+}
+
+// Two of them trailed off ("Sing to see your voiceprint…"), as what is being
+// worked on does, and spoke of what no tab is called.
+#[test]
+fn every_live_tab_asks_for_a_voice_in_one_voice() {
+    let src = live(&[]);
+    let state = VoiceprintState::new();
+    for (name, tab) in TABS {
+        let shown = texts(&mut simulator(tab, &src, &state, DOCK));
+        // Vowel shows its reference vowels from the start.
+        let Some(asks) = shown.iter().find(|t| t.starts_with("Sing ")) else {
+            assert_eq!(name, "Vowel");
+            continue;
+        };
+        let ask = ["Sing into the mic to ", "Sing and hold a note to "];
+        assert!(ask.iter().any(|a| asks.starts_with(a)), "{name}: {asks}");
+        assert!(asks.ends_with('.'), "{name}: {asks}");
+    }
 }
 
 #[test]
