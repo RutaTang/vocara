@@ -127,6 +127,17 @@ enum Rows {
     InDoubt,
 }
 
+/// The content of the assets there are (see [`AssetStore::contents`]).
+struct Contents {
+    /// Of each asset in use, by its id.
+    in_use: HashMap<String, String>,
+    /// That nothing in use has, but an asset of which it is in doubt whether
+    /// the user is done with it.
+    in_doubt: HashSet<String>,
+    /// That only the other assets have.
+    gone: HashSet<String>,
+}
+
 /// The audio files a repair asks about (see [`AssetStore::loose_files`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LooseFiles {
@@ -1428,23 +1439,20 @@ impl AssetStore {
             Ok(hashes)
         })?;
 
-        // Reclaim the bytes of every hash no surviving asset still maps to.
+        // Reclaim the bytes of every hash that is done with now, by the rule
+        // of `sweep_orphan_pool_files`: another asset with the same bytes can
+        // be in use, also one that reads as deleted while a row names it.
+        let contents = self.contents()?;
         let mut reclaimed: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
+        let in_use: HashSet<&String> = contents.in_use.values().collect();
         for hash in &tombstoned_hashes {
-            if !seen.insert(hash) {
+            let kept =
+                in_use.contains(hash) || (contents.in_doubt.contains(hash) && !check.asked());
+            if kept || !seen.insert(hash) {
                 continue;
             }
-            let shared: i64 = self.db.query_row(
-                "SELECT COUNT(*) AS n FROM assets WHERE content_hash = ? \
-                 AND deleted_at IS NULL",
-                [hash],
-                |r| r.get("n"),
-            )?;
-            if shared != 0 {
-                continue;
-            }
-            // No live asset maps to this hash anymore. Trash EVERY pooled
+            // Nothing in use has this content anymore. Trash EVERY pooled
             // file for it, not just this row's local_rel_path: identical
             // bytes imported under a different extension on another device
             // produce `<hash>.wav` AND `<hash>.mp3` as distinct files, so
@@ -1872,12 +1880,17 @@ impl AssetStore {
     /// [`AssetStore::sweep_orphan_pool_files`] as one step of a pass that
     /// shares the look at the library [check].
     pub fn sweep_orphan_pool_files_in(&self, check: &LibraryCheck<'_>) -> Result<usize> {
-        let (in_use, gone) = self.contents()?;
+        let Contents {
+            in_use,
+            in_doubt,
+            gone,
+        } = self.contents()?;
         let wanted: HashSet<&String> = in_use.values().collect();
         let pool = self.pool_files()?;
         let of_no_row = |f: &PoolFile| {
-            let hash = f.hash.as_ref();
-            hash.is_some_and(|h| !wanted.contains(h) && !gone.contains(h)) && !f.unfinished
+            let Some(hash) = &f.hash else { return false };
+            let known = gone.contains(hash) || (f.unfinished && !in_doubt.contains(hash));
+            !wanted.contains(hash) && !known
         };
         if wanted.is_empty() && !check.asked() && pool.iter().any(of_no_row) {
             // Dart's debugPrint: a console line, not the diagnostics log.
@@ -1914,7 +1927,11 @@ impl AssetStore {
     /// what did. [min_age] is the sweep's.
     pub fn loose_files(&self, check: &LibraryCheck<'_>, min_age: Duration) -> Result<LooseFiles> {
         let held = check.held();
-        let (in_use, gone) = self.contents()?;
+        let Contents {
+            in_use,
+            in_doubt,
+            gone,
+        } = self.contents()?;
         let unreferenced = self.unreferenced(min_age)?;
         let reclaimed: HashSet<&String> = unreferenced.iter().map(|asset| &asset.id).collect();
         // Of two assets with the same content, one can be in use.
@@ -1925,7 +1942,7 @@ impl AssetStore {
         let mut loose = LooseFiles::default();
         for f in self.pool_files()? {
             let Some(hash) = &f.hash else { continue };
-            let known = let_go.contains(hash) || f.unfinished;
+            let known = !in_doubt.contains(hash) && (let_go.contains(hash) || f.unfinished);
             if !kept.contains(hash) && (held || !known) {
                 loose.bytes += fs::metadata(&f.path).map_or(0, |m| m.len());
                 loose.files.push(f.path);
@@ -1938,7 +1955,7 @@ impl AssetStore {
     /// How many audio files there are in the pool, and how many of them nothing
     /// in use has.
     pub fn count_files(&self) -> Result<(usize, usize)> {
-        let (in_use, _) = self.contents()?;
+        let Contents { in_use, .. } = self.contents()?;
         let in_use: HashSet<&String> = in_use.values().collect();
         let files = self.pool_files()?;
         let all: Vec<&String> = files.iter().filter_map(|f| f.hash.as_ref()).collect();
@@ -1948,13 +1965,16 @@ impl AssetStore {
 
     /// The content of each asset in use, by its id, whose files are
     /// legitimately owned: of the live ones, and of those that a live row
-    /// names, whatever deleted them. And the content that only the other
-    /// assets have, whose files are this library's own leftovers, unless that
-    /// is in doubt.
-    fn contents(&self) -> Result<(HashMap<String, String>, HashSet<String>)> {
-        let named = self.named_by(Rows::InUse)?;
-        let in_doubt = self.named_by(Rows::InDoubt)?;
-        let (mut in_use, mut gone) = (HashMap::new(), HashSet::new());
+    /// names, or one parked by a sync, whatever deleted them. And the content
+    /// that only the other assets have, whose files are this library's own
+    /// leftovers, unless that is in doubt.
+    fn contents(&self) -> Result<Contents> {
+        // The parked ones first, as in `unreferenced`.
+        let mut named = self.quarantine_referenced_asset_ids();
+        named.extend(self.named_by(Rows::InUse)?);
+        let doubted = self.named_by(Rows::InDoubt)?;
+        let (mut in_use, mut in_doubt) = (HashMap::new(), HashSet::new());
+        let mut gone = HashSet::new();
         for (id, hash, deleted, before) in self.db.query(
             "SELECT id, content_hash, deleted_at IS NOT NULL AS deleted, \
              ifnull(deleted_at < created_at, 0) AS before FROM assets",
@@ -1970,14 +1990,22 @@ impl AssetStore {
         )? {
             if !deleted || named.contains(&id) {
                 in_use.insert(id, hash);
-            } else if !before && !in_doubt.contains(&id) {
+            } else if before || doubted.contains(&id) {
+                in_doubt.insert(hash);
+            } else {
                 gone.insert(hash);
             }
         }
         for hash in in_use.values() {
+            in_doubt.remove(hash);
             gone.remove(hash);
         }
-        Ok((in_use, gone))
+        gone.retain(|hash| !in_doubt.contains(hash));
+        Ok(Contents {
+            in_use,
+            in_doubt,
+            gone,
+        })
     }
 
     /// What this store put in the pool: the files named after their content,
