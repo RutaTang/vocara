@@ -546,6 +546,10 @@ fixes it rather than port the bug, and says so where the fix lives:
   nobody hears: the clip on top hides it from playback all the same
   (`verification/VocaraVerify/Lanes.lean`, `shown_is_heard`, holds only of
   clips that all have one).
+- The repair of a loop among the buses follows their sends as well as their
+  outputs (`bus_cycles` in `vocara_store::sync::integrity_checker`). The Dart
+  followed outputs alone, so a send of one device and an output of another
+  left a loop, which the engine refuses: the song played nothing.
 
 Where iced or the platform layer has no counterpart, the difference is kept
 small and written down in the module that has it:
