@@ -161,16 +161,15 @@ fn escape_and_the_reading_as_it_was_leave_the_value() {
 impl<F: Fn() -> Element<'static, Msg>> App<F> {
     /// Whether the field is outlined in red.
     fn red(&mut self) -> bool {
-        self.window.wait::<Msg>(Duration::ZERO);
-        let red = |rgba: &[u8; 4]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
-        self.window
-            .frames
-            .pixels()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(red)
+        red(&mut self.window)
     }
+}
+
+/// Whether something in `window` is red.
+fn red<F: Fn() -> Element<'static, Msg>>(window: &mut Window<F>) -> bool {
+    window.wait::<Msg>(Duration::ZERO);
+    let red = |rgba: &[u8; 4]| rgba[0] > 200 && rgba[1] < 110 && rgba[2] < 100;
+    window.frames.pixels().as_chunks::<4>().0.iter().any(red)
 }
 
 /// The field went with Return whatever was in it, and the value stayed as it
@@ -260,6 +259,33 @@ fn return_soon_after_an_arrow_key_types_over_the_number_whichever_comes_first() 
             [Msg::Level(-30.0), Msg::Save],
             "{fader_first}"
         );
+    }
+}
+
+/// A side is what a pan begins with, and no pan by itself: Return set nothing,
+/// and nothing said so.
+#[test]
+fn a_side_alone_is_no_pan_and_is_marked() {
+    use crate::ui::core::widgets::studio_controls::studio_pan_knob;
+    for side in ["L", "r"] {
+        let mut window = Window::new(Size::new(400.0, 300.0), || {
+            let knob = studio_pan_knob(0.3, Msg::Level, Msg::Save);
+            page_scope(container(knob).padding(60))
+        });
+        window.does::<Msg>(key(Named::Tab));
+        window.does::<Msg>(key(Named::Enter));
+        for key in typed(side) {
+            assert_eq!(window.does(key), []);
+        }
+        assert!(!red(&mut window), "{side}: it may go on");
+        assert_eq!(window.does(key(Named::Enter)), []);
+        assert!(red(&mut window), "{side}");
+        // The next key types over it.
+        for key in typed("20") {
+            window.does::<Msg>(key);
+        }
+        assert!(!red(&mut window));
+        assert_eq!(window.does(key(Named::Enter)), [Msg::Level(0.2), Msg::Save]);
     }
 }
 
