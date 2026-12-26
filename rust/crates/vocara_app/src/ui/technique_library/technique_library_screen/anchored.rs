@@ -22,6 +22,7 @@ use iced::{
     Vector,
 };
 
+use crate::ui::core::widgets::focus_traversal::menu_scope;
 use crate::ui::core::widgets::gesture::barrier_holds;
 use crate::ui::core::widgets::handed_on;
 use crate::ui::core::widgets::just_placed::menu_just_placed;
@@ -50,7 +51,7 @@ impl<'a, M: 'a> Anchored<'a, M> {
     ) -> Self {
         Self {
             trigger: trigger.into(),
-            menu: menu.map(|menu| menu_just_placed("menu", menu)),
+            menu: menu.map(|menu| menu_scope(menu_just_placed("menu", menu))),
             on_dismiss,
         }
     }

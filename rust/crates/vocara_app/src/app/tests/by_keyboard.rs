@@ -586,6 +586,47 @@ fn a_menu_opened_with_a_key_is_used_with_the_keys_and_gives_the_ring_back() {
     assert_eq!(user.ring(), None);
 }
 
+/// The tag menu of the technique library took no key but Escape: nothing in it
+/// had the ring.
+#[test]
+fn the_tag_menu_is_used_with_the_keys() {
+    let library = Arc::new(Library::in_memory());
+    for (n, tag) in [(1, Some("Bright")), (2, Some("Dark")), (3, None)] {
+        let technique = Technique {
+            tags: tag.into_iter().map(String::from).collect(),
+            ..Technique::new(id("technique", n), "Twang", day(), day())
+        };
+        let saved = library.technique_repo.save_technique(&technique);
+        saved.expect("saved");
+    }
+    let mut user = User::of(opened(library, crate::router::TECHNIQUE_LIBRARY));
+    focus_ring::set_navigates(true);
+    user.tabs_to("All tags");
+    let trigger = user.ring();
+    user.tap(Named::Space);
+    assert!(user.is_on_the_last("All tags"), "its current row");
+    for (key, on) in [
+        (Named::ArrowDown, "Untagged"),
+        (Named::ArrowDown, "Bright"),
+        (Named::End, "Dark"),
+        (Named::Home, "All tags"),
+        (Named::ArrowUp, "All tags"),
+    ] {
+        user.tap(key);
+        assert!(user.is_on_the_last(on), "{key:?}: {on}");
+    }
+    user.tap(Named::Escape);
+    assert_eq!(user.ring(), trigger, "closed");
+    for key in [Named::Space, Named::End, Named::Enter] {
+        user.tap(key);
+    }
+    user.settles();
+    assert_eq!(user.screen.all("1 of 3").len(), 1, "filtered");
+    assert!(user.is_on("Dark"), "on the button, which reads it");
+    user.tap(Named::Space);
+    assert!(user.is_on_the_last("Dark"), "its current row");
+}
+
 impl User {
     fn is_on_the_last(&mut self, label: &str) -> bool {
         let ring = self.ring();

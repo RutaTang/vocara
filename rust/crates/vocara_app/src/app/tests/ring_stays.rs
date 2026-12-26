@@ -12,6 +12,9 @@ use super::click_runs::{home, techniques};
 use super::keyboard_back::User;
 use super::*;
 use crate::ui::core::widgets::focus_traversal::testing::{give_to, stop_at, Stop};
+use crate::ui::song_practice_detail::widgets::song_practice_detail_screen::{
+    NEW_INTERPRETATION, RENAME_INTERPRETATION,
+};
 use crate::ui::song_practice_detail::widgets::track_context_menu::{
     ADD_NOTE_AT_PLAYHEAD, ADD_TECHNIQUE_AT_PLAYHEAD, DELETE_TAKE, RENAME,
 };
@@ -195,34 +198,41 @@ impl User {
 }
 
 /// A dialog that a menu's row opens gives the ring back to what opened the
-/// menu, whichever way it is answered.
+/// menu, whichever way it is answered: with Return in its field, with Escape or
+/// with its button.
 #[test]
 fn a_dialog_opened_from_a_menu_gives_the_ring_back_to_the_menus_button() {
-    for (row, cancel) in [
-        (RENAME, "Cancel"),
-        (ADD_NOTE_AT_PLAYHEAD, "Cancel"),
-        (ADD_TECHNIQUE_AT_PLAYHEAD, ""),
-        (DELETE_TAKE, "Cancel"),
+    let versions = "Interpretation 1";
+    // (The note's Return is a new line.)
+    for (opener, row, keys) in [
+        (TRACK_MENU, RENAME, true),
+        (TRACK_MENU, ADD_NOTE_AT_PLAYHEAD, false),
+        (TRACK_MENU, ADD_TECHNIQUE_AT_PLAYHEAD, false),
+        (TRACK_MENU, DELETE_TAKE, false),
+        (versions, NEW_INTERPRETATION, true),
+        (versions, RENAME_INTERPRETATION, true),
     ] {
-        for key in [Some(Named::Escape), None] {
-            if key.is_none() && cancel.is_empty() {
-                continue;
-            }
+        for close in ["Escape", "Cancel", "Return"] {
             let mut user = on_a_song(&["Take 2"]).user();
             // The first take's.
-            let menu = user.screen.all(TRACK_MENU)[0];
-            user.uses_at(menu);
+            let opener = user.screen.all(opener)[0];
+            user.uses_at(opener);
             user.uses(row);
-            match key {
-                Some(key) => {
-                    user.tap(key);
-                    user.settles();
+            match close {
+                "Escape" => user.tap(Named::Escape),
+                // (The technique picker has none.)
+                "Cancel" if !user.screen.all("Cancel").is_empty() => user.uses("Cancel"),
+                "Return" if keys => {
+                    user.types("Breathe");
+                    user.tap(Named::Enter);
                 }
-                None => user.uses(cancel),
+                _ => continue,
             }
+            user.settles();
             assert!(user.screen.all(row).is_empty(), "closed");
-            let ring = user.ring().expect("a ring");
-            assert!(ring.contains(menu.center()), "{row}, {key:?}: {ring:?}");
+            let ring = user.ring();
+            let ring = ring.unwrap_or_else(|| panic!("{row}, {close}: no ring"));
+            assert!(ring.contains(opener.center()), "{row}, {close}: {ring:?}");
         }
     }
 }
