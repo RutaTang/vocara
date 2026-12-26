@@ -192,10 +192,18 @@ fn what_is_no_number_is_marked_and_stays_to_be_typed_over() {
     app.keys("-9");
     assert!(!app.red());
     assert_eq!(app.does(key(Named::Enter)), [Msg::Level(-9.0), Msg::Save]);
-    // Nothing at all is no number, and a click elsewhere takes it away.
+    // Nor is what one begins with, or nothing at all, as Return is to set it:
+    // the field stayed, and did not say why. The next key may make it one.
     app.types("-");
-    app.does(key(Named::Backspace));
     assert_eq!(app.does(key(Named::Enter)), []);
+    assert!(app.red(), "a sign alone");
+    app.keys("-");
+    assert!(!app.red());
+    app.does(key(Named::Backspace));
+    assert!(!app.red(), "emptied");
+    assert_eq!(app.does(key(Named::Enter)), []);
+    assert!(app.red(), "nothing at all");
+    // A click elsewhere takes it away.
     assert_eq!(app.keys("loud"), []);
     assert_eq!(app.click(NOWHERE), []);
     assert_eq!(app.does(key(Named::Enter)), [], "it is gone");
