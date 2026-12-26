@@ -300,6 +300,9 @@ impl TechniquePicker {
                 self.highlight = self.first_highlight();
                 self.keyed += 1;
                 self.reveal = Some(0.0);
+                // Not reported of a list that now fits: the pointer's row was
+                // looked for where the longer one had been scrolled to.
+                self.list_offset = 0.0;
                 None
             }
             Message::Previous => {

@@ -752,6 +752,69 @@ fn a_scrolled_list_highlights_the_row_that_came_under_the_pointer() {
     assert!(!near(window.pixel(at), Studio::HOVER));
 }
 
+// A list scrolled down, then a search with fewer matches than fill it: the
+// list is at its top again, which iced does not report of one that fits, so
+// the rows were looked for where the longer list had been scrolled to. The
+// pointer lit none of them, or one further down, which Return picked.
+#[test]
+fn the_pointer_finds_its_row_in_a_short_search_after_the_list_was_scrolled() {
+    use crate::ui::core::widgets::animated::testing::{move_to, near, Frames, MS};
+    use iced::advanced::widget::operation::scrollable::scroll_to;
+    use iced::time::Instant;
+    let mut many: Vec<Technique> = (0..30)
+        .map(|i| technique(&format!("t{i}"), &format!("Technique {i:02}"), &[], &[]))
+        .collect();
+    for name in ["A", "B", "C"] {
+        many.push(technique(name, &format!("Vibrato {name}"), &[], &[]));
+    }
+    let mut picker = loaded(Some(many));
+    let mut window = Frames::new(iced::Size::new(1024.0, 768.0));
+    let mut now = Instant::now();
+    // A second of frames, `events` between the first two.
+    let mut run = |picker: &mut TechniquePicker, window: &mut Frames, events: &[Event]| {
+        let mut events = events.to_vec();
+        for _ in 0..60 {
+            now += MS * 16;
+            let (messages, rest) = window.pass(picker.view(), &events, now);
+            events = rest;
+            for message in messages {
+                assert_eq!(picker.update(message), None);
+            }
+        }
+        window.record(picker.view(), now);
+        window.shoot();
+    };
+    run(&mut picker, &mut window, &[]);
+    let over_the_list = Point::new((1024.0 - WIDTH) / 2.0 + LIST_PADDING + 4.0, 420.0);
+    window.point_at(over_the_list);
+    let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+    });
+    run(&mut picker, &mut window, &[move_to(over_the_list), wheel]);
+    assert!(picker.list_offset > 100.0, "{}", picker.list_offset);
+
+    // Typed, and the scroll it asks for run, as the runtime does.
+    assert_eq!(picker.update(Message::Query("vibrato".into())), None);
+    assert_eq!(names(&picker), ["Vibrato A", "Vibrato B", "Vibrato C"]);
+    let y = picker.reveal.take();
+    let top = AbsoluteOffset { x: None, y };
+    window.operate(
+        picker.view(),
+        &mut scroll_to::<()>(picker.list.clone(), top),
+    );
+    run(&mut picker, &mut window, &[]);
+    let second = {
+        let mut ui = iced_test::simulator(picker.view());
+        confirm_dialog::testing::show(&mut ui);
+        ui.find("Vibrato B").expect("the second match").bounds()
+    };
+    let at = Point::new(over_the_list.x, second.center_y());
+    window.point_at(at);
+    run(&mut picker, &mut window, &[move_to(at)]);
+    assert_eq!(picker.highlight, 1, "offset {}", picker.list_offset);
+    assert!(near(window.pixel(at), Studio::HOVER), "it is not lit");
+}
+
 // ------------------------------------------------- already added
 
 // Picked twice at the same time, a technique stacked two identical
