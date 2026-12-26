@@ -4,6 +4,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::engine::wait_for_teardowns;
 use crate::graph_audio_playback_service::GraphAudioPlaybackService;
 
 /// How long an engine built ahead waits to be taken: one older than this is
@@ -102,9 +103,22 @@ fn take_prewarmed() -> Option<Arc<GraphAudioPlaybackService>> {
 /// view model keeps both views without a downcast (it coerces to
 /// `Arc<dyn PlaybackEngine>` where only the transport is wanted).
 ///
-/// The engine [`prewarm_playback_engine`] built ahead, when there is one.
+/// The engine [`prewarm_playback_engine`] built ahead, when there is one that
+/// opened its output. It is built while the last page's engine may be stopping
+/// still: one that got no output then left the page silent until it was opened
+/// again, where another try can get it.
 pub fn create_playback_engine() -> Arc<GraphAudioPlaybackService> {
-    take_prewarmed().unwrap_or_else(|| Arc::new(GraphAudioPlaybackService::new()))
+    let ahead = take_prewarmed().filter(|engine| engine.is_available());
+    ahead.unwrap_or_else(|| Arc::new(GraphAudioPlaybackService::new()))
+}
+
+/// At a quit, once the pages are gone: lets go of an engine built ahead, and
+/// waits, `at_most` that long, until every engine has stopped. True once none
+/// is left.
+pub fn let_engines_stop(at_most: Duration) -> bool {
+    let ahead = std::mem::replace(&mut *prewarm_slot(), Prewarm::Empty);
+    drop(ahead);
+    wait_for_teardowns(at_most)
 }
 
 #[cfg(test)]
@@ -153,5 +167,12 @@ mod tests {
         assert!(take_prewarmed().is_none());
         taken.dispose();
         built.dispose();
+        // One that waits for a page is let go at a quit.
+        let ahead = Arc::new(GraphAudioPlaybackService::new());
+        let held = Arc::downgrade(&ahead);
+        *prewarm_slot() = Prewarm::Ready(ahead, Instant::now());
+        let_engines_stop(Duration::from_secs(60));
+        assert!(held.upgrade().is_none());
+        assert!(matches!(*prewarm_slot(), Prewarm::Empty));
     }
 }

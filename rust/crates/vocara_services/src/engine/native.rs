@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vocara_engine::ffi::{self, VeEngine};
 
-use super::{c_chars_to_string, c_string, EngineBindings, EngineError, UID_CAP};
+use super::{c_chars_to_string, c_string, teardown, EngineBindings, EngineError, UID_CAP};
 
 /// Samples per frame in the buffers the engine reads and fills.
 const CHANNELS: usize = vocara_engine::sample::CHANNELS;
@@ -142,10 +142,13 @@ impl EngineBindings for NativeEngine {
         // Nothing else reaches `e` any more: it was nulled under the lock, so every later call
         // finds the engine destroyed, and the calls that wait outside the lock (the output
         // switch, a stop's tail) wait on what they took with them, not on the engine.
+        // A quit waits for it ([`super::wait_for_teardowns`]).
+        let under_way = teardown::begin();
         let pending = Arc::new(AtomicPtr::new(e));
         let teardown = {
             let pending = Arc::clone(&pending);
             move || {
+                let _under_way = under_way.clone();
                 let e = pending.swap(ptr::null_mut(), Ordering::AcqRel);
                 if !e.is_null() {
                     // SAFETY: `e` is the pointer ve_create returned, taken out of the handle

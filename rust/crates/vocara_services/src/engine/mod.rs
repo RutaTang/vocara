@@ -98,6 +98,7 @@ pub mod media;
 #[cfg(feature = "device")]
 mod native;
 mod pcm;
+mod teardown;
 
 use std::ffi::{c_char, CString};
 use std::sync::Arc;
@@ -111,6 +112,7 @@ pub use devices::{
 #[cfg(feature = "device")]
 pub use native::NativeEngine;
 pub use pcm::{Layout, Pcm};
+pub use teardown::wait_for_teardowns;
 
 /// The engine's fixed graph rate (`vocara_engine::sample::ENGINE_SR`): the
 /// playhead, the record counters and the recording are in frames at it, and

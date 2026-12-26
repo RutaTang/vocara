@@ -29,8 +29,14 @@
 //!   delegate winit sets.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use vocara_app::app::{self, library, quit, Boot};
+use vocara_model::diagnostics::DiagnosticsLog;
+use vocara_services::playback_engine_factory::let_engines_stop;
+
+/// How long the exit waits for the audio engine to stop.
+const ENGINES_STOP_WITHIN: Duration = Duration::from_secs(1);
 
 fn main() -> iced::Result {
     // Started by an update's swap helper, once Vocara has quit, only to put
@@ -73,5 +79,12 @@ fn main() -> iced::Result {
     vocara_services::restorable_state::declare_secure();
 
     let boot = Boot::from_env(library::open_library, Arc::new(quit::ServiceQuitHooks));
-    app::run(boot)
+    let ran = app::run(boot);
+    // The last page's audio engine stops on a thread of its own; the process
+    // waits for it, within what the exit watchdog leaves.
+    if !let_engines_stop(ENGINES_STOP_WITHIN) {
+        DiagnosticsLog::instance().log("quit", "the audio engine was still stopping");
+        DiagnosticsLog::instance().flush();
+    }
+    ran
 }
