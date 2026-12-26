@@ -35,7 +35,7 @@ use crate::ui::core::theme::{alpha, boxed, font, type_scale, Studio};
 use crate::ui::core::widgets::painter::{KeyedCache, Same};
 use crate::ui::core::widgets::studio_controls::minus_sign;
 use crate::ui::core::widgets::studio_hint::studio_hint;
-use crate::ui::core::widgets::studio_text::{studio_text, tabular_font};
+use crate::ui::core::widgets::studio_text::{line_width, studio_text, tabular_font};
 use crate::ui::core::widgets::waveform_painter::PlayheadPainter;
 use crate::ui::song_practice_detail::view_model::analysis_source::AnalysisSource;
 
@@ -450,6 +450,31 @@ pub fn range_bar(p: &VoiceProfile, width: f64, height: f64) -> Option<RangeBar> 
     })
 }
 
+/// The least gap between the range's two end notes, where both are under it.
+const RANGE_ENDS_GAP: f32 = 8.0;
+
+/// The names of the ends of a range drawn over `range`: each note, the x it
+/// is set at and how. They reach inwards from the bar's ends where it is long
+/// enough for both, and outwards where not: a semitone or two in a narrow
+/// panel had one name printed over the other. The note of a take of one is
+/// named once.
+pub fn range_ends(range: (f64, f64), low: i64, high: i64) -> Vec<(i64, f64, Alignment)> {
+    if low == high {
+        return vec![(low, range.0, Alignment::Center)];
+    }
+    let width = |midi| {
+        let name = note_name_for_midi(midi);
+        line_width(&name, type_scale::LABEL, font::MEDIUM)
+    };
+    let both = f64::from(width(low) + RANGE_ENDS_GAP + width(high));
+    let (at_low, at_high) = if range.1 - range.0 >= both {
+        (Alignment::Left, Alignment::Right)
+    } else {
+        (Alignment::Right, Alignment::Left)
+    };
+    vec![(low, range.0, at_low), (high, range.1, at_high)]
+}
+
 /// `_RangeBarPainter`: a horizontal pitch axis in the well, 20 px in from
 /// its sides — the full sung range as a neutral band, the tessitura over it
 /// in the good-range green, the passaggio as a labelled accent tick, with
@@ -558,11 +583,7 @@ impl<M> canvas::Program<M> for RangeBarPainter {
                         Alignment::Center,
                     ));
                 }
-                // Range end labels.
-                for (x, midi, align) in [
-                    (bar.range.0, low, Alignment::Left),
-                    (bar.range.1, high, Alignment::Right),
-                ] {
+                for (midi, x, align) in range_ends(bar.range, low, high) {
                     frame.fill_text(profile_text(
                         note_name_for_midi(midi),
                         x as f32,
