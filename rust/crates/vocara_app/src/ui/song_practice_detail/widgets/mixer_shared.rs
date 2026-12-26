@@ -1043,8 +1043,11 @@ impl<M> overlay::Overlay<M, Theme, Renderer> for MenuOverlay<'_, '_, M> {
             return;
         }
         // As a Mac's menu goes with its app's focus.
+        // (Closed, it has the event no more: its scope would come up again, and
+        // take the ring from what the menu gives it back to.)
         if let Event::Window(window::Event::Unfocused) = event {
             self.close(shell);
+            return;
         }
         let (tapped, taken) = self
             .state
@@ -1840,5 +1843,36 @@ mod tests {
             events = rest;
         }
         assert_eq!(did, [Did::Muted]);
+    }
+
+    // Closed as the window lost the focus, the menu had the event
+    // after that, and took the ring again to a row that is not there.
+    #[test]
+    fn a_menu_closed_by_the_window_losing_the_focus_gives_the_ring_back() {
+        use crate::ui::core::widgets::focus_ring::testing::key;
+        use crate::ui::core::widgets::focus_traversal::page_scope;
+        use crate::ui::core::widgets::focus_traversal::testing::Window;
+        use iced::keyboard::key::Named;
+
+        let view = || {
+            let items = vec![MenuItem::new("Effect", vec!["picked"])];
+            let trigger = container(Space::new()).width(80).height(24);
+            let menu = PopupMenu::new(trigger, items, 160.0, Opens::BelowOnTap);
+            page_scope(Element::from(menu))
+        };
+        let mut shown = Window::new(Size::new(300.0, 200.0), view);
+        shown.reach(Point::new(40.0, 12.0));
+        let trigger = shown.ring();
+        assert!(trigger.is_some());
+        shown.does(key(Named::Space));
+        shown.wait(std::time::Duration::from_secs(1));
+        assert_ne!(shown.ring(), trigger, "in the menu");
+        shown.does(Event::Window(window::Event::Unfocused));
+        shown.does(Event::Window(window::Event::Focused));
+        assert_eq!(shown.ring(), trigger);
+        // And it opens it again.
+        shown.does(key(Named::Space));
+        shown.wait(std::time::Duration::from_secs(1));
+        assert_eq!(shown.does(key(Named::Enter)), ["picked"]);
     }
 }
