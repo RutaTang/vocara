@@ -259,8 +259,13 @@ impl SongPracticeDetailViewModel {
         let mut gone = Vec::new();
         let mut changed = Vec::new();
         let mut to_check = Vec::new();
+        let mut analyzed_before = false;
         for (path, file) in files {
             let seen = known.seen.get(&path).copied();
+            if seen.is_none() {
+                // What is kept of it can be from before the song was opened.
+                analyzed_before |= self.analysis.file_is_now(&path, file);
+            }
             let doubted = seen.is_none() && perhaps_altered.contains(&path);
             if file.is_none() {
                 // One first looked at was there as the song was read, if it
@@ -286,6 +291,9 @@ impl SongPracticeDetailViewModel {
             }
         }
         self.forget_told();
+        if analyzed_before {
+            self.show_files_as_they_are();
+        }
         if !to_check.is_empty() {
             self.measure(to_check, true);
         }

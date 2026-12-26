@@ -810,9 +810,10 @@ impl AnalysisCache {
             let budget = budget.unwrap_or_else(|| analysis_cache_budget().clone());
             Arc::new(FinishedAnalyses::new(&budget))
         });
-        // What was finished as another page was open, of a file that is not
-        // as it was.
-        finished.drop_changed();
+        // Of a file that could not all be read: it is tried again. One that is
+        // not as it was is told by the page's first look at its files
+        // ([`AnalysisCache::file_is_now`]).
+        finished.drop_failed();
         let live = options
             .live_monitor
             .unwrap_or_else(|| Arc::clone(&monitor) as Arc<dyn LiveMonitor>);
@@ -2237,7 +2238,7 @@ impl AnalysisCache {
             return;
         }
         let signal = self.signal();
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         match half {
             Half::Spectrogram => {
                 self.spectrogram_in_flight.insert(path.to_string(), signal);
@@ -2303,7 +2304,7 @@ impl AnalysisCache {
         // half a later caller asks for, it joins this work instead of starting
         // its own or giving up.
         let signal = self.signal();
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         self.spectrogram_in_flight.insert(path.to_string(), signal);
         self.metrics_in_flight.insert(path.to_string(), signal);
         self.spectrogram_loading.insert(path.to_string());
@@ -2375,7 +2376,7 @@ impl AnalysisCache {
         {
             return;
         }
-        let generation = self.about_to_read(path);
+        let generation = self.generation_of(path);
         self.eq_spectro_loading.insert(path.to_string());
         self.start_compute(
             JobKind::EqSpectrogram,
@@ -2438,9 +2439,6 @@ impl AnalysisCache {
             self.notify();
             self.wait(done, Waiter { join: None, then });
             return;
-        }
-        for clip in &track.clips {
-            self.about_to_read(&clip.audio_file_path);
         }
         self.agg_in_flight.insert(track.id.clone(), key.clone());
         self.agg_loading.insert(key.clone());
@@ -2574,6 +2572,8 @@ impl AnalysisCache {
         // ~250 ms in the dock's getters). Asked again once a slot admits it:
         // one queued while the screen closed took the slot from the next
         // screen's analysis.
+        let files = r.track.clips.iter().map(|c| c.audio_file_path.clone());
+        let files = files.collect();
         let wanted = WantedProbe::not_disowned(
             Arc::clone(&self.disposed_flag),
             Arc::clone(&self.on_screen),
@@ -2588,6 +2588,9 @@ impl AnalysisCache {
                 gate: self.gate,
                 metrics,
                 specs,
+                files,
+                practice: self.practice_id.clone(),
+                finished: Arc::clone(&self.finished),
                 wanted,
             },
         }));
@@ -2909,6 +2912,11 @@ impl AnalysisCache {
     #[must_use]
     pub fn job_done(&mut self, done: JobDone, host: &dyn AnalysisHost) -> Vec<AnalysisEffect> {
         self.follow(host);
+        if !self.disposed {
+            for (path, file) in &done.changed {
+                self.saw_file_change |= self.file_is_now(path, *file);
+            }
+        }
         match self.pending.remove(&done.id) {
             Some(Pending::Compute(c)) => {
                 self.read_to_the_end(&c, &done);
@@ -3228,21 +3236,6 @@ impl AnalysisCache {
         self.generation_cell(path).fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Notes the file at `path` as it is before it is read, for the analyses
-    /// kept of it, and tells its generation. One that changed since it was
-    /// noted last, with nobody to say so (a sync while the page is open), is
-    /// as good as re-analyzed: what an analysis still in flight read is the
-    /// old one's, and landed as the new one's for good.
-    fn about_to_read(&mut self, path: &str) -> u64 {
-        let file = file_at(path);
-        if self.finished.is_of_another(path, file) {
-            self.evict_analysis(path, true);
-            self.saw_file_change = true;
-        }
-        self.finished.analyzing(path, file, &self.practice_id);
-        self.generation_of(path)
-    }
-
     /// A compute ended: whether the file it began to read is still the one
     /// at its path. Another put there meanwhile, or none, and what it read is
     /// not what a lane or the dock may show for it: it is made again, of the
@@ -3252,10 +3245,7 @@ impl AnalysisCache {
         if self.disposed || done.stopped || c.generation != self.generation_of(&c.path) {
             return;
         }
-        if self.finished.is_of_another(&c.path, done.file) {
-            self.evict_analysis(&c.path, true);
-            self.saw_file_change = true;
-        }
+        self.saw_file_change |= self.file_is_now(&c.path, done.file);
         // Gone before it was read. A clip whose file was missing as the song
         // was read has the asset's reference for a path instead.
         if done.file.is_none() && AssetStore::asset_id_of(&c.path).is_none() {
@@ -3271,13 +3261,16 @@ impl AnalysisCache {
     }
 
     /// Drops what is kept of the file at `path` if that was another than
-    /// `file`, which is there now. To be asked for again by who shows it
+    /// `file`, which is there now, and says whether it was. To be asked for
+    /// again by who shows it
     /// ([`AnalysisCache::ensure_selected_spectrogram`],
     /// [`AnalysisCache::refresh_expanded_lanes`]).
-    pub(super) fn file_is_now(&mut self, path: &str, file: FileStamp) {
-        if self.finished.is_of_another(path, file) {
+    pub(super) fn file_is_now(&mut self, path: &str, file: FileStamp) -> bool {
+        let changed = self.finished.is_of_another(path, file);
+        if changed {
             self.evict_analysis(path, true);
         }
+        changed
     }
 
     /// Has the file at `path` read again if it couldn't be: it is back.

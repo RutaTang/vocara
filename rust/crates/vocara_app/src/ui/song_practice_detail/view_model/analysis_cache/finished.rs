@@ -11,8 +11,11 @@
 //! song: a file is named by its contents or by an id of its own, never one
 //! written over another. But one can still change under its name while no page
 //! is open to say so (a repair, or a sync that brings back what was damaged).
-//! So each is known by its length and time too, which are asked again as a
-//! page opens ([`FinishedAnalyses::drop_changed`]).
+//! So each is known by its length and time too. They are asked again by the
+//! workers that read it ([`FinishedAnalyses::analyzing`]) and as a page first
+//! looks at its files ([`AnalysisCache::file_is_now`]), never on the UI
+//! thread: a disk that sleeps answers after seconds, one that hangs not at
+//! all.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -41,7 +44,8 @@ struct Analyzed {
     failed: bool,
 }
 
-/// The [`FileStamp`] of the file at `path`.
+/// The [`FileStamp`] of the file at `path`. For a worker to ask: it waits for
+/// the disk.
 pub(in super::super) fn file_at(path: &str) -> FileStamp {
     let of = std::fs::metadata(path).ok().filter(|of| of.is_file())?;
     Some((of.len(), of.modified().ok()?))
@@ -151,17 +155,22 @@ impl FinishedAnalyses {
 
     /// Notes that `practice`'s page is about to analyze the `file` at `path`,
     /// or to merge it into a lane: before it is read, so that a change of the
-    /// file meanwhile shows.
-    pub(super) fn analyzing(&self, path: &str, file: FileStamp, practice: &str) {
+    /// file meanwhile shows. Gives false, and notes nothing, if what is kept
+    /// or being made is of another: nothing is to be put beside that.
+    pub(super) fn analyzing(&self, path: &str, file: FileStamp, practice: &str) -> bool {
         let mut files = lock(&self.files);
         let of = files.entry(path.to_string()).or_insert_with(|| Analyzed {
             practices: Vec::new(),
             file,
             failed: false,
         });
+        if of.file != file {
+            return false;
+        }
         if !of.practices.iter().any(|p| p == practice) {
             of.practices.push(practice.to_string());
         }
+        true
     }
 
     /// Notes that the file at `path` could not be analyzed, or not all of it:
@@ -225,18 +234,17 @@ impl FinishedAnalyses {
         }
     }
 
-    /// Drops what is of a file that has changed since, or is gone, or that
-    /// could not be analyzed.
-    pub fn drop_changed(&self) {
-        let mut changed = Vec::new();
+    /// Drops what is of a file that could not be analyzed.
+    pub(super) fn drop_failed(&self) {
+        let mut failed = Vec::new();
         // Of the others, the budget let everything go.
         lock(&self.files).retain(|path, _| self.holds(path));
         for (path, of) in lock(&self.files).iter() {
-            if of.failed || file_at(path) != of.file {
-                changed.push(path.clone());
+            if of.failed {
+                failed.push(path.clone());
             }
         }
-        for path in changed {
+        for path in failed {
             self.forget(&path);
         }
     }

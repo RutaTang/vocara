@@ -2,10 +2,11 @@
 //! end to end on the real store. What a file "holds" is a number: its
 //! analysis is that many frames long, and its waveform that high.
 
+use vocara_model::util::lru_bytes_cache::LruBytesBudget;
 use vocara_services::audio_file_service::AudioFileService;
 
 use super::super::super::analysis_cache::tests::{metrics, spec};
-use super::super::super::analysis_cache::{file_at, DockTab};
+use super::super::super::analysis_cache::{file_at, DockTab, FinishedAnalyses};
 use super::super::files::FileWaveform;
 use super::super::jobs::Output;
 use super::save_base::{remote, Library, Parking};
@@ -99,6 +100,8 @@ struct Open {
     spectro: Arc<ReadsFiles>,
     engine: Arc<FakeEngine>,
     finalizer: Arc<RecordingFinalizer>,
+    /// The app's analyses, which outlive the page.
+    finished: Arc<FinishedAnalyses>,
     /// The waveforms measured, and when set, what each parks on once it has
     /// read its file.
     measures: Arc<AtomicUsize>,
@@ -127,16 +130,22 @@ impl Open {
             spectro: Arc::default(),
             engine: Arc::default(),
             finalizer: Arc::new(RecordingFinalizer::for_testing()),
+            finished: Arc::new(FinishedAnalyses::new(&LruBytesBudget::new(1 << 30))),
             measures: Arc::default(),
             measured: Arc::default(),
             lib,
         };
         let mut s = o.open(Arc::clone(&o.lib.repo) as Arc<dyn SongPracticeRepository>);
-        let take = o.take.clone();
-        s.act(|vm| vm.select_track(&take));
-        s.act(|vm| vm.analysis_do(|a, h| a.show_dock_tab(DockTab::Pitch, h)));
-        s.act(|vm| vm.analysis_do(|a, h| a.toggle_track_expanded(&take, h)));
+        o.show(&mut s);
         (o, s)
+    }
+
+    /// Selects the take, with the dock and its lanes open.
+    fn show(&self, s: &mut Screen) {
+        let take = &self.take;
+        s.act(|vm| vm.select_track(take));
+        s.act(|vm| vm.analysis_do(|a, h| a.show_dock_tab(DockTab::Pitch, h)));
+        s.act(|vm| vm.analysis_do(|a, h| a.toggle_track_expanded(take, h)));
     }
 
     /// The song, or another over the same library, opened anew.
@@ -175,6 +184,10 @@ impl Open {
             )),
             edits: Some(Arc::new(AudioEditService::new(files))),
             finalizer: Some(Arc::clone(&self.finalizer)),
+            analysis: AnalysisCacheOptions {
+                finished: Some(Arc::clone(&self.finished)),
+                ..AnalysisCacheOptions::default()
+            },
             probe_duration: Some(Arc::new(|_: &str| Ok(None))),
             analyze: Some(Arc::new(move |path: &str| {
                 let n = held(path).ok_or("unreadable")?;
@@ -284,6 +297,33 @@ fn a_file_replaced_under_an_open_song_is_shown_as_it_is_once_looked_at() {
     assert_eq!(computes(), before + 1, "once");
     assert!(o.engine.syncs() > syncs, "and played as it is");
     assert_eq!(s.toasts, Vec::<String>::new());
+}
+
+// The page looked at every file analyzed since the app started before it
+// opened, on the UI thread: it opens now, and its own files are looked at.
+#[test]
+fn what_was_analyzed_of_a_file_that_changed_while_its_song_was_closed_goes_as_it_opens() {
+    let (o, s) = Open::new();
+    let computes = || o.spectro.computes.load(Ordering::SeqCst);
+    let before = computes();
+    drop(s);
+    let open_and_show = || {
+        let mut s = o.opening(
+            &o.id,
+            Arc::clone(&o.lib.repo) as Arc<dyn SongPracticeRepository>,
+        );
+        s.pump_until(|s| s.vm.practice().is_some());
+        o.show(&mut s);
+        assert_eq!(o.shown(&s), Some(20), "kept, and not looked at yet");
+        s.settle();
+        s
+    };
+    let s = open_and_show();
+    assert_eq!((o.shown(&s), computes()), (Some(20), before));
+    drop(s);
+    put(&o.voice, 250);
+    let s = open_and_show();
+    assert_eq!((o.shown(&s), computes()), (Some(250), before + 1));
 }
 
 #[test]

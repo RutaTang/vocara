@@ -24,7 +24,7 @@ use std::time::Duration;
 use vocara_model::util::analysis_gate::{analysis_gate, AnalysisGate};
 use vocara_services::spectrogram_service::TakeAnalysisBundle;
 
-use super::finished::{file_at, FileStamp};
+use super::finished::FileStamp;
 use super::job::{JobDone, JobKind, Outcome, WantedProbe};
 use super::{lock, metrics_bytes, spec_bytes, FinishedAnalyses};
 
@@ -125,17 +125,17 @@ impl Drop for OnTheList<'_> {
 }
 
 impl FinishedAnalyses {
-    /// Job `id`: has `compute` analyze the file `asked` names for as long as
-    /// what it is handed says that it goes on, which can take its time to
-    /// answer. If a page that was left has the same analysis running, that
-    /// one's outcome is waited for instead.
+    /// Job `id`: has `compute` analyze the `file` that is at the path `asked`
+    /// names for as long as what it is handed says that it goes on, which can
+    /// take its time to answer. If a page that was left has the same analysis
+    /// running, that one's outcome is waited for instead.
     pub(super) fn compute(
         &self,
         id: u64,
         asked: Asked,
+        file: FileStamp,
         compute: impl FnOnce(&dyn Fn() -> bool) -> JobDone,
     ) -> JobDone {
-        let file = file_at(&asked.path);
         let run = match self.begin(asked, file) {
             Ok(run) => run,
             Err(done) => return JobDone { id, ..done },
@@ -168,6 +168,7 @@ impl FinishedAnalyses {
                     why_none: None,
                     stopped: false,
                     file,
+                    changed: Vec::new(),
                 });
             }
             let left = runs.all.iter_mut().find(|r| {

@@ -2514,18 +2514,26 @@ fn a_file_changed_as_it_is_analyzed_is_analyzed_again_as_the_next_one_begins() {
         vec![clip("c", &changed, 1000), clip("d", &other, 0)],
         "lane",
     );
-    // It is read as it changes, or it was, and the rest of its lane is.
-    for (track, held, frames) in [(alone, &changed, 20), (lane, &other, 30)] {
+    // It is read as it changes, and lands before that is seen or after, or it
+    // was, and the rest of its lane is.
+    for (track, held, frames) in [
+        (&alone, Some(&changed), 20),
+        (&alone, None, 20),
+        (&lane, Some(&other), 30),
+    ] {
         for path in [&changed, &other] {
             std::fs::write(path, "as it was").expect("written");
         }
         let stub = Stub::new(&[&changed, &other], 10);
         let store = store_of(1 << 30);
-        let mut host = Host::selecting(&track);
+        let mut host = Host::selecting(track);
         host.position = Duration::from_millis(1500);
         let mut cache = page_of("song", &stub, &store);
         let mut d = Driver::default();
-        d.hold(held);
+        match held {
+            Some(path) => d.hold(path),
+            None => drop(d.hold_kinds.insert(JobKind::Both)),
+        }
         let effects = cache.ensure_selected_spectrogram(&host);
         d.go(&mut cache, &host, effects);
         assert!(cache.selected_metrics(&host).is_none(), "{}", track.id);
@@ -2538,8 +2546,15 @@ fn a_file_changed_as_it_is_analyzed_is_analyzed_again_as_the_next_one_begins() {
         let (_, effects) = cache.eq_input_column(&track.id, &host);
         assert!(!effects.is_empty(), "{}: the EQ's analysis", track.id);
         d.go(&mut cache, &host, effects);
-        d.release(held);
+        match held {
+            Some(path) => d.release(path),
+            None => d.release_kind(JobKind::Both),
+        }
         d.settle(&mut cache, &host);
+        // The page looks at its files then, and asks for what it shows again.
+        assert!(cache.take_file_change(), "{}", track.id);
+        let effects = cache.ensure_selected_spectrogram(&host);
+        d.go(&mut cache, &host, effects);
 
         for cache in [cache, page_of("song", &stub, &store)] {
             let kept = cache.selected_metrics(&host).map(|m| m.frames);
@@ -2583,7 +2598,11 @@ fn a_file_changed_or_gone_as_no_page_was_open_is_not_what_was_analyzed() {
 
     std::fs::write(&changed, "something else").expect("written");
     std::fs::remove_file(&gone).expect("removed");
-    let cache = page_of("song", &stub, &store);
+    let mut cache = page_of("song", &stub, &store);
+    // The page doesn't wait for the disk to open: its first look tells.
+    assert!(cache.selected_metrics(&of(&changed)).is_some());
+    let told = [&changed, &gone, &same].map(|path| cache.file_is_now(path, file_at(path)));
+    assert_eq!(told, [true, true, false]);
     for host in [of(&changed), of(&gone), two(&changed), two(&gone)] {
         assert!(cache.selected_metrics(&host).is_none());
         assert!(cache.selected_spectrogram(&host).is_none());
@@ -2610,6 +2629,7 @@ fn a_file_changed_under_an_open_page_is_analyzed_whole_again() {
     std::fs::write(&path, "after it").expect("written");
     stub.s().specs_by_path.insert(name.clone(), spec(10, 2));
     cache.debug_drop_half(&name, true);
+    let decodes = stub.decodes();
     for _ in 0..2 {
         let e = cache.ensure_selected_spectrogram(&host);
         d.go(&mut cache, &host, e);
@@ -2617,6 +2637,58 @@ fn a_file_changed_under_an_open_page_is_analyzed_whole_again() {
     let after = cache.selected_spectrogram(&host).expect("analyzed");
     assert!(!Arc::ptr_eq(&before, &after));
     assert!(cache.selected_metrics(&host).is_some());
+    assert_eq!(stub.decodes(), decodes + 2, "neither half twice");
+}
+
+// They were looked at on the UI thread, as an analysis was asked for: on a disk
+// that sleeps the window stood still until it had spun up.
+#[test]
+fn the_files_are_looked_at_by_the_workers_that_read_or_merge_them() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let [one, two] = ["one", "two"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "as it was").expect("written");
+        path.to_string_lossy().into_owned()
+    });
+    let clip = |path: &String, start_ms| AudioClip {
+        start_ms,
+        ..AudioClip::new(path.clone(), path.clone(), 1000)
+    };
+    let host = Host::selecting(&lane(vec![clip(&one, 0), clip(&two, 1000)]));
+    let stub = Stub::new(&[&one, &two], 10);
+    let mut cache = page_of("song", &stub, &store_of(1 << 30));
+    let mut d = Driver {
+        hold_jobs: true,
+        ..Driver::default()
+    };
+    let effects = cache.ensure_selected_spectrogram(&host);
+    d.go(&mut cache, &host, effects);
+    // Written anew after it was asked for, and before it is read.
+    std::fs::write(&one, "something else").expect("written");
+    for _ in [&one, &two] {
+        d.run_parked();
+        d.settle(&mut cache, &host);
+    }
+    assert_eq!(stub.decodes(), 2, "each was read once, as it is");
+    assert!(!cache.take_file_change());
+
+    // And as they are about to be merged: what was read of it is another's.
+    std::fs::write(&two, "another still").expect("written");
+    stub.s().metrics_by_path.insert(two.clone(), metrics(20));
+    stub.s().specs_by_path.insert(two.clone(), spec(20, 2));
+    d.run_parked();
+    d.settle(&mut cache, &host);
+    assert!(
+        cache.selected_metrics(&host).is_none(),
+        "nothing is made of it"
+    );
+    assert!(cache.take_file_change());
+    while !d.jobs.is_empty() {
+        d.run_parked();
+        d.settle(&mut cache, &host);
+    }
+    let merged = cache.selected_metrics(&host).map(|m| m.frames);
+    assert_eq!((stub.decodes(), merged), (3, Some(30)));
 }
 
 #[test]
