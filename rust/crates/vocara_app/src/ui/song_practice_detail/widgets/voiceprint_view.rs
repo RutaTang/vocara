@@ -959,6 +959,19 @@ fn vibrato_body<'a>(v: Option<Arc<Vibrato>>, live: bool, empty_hint: &str) -> El
 /// What the vibrato reads as where nobody held a note long enough to have one.
 pub const NO_HELD_NOTE: &str = "no held note";
 
+/// Whether a vibrato of `rate_hz` is as quick as a vibrato mostly is, 5 to
+/// 7 Hz, by what it reads: 4.99 and 5.01 both read 5.0 Hz.
+pub fn is_usual_vibrato_rate(rate_hz: f64) -> bool {
+    let read = to_string_as_fixed(rate_hz, 1).parse().unwrap_or(rate_hz);
+    (5.0..=7.0).contains(&read)
+}
+
+/// Whether a vibrato with this `jitter`, a share of its period, is even: up to
+/// 10%, as it reads.
+fn is_even(jitter: f64) -> bool {
+    round_to_i64(jitter * 100.0) <= 10
+}
+
 fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
     let v = match v.filter(|v| v.measured()) {
         Some(v) if v.present => v,
@@ -973,12 +986,15 @@ fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
             return readout(Readout::new("Detected", "None".to_string()).sub("straight tone"));
         }
     };
-    let healthy = v.rate_hz >= 5.0 && v.rate_hz <= 7.0;
     let mut stats = Row::new().spacing(READOUT_GAP).align_y(Vertical::Top);
     stats = stats
         .push(readout(
-            Readout::new("Rate", format!("{} Hz", to_string_as_fixed(v.rate_hz, 1)))
-                .status(if healthy { TUNER_GREEN } else { TUNER_OFF }),
+            Readout::new("Rate", format!("{} Hz", to_string_as_fixed(v.rate_hz, 1))).status(
+                match is_usual_vibrato_rate(v.rate_hz) {
+                    true => TUNER_GREEN,
+                    false => TUNER_OFF,
+                },
+            ),
         ))
         .push(readout(Readout::new(
             "Extent",
@@ -991,7 +1007,7 @@ fn vibrato_header<'a>(v: Option<&Vibrato>, live: bool) -> Element<'a, Message> {
     if !v.jitter.is_nan() {
         stats = stats.push(readout(
             Readout::new("Jitter", format!("{}%", round_to_i64(v.jitter * 100.0))).status(
-                if v.jitter <= 0.1 {
+                if is_even(v.jitter) {
                     TUNER_GREEN
                 } else {
                     TUNER_OFF

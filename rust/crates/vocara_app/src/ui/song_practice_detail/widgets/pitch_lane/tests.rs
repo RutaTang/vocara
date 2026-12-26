@@ -90,6 +90,23 @@ fn the_sung_line_is_in_tune_green_and_out_of_tune_orange() {
 }
 
 #[test]
+fn a_note_is_judged_by_the_cents_it_reads() {
+    let off = |median_cents: f64| PitchNote {
+        start_frame: 0,
+        end_frame: 10,
+        semitone: 60,
+        median_cents,
+    };
+    for sign in [1.0, -1.0] {
+        assert!(off(sign * 25.0).in_tune() && off(sign * 25.4).in_tune());
+        assert!(!off(sign * 25.6).in_tune(), "26");
+        let notes = [off(sign * 30.4), off(sign * 30.6)];
+        assert_eq!(cents_str(notes[0].median_cents.abs()), "+30¢");
+        assert_eq!(worst_notes(&notes), BTreeSet::from([1]), "beyond 30");
+    }
+}
+
+#[test]
 fn the_header_sums_up_the_range_and_the_average_deviation() {
     let note = |start_frame, end_frame, semitone, median_cents| PitchNote {
         start_frame,
@@ -409,7 +426,7 @@ fn the_memoized_flagged_notes_are_the_up_to_3_most_off_pitch_ones() {
     });
     let want: BTreeSet<usize> = by_cents
         .into_iter()
-        .filter(|&i| notes[i].median_cents.abs() > 30.0)
+        .filter(|&i| notes[i].median_cents.abs().round() > 30.0)
         .take(3)
         .collect();
     assert!(!want.is_empty(), "the detuned notes should be flagged");

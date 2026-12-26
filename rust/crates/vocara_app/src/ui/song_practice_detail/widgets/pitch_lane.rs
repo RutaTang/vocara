@@ -241,8 +241,15 @@ impl PitchNote {
         self.end_frame - self.start_frame + 1
     }
 
+    /// By the whole cents its deviation reads in: two notes of +25¢ were
+    /// green and orange.
     pub fn in_tune(&self) -> bool {
-        self.median_cents.abs() <= IN_TUNE_CENTS
+        self.whole_cents_off() <= IN_TUNE_CENTS
+    }
+
+    /// How many whole cents it is off, as [`cents_str`] has it.
+    fn whole_cents_off(&self) -> f64 {
+        round_to_i64(self.median_cents).unsigned_abs() as f64
     }
 
     /// Its pitch: its semitone's, off by its deviation.
@@ -440,7 +447,7 @@ fn worst_notes(notes: &[PitchNote]) -> BTreeSet<usize> {
     let mut idx: Vec<usize> = (0..notes.len()).collect();
     idx.sort_by(|&a, &b| compare_f64(notes[b].median_cents.abs(), notes[a].median_cents.abs()));
     idx.into_iter()
-        .filter(|&i| notes[i].median_cents.abs() > 30.0)
+        .filter(|&i| notes[i].whole_cents_off() > 30.0)
         .take(3)
         .collect()
 }
