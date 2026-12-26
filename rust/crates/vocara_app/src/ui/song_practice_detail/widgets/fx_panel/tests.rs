@@ -1568,15 +1568,32 @@ fn the_readout_pill_reads_frequency_and_signed_gain() {
         gain_db,
         ..EqBand::new(vocara_model::models::audio_fx::EqBandKind::Peaking, freq)
     };
-    assert_eq!(readout_pill_text(&band(250.4, 3.25)), "250 Hz  ·  +3.3 dB");
     assert_eq!(
-        readout_pill_text(&band(2500.0, -6.0)),
+        readout_pill_text(&band(250.4, 3.25), false),
+        "250 Hz  ·  +3.3 dB"
+    );
+    assert_eq!(
+        readout_pill_text(&band(2500.0, -6.0), false),
         "2.5 kHz  ·  −6.0 dB"
     );
     // Just under zero it read "−0.0 dB"; zero is "+0.0" either side.
-    assert_eq!(readout_pill_text(&band(250.0, -0.04)), "250 Hz  ·  +0.0 dB");
-    assert_eq!(readout_pill_text(&band(250.0, 0.0)), "250 Hz  ·  +0.0 dB");
+    assert_eq!(
+        readout_pill_text(&band(250.0, -0.04), false),
+        "250 Hz  ·  +0.0 dB"
+    );
+    assert_eq!(
+        readout_pill_text(&band(250.0, 0.0), false),
+        "250 Hz  ·  +0.0 dB"
+    );
     assert_eq!(fmt_hz(999.6), "1000 Hz");
+    let band = EqBand {
+        q: 2f64.powf(0.25),
+        ..band(250.0, 0.0)
+    };
+    assert_eq!(
+        readout_pill_text(&band, true),
+        "250 Hz  ·  +0.0 dB  ·  Q 1.19"
+    );
 }
 
 // -------------------------------------------------------------- analyzer
@@ -2144,10 +2161,16 @@ fn the_keys_move_an_eq_band_by_frequency_gain_and_width_and_show_what_it_is_at()
         let corner = Point::new(well.x + 11.0, well.y + 12.0);
         window.frames.pixel(corner)
     };
-    let without = pill(&mut window);
+    // Past where a drag's ends: its width.
+    let width = |window: &mut Window<_>| {
+        let past = Point::new(well.x + 125.0, well.y + 12.0);
+        window.frames.pixel(past)
+    };
+    let (without, no_width) = (pill(&mut window), width(&mut window));
     window.reach(Point::new(well.x + dot.x as f32, well.y + dot.y as f32));
     window.wait(MS);
     assert_ne!(pill(&mut window), without, "it reads what it is at");
+    assert_ne!(width(&mut window), no_width, "and how wide it is");
 
     let (option, wide) = (Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT);
     let third = |octaves: f64| 1000.0 * octaves.exp2();
