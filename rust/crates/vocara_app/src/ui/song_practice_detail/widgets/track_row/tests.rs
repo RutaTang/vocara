@@ -1343,7 +1343,7 @@ fn an_empty_takes_lane_says_that_it_has_no_audio_until_it_is_sung_into() {
     let empty = AudioTrack::new("t1", AudioTrackKind::Vocal, "Take 1", created());
     let says = |row: TrackRow<'_, Message>| sim(row).find(NO_AUDIO_HINT).is_ok();
     assert!(says(row_of(&empty)));
-    assert!(!says(row_of(&empty).recording(&[0.5; 4], 0)), "sung into");
+    assert!(!says(row_of(&empty).recorded_into(true)), "sung into");
     assert!(!says(row_of(&take("t1", 1000, vec![0.5]))));
     // The playhead, in the middle of the lane, does not cross the words.
     let row = track_row(&empty, "Take 1", VIEWPORT_MS, VIEWPORT_MS / 2, |m| m);

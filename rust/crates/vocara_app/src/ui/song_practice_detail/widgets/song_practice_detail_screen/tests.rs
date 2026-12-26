@@ -6063,6 +6063,38 @@ fn a_second_back_while_the_take_lands_leaves_the_page_once() {
     assert_eq!(h.repo.stored().vocal_tracks.len(), 2, "the take landed");
 }
 
+// Stop ends the recording at once, and the take has its clip only when it was
+// placed, read and saved: seconds, for a long one. For that time the lane of
+// the take just sung read "No audio in this take yet.".
+#[test]
+fn a_take_just_sung_is_not_said_to_have_no_audio_while_it_lands() {
+    use crate::ui::song_practice_detail::widgets::analysis_lanes::NO_AUDIO_HINT;
+    let analyze = GatedAnalyze::new();
+    analyze.gated.store(false, Ordering::SeqCst);
+    let (mut h, _mic) = take_flow(None, analyze.analyzer());
+    h.send(Message::Transport(
+        detail_transport_bar::Message::StartRecording,
+    ));
+    h.pump_until(|h| h.vm().is_recording());
+    // The dock's words for it, if it is open: not what this is about.
+    let sung = h.count(NO_AUDIO_HINT);
+    analyze.gated.store(true, Ordering::SeqCst);
+    h.send(Message::Transport(
+        detail_transport_bar::Message::StopRecording,
+    ));
+    h.pump_until(|_| analyze.parked() == 1);
+    assert!(h.vm().take_in_flight() && !h.vm().is_recording());
+    let landing = h.count(NO_AUDIO_HINT);
+    let into = h.vm().selected_track().expect("the take");
+    let of = h.vm().practice().and_then(|p| p.active_version());
+    let line = left_panel::take_subtitle(&into, of.map(|v| v.name.as_str()), false, true);
+    assert!(!into.has_clip() && h.shows(&line), "{line}");
+    analyze.release_last();
+    h.settle();
+    assert_eq!(h.repo.stored().vocal_tracks.len(), 2, "the take landed");
+    assert_eq!(landing, sung, "said of the take just sung");
+}
+
 // What waits for the page to be quiet: `FinishedAnalyses::set_sounding`.
 #[test]
 fn the_page_sounds_as_a_take_starts_and_until_it_has_landed_and_as_it_plays() {
@@ -6221,9 +6253,21 @@ fn a_clip_says_that_its_file_is_missing_while_it_is() {
     assert!(h.shows(track_row::MISSING_FILE));
     // As the inspector does.
     let of = h.vm().practice().and_then(|p| p.active_version());
-    let take = h.vm().selected_track().expect("a take");
-    let says = left_panel::take_subtitle(&take, of.map(|v| v.name.as_str()), true);
-    assert!(h.shows(&says), "{says}");
+    let alone = h.vm().selected_track().expect("a take");
+    let says = |take, missing| {
+        left_panel::take_subtitle(take, of.map(|v| v.name.as_str()), missing, false)
+    };
+    assert!(h.shows(&says(&alone, true)));
+    // Not of a take whose other clip plays, which gave no length.
+    let mut two = alone.as_ref().clone();
+    let mut there = take("there", "There").clips.remove(0);
+    there.start_ms = 8000;
+    two.clips.push(there);
+    let mut setup = Setup::default();
+    setup.practice.vocal_tracks = vec![Arc::new(two.clone())];
+    let h2 = Harness::open(setup);
+    assert!(h2.shows(track_row::MISSING_FILE));
+    assert!(h2.shows(&says(&two, false)));
 
     let (mut h, dir) = sung_to_a_file(|_| {});
     let (file, aside) = (dir.path().join("backing.wav"), dir.path().join("aside"));

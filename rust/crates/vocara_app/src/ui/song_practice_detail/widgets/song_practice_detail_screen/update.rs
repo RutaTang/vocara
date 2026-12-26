@@ -2593,6 +2593,7 @@ impl SongPracticeDetailScreen {
             open: self.vm.inspector_open(),
             selected_track: selected.as_deref(),
             missing: false,
+            recorded_into: false,
             selected_bus: None,
             fx_buses: &[],
             takes: &[],

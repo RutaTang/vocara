@@ -539,6 +539,7 @@ pub struct TrackRow<'a, M> {
     selected_clip_id: Option<String>,
     missing_clips: Vec<String>,
     recording: Option<(&'a [f64], i64)>,
+    recorded_into: bool,
     can_expand: bool,
     expanded: bool,
     expandable: bool,
@@ -574,6 +575,7 @@ pub fn track_row<'a, M>(
         selected_clip_id: None,
         missing_clips: Vec::new(),
         recording: None,
+        recorded_into: false,
         can_expand: false,
         expanded: false,
         expandable: false,
@@ -642,6 +644,14 @@ impl<'a, M> TrackRow<'a, M> {
     /// forming clip.
     pub fn recording(mut self, peaks: &'a [f64], start_ms: i64) -> Self {
         self.recording = Some((peaks, start_ms));
+        self
+    }
+
+    /// Whether a take is being recorded into this lane, or is still landing
+    /// in it: from Stop until its clip was there, seconds of a long one, an
+    /// empty lane said of what was just sung that there is no audio in it.
+    pub fn recorded_into(mut self, recorded_into: bool) -> Self {
+        self.recorded_into = recorded_into;
         self
     }
 
@@ -1300,7 +1310,7 @@ fn body<'a, M>(r: &TrackRow<'a, M>, accent: Color) -> Element<'a, Message> {
     let selected_clip_id = r.selected_clip_id.clone();
     let missing_clips = r.missing_clips.clone();
     let recording = r.recording;
-    let empty = !track.has_clip() && !track.is_backing() && recording.is_none();
+    let empty = !track.has_clip() && !track.is_backing() && !r.recorded_into;
     let lanes = responsive(move |size| {
         let width = f64::from(size.width);
         let block_height = (size.height - 2.0 * CLIP_INSET).max(0.0);

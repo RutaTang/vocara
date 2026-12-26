@@ -427,7 +427,8 @@ impl SongPracticeDetailScreen {
         let inspector = Inspector {
             open: vm.inspector_open(),
             selected_track,
-            missing: selected_track.is_some_and(|t| t.clips.iter().any(|c| vm.is_missing(c))),
+            missing: selected_track.is_some_and(|t| t.clips.iter().all(|c| vm.is_missing(c))),
+            recorded_into: selected_track.is_some_and(|t| vm.recording().records_into(&t.id)),
             selected_bus,
             fx_buses: &practice.fx_buses,
             takes: &practice.vocal_tracks,
@@ -791,6 +792,7 @@ impl SongPracticeDetailScreen {
             None
         })
         .missing_clips(missing.map(|c| c.id.clone()).collect())
+        .recorded_into(vm.recording().records_into(&track.id))
         .reorderable(!track.is_backing())
         .expand(!track.is_backing(), expanded, true)
         .lane_drag(self.lane_drag.as_deref())

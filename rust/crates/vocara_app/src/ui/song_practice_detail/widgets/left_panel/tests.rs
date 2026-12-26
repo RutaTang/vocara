@@ -125,6 +125,7 @@ impl Vm {
             open: true,
             selected_track: self.track.as_ref(),
             missing: false,
+            recorded_into: false,
             selected_bus: self.bus.as_deref(),
             fx_buses: &self.buses,
             takes: &self.takes,
@@ -1803,42 +1804,47 @@ fn a_takes_subtitle_is_its_interpretation_length_and_date_with_no_number() {
     let mut original = vocal("r");
     original.kind = AudioTrackKind::Reference;
     assert_eq!(
-        take_subtitle(&original, Some("Tender"), false),
+        take_subtitle(&original, Some("Tender"), false, false),
         "Original · 0:05 · Jan 1"
     );
     original.kind = AudioTrackKind::Accompaniment;
-    assert!(take_subtitle(&original, None, false).starts_with("Backing track · "));
+    assert!(take_subtitle(&original, None, false, false).starts_with("Backing track · "));
     let mut take = vocal("t1");
     take.display_name = "Take 2".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender"), false),
+        take_subtitle(&take, Some("Tender"), false, false),
         "Tender · 0:05 · Jan 1"
     );
     // After a name read from the right, the line went on from the right.
     assert_eq!(
-        take_subtitle(&take, Some("שיר 2"), false),
+        take_subtitle(&take, Some("שיר 2"), false, false),
         "\u{2068}שיר 2\u{2069} · 0:05 · Jan 1"
     );
-    assert_eq!(take_subtitle(&take, None, false), "0:05 · Jan 1");
+    assert_eq!(take_subtitle(&take, None, false, false), "0:05 · Jan 1");
     // As the ruler and the song's card read a length: this was "150:00".
     let mut long = take.clone();
     long.clips[0].duration_ms = 9_000_000;
-    assert_eq!(take_subtitle(&long, None, false), "2:30:00 · Jan 1");
+    assert_eq!(take_subtitle(&long, None, false, false), "2:30:00 · Jan 1");
     take.display_name = "Chorus only".into();
     assert_eq!(
-        take_subtitle(&take, Some("Tender"), false),
+        take_subtitle(&take, Some("Tender"), false, false),
         "Tender · 0:05 · Jan 1"
     );
     // One whose file is missing gave the length alone, beside its clip.
     assert_eq!(
-        take_subtitle(&take, Some("Tender"), true),
+        take_subtitle(&take, Some("Tender"), true, false),
         "Tender · Audio file missing · Jan 1"
     );
     // An empty take read "0:00".
     take.clips.clear();
     assert_eq!(
-        take_subtitle(&take, Some("Tender"), false),
+        take_subtitle(&take, Some("Tender"), false, false),
         "Tender · No audio · Jan 1"
+    );
+    // And so did one being sung into.
+    assert_eq!(
+        take_subtitle(&take, Some("Tender"), false, true),
+        "Tender · Jan 1"
     );
     assert_eq!(fmt_date(&DateTime::utc_ymd(2026, 11, 23)), "Nov 23");
 }

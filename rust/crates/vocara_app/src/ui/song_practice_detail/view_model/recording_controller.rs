@@ -1317,6 +1317,17 @@ impl RecordingController {
         self.input_monitor_on
     }
 
+    /// Whether the take in flight, if any, goes into `track_id`: from its
+    /// setup until it has landed. Not [`RecordingController::record_target_id`],
+    /// which is for the next one as soon as this one's file is placed.
+    pub fn records_into(&self, track_id: &str) -> bool {
+        if !self.is_recording() && !self.start_position_held && !self.is_stopping() {
+            return false;
+        }
+        let landing = self.stop.as_ref().and_then(|s| s.target_id.as_deref());
+        self.recording_target_id.as_deref().or(landing) == Some(track_id)
+    }
+
     /// The take REC will record into: the lane the user picked if it's a
     /// recordable vocal take in the active interpretation, else `None` (→ REC
     /// creates a new take). Drives the "armed" record-dot; frozen while a
