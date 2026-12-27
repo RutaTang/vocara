@@ -927,9 +927,18 @@ fn both_ways() -> (Window, Content) {
 /// The row a field of several lines draws its caret on, once, and the
 /// caret's left edge from the left end of the text.
 fn caret_of(window: &Window, why: &dyn std::fmt::Debug) -> (usize, f32) {
-    let drawn: Vec<(usize, f32)> = (0..11)
-        .flat_map(|row| {
-            let y = (LINE_TOP + LINE * (row as f32 + 0.5)) as u32;
+    let rows: Vec<f32> = (0..11).map(|row| LINE * (row as f32 + 0.5)).collect();
+    caret_in(window, &rows, why)
+}
+
+/// [`caret_of`], with the middle of each of its rows from the top of the
+/// text ([`middles`]).
+fn caret_in(window: &Window, rows: &[f32], why: &dyn std::fmt::Debug) -> (usize, f32) {
+    let drawn: Vec<(usize, f32)> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row, middle)| {
+            let y = (LINE_TOP + middle) as u32;
             let drawn = drawn_along(window, y, |pixel| near(pixel, Studio::ACCENT));
             drawn.into_iter().map(move |(left, _)| (row, left))
         })
@@ -1506,6 +1515,9 @@ fn up_and_down_leave_a_wrapped_row_from_the_one_the_caret_is_drawn_on() {
     ] {
         let (mut window, _) = both_ways();
         let mut content = Content::with_text(text);
+        let rows = middles(text);
+        let caret_of =
+            |window: &Window, why: &dyn std::fmt::Debug| caret_in(window, &rows, why);
         put_caret(&mut window, &mut content, 0, text.len());
         let (last, _) = caret_of(&window, &"at the end");
         assert!(last >= 2, "{text}: on {last} rows");
@@ -1522,6 +1534,12 @@ fn up_and_down_leave_a_wrapped_row_from_the_one_the_caret_is_drawn_on() {
                 assert_eq!(caret_of(&window, &why).0, row + 1, "down from {why:?}");
                 press_each(&mut window, &mut content, &[Named::ArrowUp], false);
                 assert_eq!(caret_of(&window, &why), (row, x), "and back to {why:?}");
+                // Two places may be seen as one (a font may draw "لا" with a
+                // second glyph of no width): on from the one it was at.
+                let (_, column) = why;
+                if content.cursor().position.column != column {
+                    put_caret(&mut window, &mut content, 0, column);
+                }
             }
         }
         // From each row's ends too.
@@ -2039,6 +2057,37 @@ fn the_keys_that_go_to_an_end_of_a_row_draw_the_caret_there() {
     }
 }
 
+/// `text` laid out as a field of one line or of several lays it out.
+fn in_rows(text: &str, one_line: bool) -> iced::advanced::graphics::text::Editor {
+    use iced::advanced::text::editor::Editor as _;
+    use iced::advanced::text::{highlighter::PlainText, Wrapping};
+    let (room, wrapping) = if one_line {
+        (4000.0, Wrapping::None)
+    } else {
+        (BOX - caret::MARGIN, Wrapping::WordOrGlyph)
+    };
+    load_fonts();
+    let mut laid = iced::advanced::graphics::text::Editor::with_text(text);
+    laid.update(
+        Size::new(room, 900.0),
+        font::REGULAR,
+        14.0.into(),
+        1.0.into(),
+        wrapping,
+        &mut PlainText,
+    );
+    laid
+}
+
+/// The middle of each row of `text` in a field of several lines, from its
+/// top: letters of the system's may make one taller than [`LINE`].
+fn middles(text: &str) -> Vec<f32> {
+    let laid = in_rows(text, false);
+    let rows = laid.buffer().layout_runs();
+    rows.map(|run| run.line_top + run.line_height / 2.0)
+        .collect()
+}
+
 /// The row and the edges the letter from `from` up to `to`, two bytes of the
 /// line `line` of `text`, starts and ends at in a field of one line or of
 /// several: its right and its left one, if it is read from the right. By the
@@ -2049,24 +2098,8 @@ fn letter_drawn(
     line: usize,
     (from, to): (usize, usize),
 ) -> Option<(usize, f32, f32)> {
-    use iced::advanced::graphics::text::{cosmic_text::LayoutGlyph, Editor};
-    use iced::advanced::text::editor::Editor as _;
-    use iced::advanced::text::{highlighter::PlainText, Wrapping};
-    let (room, wrapping) = if one_line {
-        (4000.0, Wrapping::None)
-    } else {
-        (BOX - caret::MARGIN, Wrapping::WordOrGlyph)
-    };
-    load_fonts();
-    let mut laid = Editor::with_text(text);
-    laid.update(
-        Size::new(room, 900.0),
-        font::REGULAR,
-        14.0.into(),
-        1.0.into(),
-        wrapping,
-        &mut PlainText,
-    );
+    use iced::advanced::graphics::text::cosmic_text::LayoutGlyph;
+    let laid = in_rows(text, one_line);
     let mut rows = laid.buffer().layout_runs().enumerate();
     rows.find_map(|(row, run)| {
         let of_it = |glyph: &&LayoutGlyph| glyph.start == from && glyph.end == to;
