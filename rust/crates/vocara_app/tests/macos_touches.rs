@@ -30,6 +30,10 @@
 //!    after two fingers landed (a pan-zoom start); an event without a touch
 //!    records nothing.
 //!
+//! The scrolls carry no time (`timestamp` 0, a program having made them), so
+//! the run loop times each as it is handed over, and a touch is given one
+//! that long after ([`macos::timestamp_after`]), as AppKit's carry.
+//!
 //! AppKit makes no touch event a program can: a touch here is a real
 //! event (made from a CGEvent) whose class is switched to a runtime
 //! subclass of its own that answers `allTouches`, `timestamp` and
@@ -69,7 +73,7 @@ mod macos {
         CGEvent, CGEventField, CGEventFlags, CGMomentumScrollPhase, CGScrollEventUnit,
         CGScrollPhase,
     };
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObject, NSPoint, NSSet};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObject, NSPoint, NSProcessInfo, NSSet};
     use winit::application::ApplicationHandler;
     use winit::dpi::{LogicalPosition, LogicalSize};
     use winit::event::WindowEvent;
@@ -197,13 +201,13 @@ mod macos {
 
     /// Hands `event` to `view` as AppKit hands a scroll (posted, dequeued
     /// as `NSApp.currentEvent`, then `scrollWheel:`): what the embedder
-    /// made of it, and the event.
+    /// made of it.
     fn scroll(
         app: &NSApplication,
         view: &NSView,
         event: Option<Retained<NSEvent>>,
         what: &str,
-    ) -> Option<(Wheel, Retained<NSEvent>)> {
+    ) -> Option<Wheel> {
         let Some(event) = event else {
             check(false, format!("{what}: AppKit made the scroll event"));
             return None;
@@ -231,7 +235,16 @@ mod macos {
             wheel.is_some(),
             format!("{what}: winit handed it over and the run loop read it"),
         );
-        wheel.map(|wheel| (wheel, next))
+        wheel
+    }
+
+    /// The `NSEvent.timestamp` (seconds since the system started) of an event
+    /// `later` than `time`, once that is past: one that says it is still to
+    /// come is taken to happen now.
+    fn timestamp_after(time: Instant, later: Duration) -> f64 {
+        let at = time + later;
+        std::thread::sleep(at.saturating_duration_since(Instant::now()) + Duration::from_millis(2));
+        NSProcessInfo::processInfo().systemUptime() - at.elapsed().as_secs_f64()
     }
 
     /// Sends `event` to `view` as AppKit sends a touch, answering
@@ -313,7 +326,7 @@ mod macos {
         println!("macos_touches: macOS's momentum");
         let m_begin = CGMomentumScrollPhase::Begin.0;
         let m_continue = CGMomentumScrollPhase::Continue.0;
-        let Some((began, _)) = scroll(
+        let Some(began) = scroll(
             &app,
             &view,
             scroll_event(0, m_begin, -8),
@@ -325,7 +338,7 @@ mod macos {
             began.pointer == Pointer::None,
             "the momentum reaches no widget",
         );
-        let Some((changed, changed_event)) = scroll(
+        let Some(changed) = scroll(
             &app,
             &view,
             scroll_event(0, m_continue, -5),
@@ -346,7 +359,7 @@ mod macos {
         let location = (40.5, 30.25);
         let answers = Answers {
             touches: true,
-            timestamp: changed_event.timestamp() + 0.020,
+            timestamp: timestamp_after(changed.platform.time, Duration::from_millis(20)),
             location,
         };
         let touches = touch(&view, &event, answers);
@@ -399,7 +412,7 @@ mod macos {
         );
 
         println!("macos_touches: a touch 60 ms after a change");
-        if let Some((_, changed_event)) = scroll(
+        if let Some(changed) = scroll(
             &app,
             &view,
             scroll_event(0, m_continue, -3),
@@ -409,7 +422,7 @@ mod macos {
                 &view,
                 &event,
                 Answers {
-                    timestamp: changed_event.timestamp() + 0.060,
+                    timestamp: timestamp_after(changed.platform.time, Duration::from_millis(60)),
                     ..answers
                 },
             );
@@ -422,7 +435,7 @@ mod macos {
         println!("macos_touches: a touch after two fingers landed");
         let may_begin = CGScrollPhase::MayBegin.0;
         let ended = CGScrollPhase::Ended.0;
-        if let Some((_, changed_event)) = scroll(
+        if let Some(changed) = scroll(
             &app,
             &view,
             scroll_event(0, m_continue, -2),
@@ -435,14 +448,14 @@ mod macos {
                 "two fingers landing",
             );
             check(
-                start.is_some_and(|(wheel, _)| wheel.pointer == Pointer::PanZoomStart),
+                start.is_some_and(|wheel| wheel.pointer == Pointer::PanZoomStart),
                 "a pan-zoom start",
             );
             let touches = touch(
                 &view,
                 &event,
                 Answers {
-                    timestamp: changed_event.timestamp() + 0.010,
+                    timestamp: timestamp_after(changed.platform.time, Duration::from_millis(10)),
                     ..answers
                 },
             );
