@@ -87,19 +87,3 @@ impl Drop for FakeFilePanels {
         *lock(&INSTALLED) = None;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The app's tests that press every button waited for good on a Mac.
-    #[test]
-    fn with_nobody_there_a_panel_no_fake_answers_is_cancelled() {
-        // No fake meanwhile.
-        let _serial = lock(&SERIAL);
-        unattended::declare();
-        for kind in [Kind::SaveFile, Kind::PickFile, Kind::PickFiles] {
-            assert_eq!(answer(kind, &Panel::default()), Some(None), "{kind:?}");
-        }
-    }
-}

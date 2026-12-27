@@ -1469,6 +1469,18 @@ fn up_and_down_leave_marked_letters_from_their_start_and_their_end() {
 #[test]
 fn up_and_down_leave_a_wrapped_row_from_the_one_the_caret_is_drawn_on() {
     let words = "The quick brown fox jumps over the lazy dog and sings of it all night long";
+    // Begun again until it takes three rows: how many words of the system's
+    // letters a row holds is up to them.
+    let over_three_rows = |text: &str| {
+        let mut long = text.to_string();
+        for word in text.split(' ').cycle() {
+            if width(&long) > 2.0 * BOX {
+                break;
+            }
+            long = format!("{long} {word}");
+        }
+        long
+    };
     for (text, onward) in [
         ("W".repeat(60).as_str(), Named::ArrowRight),
         // A thin letter over the wide ones for each pixel or so along them.
@@ -1478,11 +1490,17 @@ fn up_and_down_leave_a_wrapped_row_from_the_one_the_caret_is_drawn_on() {
         ),
         (words, Named::ArrowRight),
         (
-            "שיר יפה על אהבה ישנה וגשם של ערב בעיר גדולה מאוד ורחוקה מכאן, ומישהו שר אותה עד הבוקר",
+            over_three_rows(
+                "שיר יפה על אהבה ישנה וגשם של ערב בעיר גדולה מאוד ורחוקה מכאן, ומישהו שר אותה עד הבוקר",
+            )
+            .as_str(),
             Named::ArrowLeft,
         ),
         (
-            "لا أغنية جميلة عن الحب والمطر ولا ليل ولا نهار لا سلام ولا كلام بل لا أحد هنا ولا هناك",
+            over_three_rows(
+                "لا أغنية جميلة عن الحب والمطر ولا ليل ولا نهار لا سلام ولا كلام بل لا أحد هنا ولا هناك",
+            )
+            .as_str(),
             Named::ArrowLeft,
         ),
     ] {
@@ -1742,19 +1760,29 @@ impl Held {
 }
 
 /// Hebrew words that fill a row of a field of several lines set in `size`,
-/// and `last` alone in the next.
+/// and `last` alone in the next, as it is with its first letter taken out too,
+/// however narrow or wide the system's letters are.
 fn hebrew_over(last: &str, size: f32) -> String {
     let words = ["שיר", "יפה", "על", "אהבה", "ישנה", "וגשם", "של", "ערב"];
     let fits = |text: &str| {
         let laid = laid(&spec(text, size, font::REGULAR), f32::INFINITY);
         laid.min_bounds.width <= BOX - caret::MARGIN
     };
+    let mut less = last.chars();
+    less.next();
+    let less = less.as_str();
     let mut text = String::from("שיר");
     for word in words.iter().cycle() {
-        if !fits(&format!("{text} {last}")) {
+        if !fits(&format!("{text} {less}")) {
             break;
         }
-        text = format!("{text} {word}");
+        let longer = format!("{text} {word}");
+        text = if fits(&longer) {
+            longer
+        } else {
+            // The shortest of them, for what is left of the row.
+            format!("{text} על")
+        };
     }
     assert!(fits(&text), "{text}");
     format!("{text} {last}")

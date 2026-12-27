@@ -193,6 +193,9 @@ fn send(app: &mut App, message: Message) {
 }
 
 fn back(app: &mut App) {
+    // No double click's second: a song opened again soon after has its Back,
+    // once it is all the way in, where the last was clicked.
+    crate::ui::core::widgets::last_press::forget();
     click(app, "Back");
 }
 

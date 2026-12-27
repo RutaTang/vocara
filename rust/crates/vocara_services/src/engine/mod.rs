@@ -203,7 +203,11 @@ pub enum EngineError {
 /// [`ENGINE_RATE`] and spawns the audio-host thread, which opens the default
 /// output. [`EngineError::Unavailable`] when no output device opens, or in a
 /// build without the `device` feature; the app then stays usable, just silent.
+/// Nor does one where nobody is there to hear it ([`unattended`](crate::unattended)).
 pub fn create() -> Result<Arc<dyn EngineBindings>, EngineError> {
+    if crate::unattended::declared() {
+        return Err(EngineError::Unavailable);
+    }
     #[cfg(feature = "device")]
     {
         NativeEngine::create().map(|e| Arc::new(e) as Arc<dyn EngineBindings>)
