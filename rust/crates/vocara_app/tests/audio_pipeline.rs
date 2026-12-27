@@ -541,6 +541,8 @@ fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
     // The second take, moved to 10 s, merged into the first: both clips
     // where they were, playing the files they played.
     let second_clip = second.clips[0].clone();
+    // The app's copy of it, at the engine's rate where it could make one.
+    let second_sung = samples(&second_clip.audio_file_path);
     rig.vm
         .move_clip_start_live(&second.id, &second_clip.id, 10_000);
     rig.call(|vm| vm.commit_track_move());
@@ -552,10 +554,7 @@ fn a_split_merges_back_whole_and_takes_merge_where_they_lie() {
     assert_eq!(lane.clips[1].start_ms, 10_000);
     assert_eq!(lane.clips[1].audio_file_path, second_clip.audio_file_path);
     assert_eq!(lane.clips[1].waveform_peaks, second_clip.waveform_peaks);
-    assert_eq!(
-        samples(&lane.clips[1].audio_file_path),
-        samples(&again.to_string_lossy())
-    );
+    assert_eq!(samples(&lane.clips[1].audio_file_path), second_sung);
     // Home's card draws the lane as the page does: sound at both, nothing
     // between them.
     let previews = repo.list_practice_previews().unwrap();
